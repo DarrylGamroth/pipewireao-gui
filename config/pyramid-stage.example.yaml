@@ -1,0 +1,84 @@
+# Synthetic presentation example. Replace session and source selectors with the
+# names advertised by the verified RTC. The RTC publishes mirror geometry.
+schema_version: 11
+session:
+  label: example-pyramid
+  instrument: example-pyramid
+  graphs: [example-pyramid-graph]
+group:
+  - id: correction
+    title: Correction
+  - id: wfs
+    title: Pyramid diagnostics
+overlay:
+  - id: pyramid-regions
+    kind: pyramid_wavefront_sensor
+    instrument: pwfs
+    egui:
+      show_regions: true
+      show_region_centers: false
+view:
+  - id: low-order-mirror
+    kind: deformable_mirror_actuator_map
+    title: Low-order mirror
+    group: correction
+    instrument: low-order-mirror
+    native_demanded:
+      expected_schema: pipewireao/actuator-command-opd-m-f32/1
+      units: m OPD
+      source:
+        node_name: rtc-low-order-mirror-command-queue-output
+        media_name: low-order-mirror-command
+    egui:
+      open_on_start: true
+  - id: high-order-mirror
+    kind: deformable_mirror_actuator_map
+    title: High-order mirror
+    group: correction
+    instrument: high-order-mirror
+    native_demanded:
+      expected_schema: pipewireao/actuator-command-opd-m-f32/1
+      units: m OPD
+      source:
+        node_name: rtc-high-order-mirror-command-queue-output
+        media_name: high-order-mirror-command
+    egui:
+      open_on_start: true
+  - id: tiptilt-stage
+    kind: time_series
+    title: Tip/tilt stage OPD coefficients
+    group: correction
+    expected_schema: pipewireao/tip-tilt-opd-coefficients-m-f32/1
+    units: m OPD
+    y_axis_title: Normalized-pupil OPD coefficient
+    channels:
+      - index: 0
+        title: X coefficient
+      - index: 1
+        title: Y coefficient
+    history_capacity: 2048
+    xy_axes:
+      x_index: 0
+      y_index: 1
+      x_axis_title: X normalized-pupil OPD coefficient
+      y_axis_title: Y normalized-pupil OPD coefficient
+      x_units: m OPD
+      y_units: m OPD
+      equal_axes: true
+    source:
+      node_name: rtc-tiptilt-command-queue-output
+      media_name: tiptilt-command
+    egui:
+      open_on_start: true
+  - id: pyramid-detector
+    kind: ndarray
+    title: Pyramid detector
+    group: wfs
+    overlay: pyramid-regions
+    source:
+      node_name: simulator-detector-queue-output
+      media_name: detector-image
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_elements: true

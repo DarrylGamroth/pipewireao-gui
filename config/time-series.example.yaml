@@ -1,0 +1,19 @@
+# Generic scalar channels measured by a headless owner, published together through
+# an existing bounded ndarray queue. Replace selectors and schema with your owner.
+# Optional model time. Omit both fields to use elapsed SPA Header PTS seconds.
+schema_version: 11
+view:
+  - id: wavefront-rms
+    kind: time_series
+    title: Wavefront RMS
+    expected_schema: pipewireao/pupil-opd-rms-nm-f32/1
+    channel_names: [uncorrected_atmosphere_rms, corrected_pupil_rms]
+    y_axis_title: Pupil OPD RMS
+    history_capacity: 2048
+    sample_period_seconds: 0.002
+    time_axis_title: Simulation time (s)
+    source:
+      node_name: simulator-wavefront-rms-queue-output
+      media_name: wavefront-rms
+    egui:
+      open_on_start: true

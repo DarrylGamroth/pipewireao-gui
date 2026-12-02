@@ -1,0 +1,664 @@
+//! Shared panel presentation, saved layouts, and observation lifecycle.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    time::Duration,
+};
+
+use crate::{
+    client::{AdapterEvent, AdapterRequest, ClientIntent, ClientModel, ObservationKind},
+    view_panel::{
+        DeformableMirrorValues, PanelContent, RtcPanelAction, SettingsLayout, ViewPanel,
+        ViewPresentation,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+pub mod panel_lifecycle;
+pub mod panel_routing;
+pub mod tiles;
+
+use crate::client::DEFAULT_OBSERVATION_UPDATE_RATE;
+use panel_routing::{PanelRenderer, PanelRoute, ViewRole};
+use tiles::{SavedTileWorkspace, TileWorkspace};
+
+const WORKSPACE_SCHEMA_VERSION: u16 = 8;
+pub const WORKSPACE_STORAGE_KEY: &str = "pipewireao-gui-workspace";
+pub const MINIMUM_UPDATE_RATE_MILLIS: u64 = 20;
+pub const MAXIMUM_UPDATE_RATE_MILLIS: u64 = 10_000;
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum PanelTab {
+    Graph,
+    RtcSession,
+    RtcTransaction,
+    /// Read old workspace files; controls now belong to RTC session Settings.
+    RtcGraphControls,
+    FitsInspection,
+    /// Read old workspace files; removed from the registry and pruned on restore.
+    ActuatorLayoutStudy,
+    View(String),
+    DmControl(String),
+    DmApplied(String),
+    DmOffset(String),
+    DmResidual(String),
+    /// Read old workspace files; removed from the registry and pruned on restore.
+    PyramidDifferentialSignalPreview,
+}
+
+impl PanelTab {
+    /// Full titles for dock tabs, menus and navigation hover details.
+    /// Labels may be shorter when their navigation group supplies context.
+    pub fn title(&self, views: &[ViewPanel]) -> String {
+        match self.route() {
+            PanelRoute::Graph => "PipeWire graph".into(),
+            PanelRoute::RtcSession => "RTC session".into(),
+            PanelRoute::RtcTransaction => "RTC transaction".into(),
+            PanelRoute::FitsInspection => "File inspection".into(),
+            PanelRoute::View(id, role) => {
+                let view = views.iter().find(|view| view.id() == id);
+                match role {
+                    ViewRole::Primary => view.map_or_else(
+                        || format!("Unavailable view: {id}"),
+                        |view| {
+                            if view.has_dm_panels() {
+                                format!("{} · Demanded", view.title())
+                            } else {
+                                view.title().to_owned()
+                            }
+                        },
+                    ),
+                    role => view.filter(|view| view.has_dm_panels()).map_or_else(
+                        || format!("Unavailable DM panel: {id}"),
+                        |view| format!("{} · {}", view.title(), role.label()),
+                    ),
+                }
+            }
+            PanelRoute::Removed => "Removed panel".into(),
+        }
+    }
+}
+
+/// Presentation commands never carry a source or an RTC mutation.
+#[derive(Clone, Debug)]
+enum PanelAction {
+    Hide(PanelTab),
+    Dock(PanelTab),
+    Detach(PanelTab),
+    Maximize(PanelTab),
+    Restore,
+    Settings(PanelTab, egui::Pos2, egui::LayerId),
+}
+
+struct PanelViewer<'a> {
+    docked_tabs: &'a HashSet<PanelTab>,
+    maximized: bool,
+    detached: bool,
+    panel_actions: Vec<PanelAction>,
+    navigation: &'a mut crate::workspace_navigation::Navigation<PanelTab>,
+    renderer: PanelRenderer<'a>,
+    lifecycle: panel_lifecycle::PanelFrame,
+}
+
+pub struct SettingsPopup {
+    pub target: PanelTab,
+    pub position: egui::Pos2,
+    pub layer: egui::LayerId,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct WorkspaceState {
+    pub schema_version: u16,
+    pub view_kinds: BTreeMap<String, String>,
+    #[serde(default)]
+    pub view_presentations: BTreeMap<String, ViewPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits_presentation: Option<crate::array_display::ArrayPresentation>,
+    pub update_rate_millis: u64,
+    pub show_source_control_tooltips: bool,
+    pub settings_layout: SettingsLayout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<SavedTileWorkspace>,
+}
+
+impl PanelViewer<'_> {
+    fn id(&mut self, tab: &mut PanelTab) -> egui::Id {
+        egui::Id::unique(("pipewireao-panel", tab))
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut PanelTab) {
+        let settings_position = (ui.is_enabled()
+            && ui.rect_contains_pointer(
+                ui.available_rect_before_wrap()
+                    .shrink(ui.style().interaction.resize_grab_radius_side),
+            ))
+        .then(|| {
+            ui.input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            })
+        })
+        .flatten();
+        if self.maximized || self.detached {
+            ui.horizontal(|ui| {
+                if self.maximized {
+                    ui.label(tab.title(self.renderer.views));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.show_panel_actions(ui, tab, ui.available_width());
+                });
+            });
+        }
+        if self
+            .panel_actions
+            .iter()
+            .any(|action| matches!(action, PanelAction::Hide(hidden) | PanelAction::Dock(hidden) | PanelAction::Detach(hidden) if hidden == tab))
+        {
+            return;
+        }
+        let content = if self.docked_tabs.contains(tab) {
+            PanelContent::Display
+        } else {
+            PanelContent::Combined
+        };
+        self.renderer.show(ui, tab, content);
+        if let Some(position) = settings_position
+            && (*tab != PanelTab::Graph || !self.renderer.graph_panel.port_menu_opened())
+        {
+            // Replace child display shortcuts with this panel's full settings.
+            egui::Popup::close_all(ui.ctx());
+            self.panel_actions
+                .push(PanelAction::Settings(tab.clone(), position, ui.layer_id()));
+        }
+        self.lifecycle.record(
+            tab,
+            content,
+            self.renderer.intents,
+            self.renderer.rtc_actions,
+        );
+    }
+}
+
+impl PanelViewer<'_> {
+    fn show_panel_actions(&mut self, ui: &mut egui::Ui, tab: &PanelTab, width: f32) {
+        use crate::panel_actions::{Icon, button};
+        let (icon, label, action) = if self.maximized {
+            (Icon::Restore, "Restore panels", PanelAction::Restore)
+        } else {
+            (
+                Icon::Maximize,
+                "Maximize panel",
+                PanelAction::Maximize(tab.clone()),
+            )
+        };
+        let (dock_icon, dock_label, dock_action) = if self.detached {
+            (Icon::Dock, "Dock", PanelAction::Dock(tab.clone()))
+        } else {
+            (Icon::Undock, "Undock", PanelAction::Detach(tab.clone()))
+        };
+        let actions = [
+            (icon, label, action),
+            (dock_icon, dock_label, dock_action),
+            (Icon::Visible, "Hide panel", PanelAction::Hide(tab.clone())),
+        ];
+        // Leave room for a tab title and its close button in narrow groups.
+        if width < 300.0 {
+            let response = ui
+                .menu_button("...", |ui| {
+                    ui.menu_button("Help", |ui| self.show_panel_help(ui, tab));
+                    for (_, label, action) in actions.into_iter().rev() {
+                        if ui.button(label).clicked() {
+                            self.panel_actions.push(action);
+                            ui.close();
+                        }
+                    }
+                })
+                .response;
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), "Panel actions")
+            });
+            response.on_hover_text("Panel actions");
+        } else {
+            for (icon, label, action) in actions {
+                if button(ui, icon, label).clicked() {
+                    self.panel_actions.push(action);
+                }
+            }
+            let help = button(ui, Icon::Help, "Help");
+            egui::Popup::menu(&help).show(|ui| self.show_panel_help(ui, tab));
+        }
+    }
+
+    fn show_panel_help(&mut self, ui: &mut egui::Ui, tab: &PanelTab) {
+        ui.set_max_width(420.0);
+        ui.strong(tab.title(self.renderer.views));
+        ui.separator();
+        self.renderer.show_help(ui, tab);
+        ui.separator();
+        ui.label("Settings shelf · display and controls");
+    }
+}
+
+/// Present the dock and complete its panel work before the host dispatches it.
+pub fn show_dock(
+    ui: &mut egui::Ui,
+    tiles: &mut TileWorkspace,
+    navigation: &mut crate::workspace_navigation::Navigation<PanelTab>,
+    settings_popup: &mut Option<SettingsPopup>,
+    renderer: PanelRenderer<'_>,
+) -> HashSet<PanelTab> {
+    use panel_lifecycle::{PanelFrame, PanelUpdate, reconcile_controls};
+
+    let now = ui.input(|input| input.time);
+    reconcile_controls(renderer.views, renderer.rtc_snapshot, now);
+    let docked_tabs = tiles.docked_visible();
+    let update = PanelUpdate {
+        rtc: renderer.rtc_snapshot,
+        session_matches: renderer.session_matches,
+        now,
+        preview: renderer.panel_preview,
+    };
+    let mut viewer = PanelViewer {
+        docked_tabs: &docked_tabs,
+        maximized: false,
+        detached: false,
+        lifecycle: PanelFrame::default(),
+        panel_actions: Vec::new(),
+        renderer,
+        navigation,
+    };
+    tiles.show(ui, &mut viewer);
+    let PanelViewer {
+        lifecycle,
+        renderer,
+        panel_actions,
+        ..
+    } = viewer;
+    let displayed = lifecycle.displayed_tabs();
+    if lifecycle.complete(
+        renderer.views,
+        update,
+        renderer.intents,
+        renderer.rtc_actions,
+    ) {
+        ui.ctx().request_repaint_after(Duration::from_secs_f64(
+            crate::dm_control::ShapeControl::EDIT_INTERVAL,
+        ));
+    }
+    for action in panel_actions {
+        if let PanelAction::Settings(target, position, layer) = action {
+            *settings_popup = Some(SettingsPopup {
+                target,
+                position,
+                layer,
+            });
+        } else {
+            tiles.queue(action);
+        }
+    }
+    displayed
+}
+
+/// Ingest chart samples and retire invalidated DM feedback before the next event.
+pub fn reduce_observation_event(
+    model: &mut ClientModel,
+    event: AdapterEvent,
+    tiles: Option<&TileWorkspace>,
+    display_active: bool,
+    views: &mut [ViewPanel],
+) -> Vec<AdapterRequest> {
+    let invalidated = match &event {
+        AdapterEvent::ObservationInvalidated {
+            source,
+            kind: ObservationKind::NdArray,
+            ..
+        } => Some(*source),
+        AdapterEvent::ObservationSelectionInvalidated {
+            source,
+            kind: ObservationKind::NdArray,
+            selection,
+            ..
+        } if selection.is_raw() => Some(*source),
+        _ => None,
+    };
+    let previous_revision = model.snapshot().revision;
+    let requests = model.reduce_event(event);
+    let snapshot = model.snapshot();
+    // The model leaves its revision unchanged when it rejects a stale invalidation.
+    if let Some(source) = invalidated
+        && snapshot.revision != previous_revision
+    {
+        for view in views.iter_mut() {
+            view.invalidate_dm_feedback(source);
+        }
+    }
+    update_chart_histories(tiles, display_active, views, snapshot);
+    requests
+}
+
+/// Preserve each admitted chart sample without collecting inactive opted-out feeds.
+pub fn update_chart_histories(
+    tiles: Option<&TileWorkspace>,
+    display_active: bool,
+    views: &mut [ViewPanel],
+    snapshot: &crate::client::ClientSnapshot,
+) {
+    let Some(tiles) = tiles else {
+        return;
+    };
+    for view in views {
+        let tab = PanelTab::View(view.id().to_owned());
+        if tiles.admits(&tab)
+            && ((display_active && tiles.displayed(&tab)) || view.background_history_enabled())
+        {
+            view.update_time_series(snapshot);
+        }
+    }
+}
+
+/// Retain streams only for displays painted this frame or opted-in open charts.
+pub fn release_undisplayed_observations(
+    open: impl Fn(&PanelTab) -> bool,
+    displayed: &HashSet<PanelTab>,
+    snapshot: &crate::client::ClientSnapshot,
+    views: &mut [ViewPanel],
+    intents: &mut Vec<ClientIntent>,
+) {
+    let mut observing = displayed.clone();
+    for view in views.iter_mut() {
+        let tab = PanelTab::View(view.id().to_owned());
+        if open(&tab) && !displayed.contains(&tab) && view.background_history_enabled() {
+            view.update_time_series(snapshot);
+            view.request_primary_observations(intents);
+            observing.insert(tab);
+        }
+    }
+    release_observations(
+        &open,
+        |tab| open(tab) && observing.contains(tab),
+        views,
+        intents,
+    );
+}
+
+#[cfg(test)]
+fn release_closed_observations(
+    open: impl Fn(&PanelTab) -> bool,
+    views: &mut [ViewPanel],
+    intents: &mut Vec<ClientIntent>,
+) {
+    release_observations(&open, &open, views, intents);
+}
+
+fn release_observations(
+    open: impl Fn(&PanelTab) -> bool,
+    observing: impl Fn(&PanelTab) -> bool,
+    views: &mut [ViewPanel],
+    intents: &mut Vec<ClientIntent>,
+) {
+    for view in views {
+        if !open(&PanelTab::DmControl(view.id().into())) {
+            view.cancel_queued_dm_control_edit();
+        }
+        if view.has_native_dm_products() {
+            let id = view.id().to_owned();
+            let control_displayed = observing(&PanelTab::DmControl(id.clone()));
+            view.release_dm_observations(
+                |product| {
+                    let tab = match product {
+                        DeformableMirrorValues::Demanded => PanelTab::View(id.clone()),
+                        DeformableMirrorValues::Applied => PanelTab::DmApplied(id.clone()),
+                        DeformableMirrorValues::EngineeringOffset => PanelTab::DmOffset(id.clone()),
+                        DeformableMirrorValues::Residual => PanelTab::DmResidual(id.clone()),
+                    };
+                    observing(&tab)
+                },
+                control_displayed,
+                intents,
+            );
+        } else if !observing(&PanelTab::View(view.id().into())) {
+            if open(&PanelTab::View(view.id().into())) {
+                view.pause_observations(intents);
+            } else {
+                view.hide(intents);
+            }
+        }
+    }
+}
+
+pub fn discard_closed_shape_edits(
+    open: impl Fn(&PanelTab) -> bool,
+    views: &mut [ViewPanel],
+    actions: &mut Vec<RtcPanelAction>,
+) {
+    actions.retain(|action| match action {
+        RtcPanelAction::ApplyDmOffset { view_id, .. }
+            if !open(&PanelTab::DmControl(view_id.clone())) =>
+        {
+            if let Some(view) = views.iter_mut().find(|view| view.id() == view_id) {
+                view.cancel_queued_dm_control_edit();
+            }
+            false
+        }
+        _ => true,
+    });
+}
+
+pub fn shape_session_matches(
+    binding: Option<&crate::operator_view::SessionBinding>,
+    selected: Option<&crate::rtc::RtcSelectedSession>,
+    rtc: &crate::rtc::RtcSnapshot,
+    selected_status_fresh: bool,
+) -> bool {
+    let (Some(binding), Some(selected)) = (binding, selected) else {
+        return false;
+    };
+    selected_status_fresh
+        && rtc.connected
+        && rtc.fresh_status
+        && selected.record.label == binding.label
+        && rtc.session_id.as_deref() == Some(selected.record.session_id.as_str())
+}
+
+/// Enumerate the configured tabs in their navigation and startup order.
+pub fn view_tabs(view: &ViewPanel) -> impl Iterator<Item = PanelTab> + '_ {
+    use DeformableMirrorValues::{Applied, Demanded, EngineeringOffset, Residual};
+    let id = || view.id().to_owned();
+    [
+        (!view.has_dm_panels() || view.has_dm_product_panel(Demanded))
+            .then(|| PanelTab::View(id())),
+        view.has_dm_product_panel(Applied)
+            .then(|| PanelTab::DmApplied(id())),
+        view.has_dm_product_panel(EngineeringOffset)
+            .then(|| PanelTab::DmOffset(id())),
+        view.has_dm_shape_control_panel()
+            .then(|| PanelTab::DmControl(id())),
+        view.has_dm_product_panel(Residual)
+            .then(|| PanelTab::DmResidual(id())),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Closed panel registry, shared by menus, navigation and the browser fixture.
+pub fn panel_choices(views: &[ViewPanel]) -> Vec<(PanelTab, String)> {
+    let mut tabs = vec![
+        PanelTab::Graph,
+        PanelTab::RtcSession,
+        PanelTab::RtcTransaction,
+        PanelTab::FitsInspection,
+    ];
+    tabs.extend(views.iter().flat_map(view_tabs));
+    tabs.into_iter()
+        .map(|tab| {
+            let title = tab.title(views);
+            (tab, title)
+        })
+        .collect()
+}
+
+impl WorkspaceState {
+    pub fn is_supported(&self) -> bool {
+        self.schema_version == WORKSPACE_SCHEMA_VERSION
+    }
+
+    pub fn layout_notice(&self) -> Option<String> {
+        self.tiles.is_none().then(|| {
+            "Saved workspace has no panel layout. Using the default panel layout and keeping compatible display settings.".into()
+        })
+    }
+
+    pub fn capture(
+        views: &[ViewPanel],
+        tiles: &TileWorkspace,
+        update_rate: Duration,
+        show_source_control_tooltips: bool,
+        settings_layout: &SettingsLayout,
+    ) -> Self {
+        Self {
+            schema_version: WORKSPACE_SCHEMA_VERSION,
+            view_kinds: configured_view_kinds(views),
+            view_presentations: views
+                .iter()
+                .filter_map(|view| {
+                    view.presentation()
+                        .map(|presentation| (view.id().to_owned(), presentation))
+                })
+                .collect(),
+            update_rate_millis: update_rate.as_millis() as u64,
+            show_source_control_tooltips,
+            settings_layout: settings_layout.clone(),
+            tiles: Some(tiles.capture()),
+            fits_presentation: None,
+        }
+    }
+}
+
+pub fn configured_view_kinds(views: &[ViewPanel]) -> BTreeMap<String, String> {
+    views
+        .iter()
+        .map(|view| (view.id().to_owned(), view.kind().to_owned()))
+        .collect()
+}
+
+/// Initial visibility for both hosts before applying a saved workspace.
+pub fn initial_workspace(views: &[ViewPanel], extra_panels: &[PanelTab]) -> TileWorkspace {
+    let choices = panel_choices(views);
+    let open_views: HashSet<_> = views
+        .iter()
+        .filter(|view| view.open_on_start())
+        .filter_map(|view| view_tabs(view).next())
+        .collect();
+    TileWorkspace::with_visibility(&choices, views, |tab| {
+        *tab == PanelTab::Graph || extra_panels.contains(tab) || open_views.contains(tab)
+    })
+}
+
+/// The desktop starts on the graph, with configured views available in their tabs.
+pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
+    let mut tiles = initial_workspace(views, &[]);
+    tiles.reveal(&PanelTab::Graph);
+    tiles
+}
+
+/// Restore compatible display preferences independently of panel geometry.
+pub fn restore_workspace(
+    views: &mut [ViewPanel],
+    fits: &mut crate::fits_inspection::FitsInspectionPanel,
+    workspace: Option<&WorkspaceState>,
+) -> (Duration, bool, SettingsLayout) {
+    let Some(workspace) = workspace.filter(|state| state.is_supported()) else {
+        return (
+            DEFAULT_OBSERVATION_UPDATE_RATE,
+            true,
+            SettingsLayout::default(),
+        );
+    };
+    for view in views {
+        if workspace
+            .view_kinds
+            .get(view.id())
+            .is_some_and(|kind| kind == view.kind())
+            && let Some(presentation) = workspace.view_presentations.get(view.id())
+        {
+            view.restore_presentation(presentation);
+        }
+    }
+    let update_rate = if (MINIMUM_UPDATE_RATE_MILLIS..=MAXIMUM_UPDATE_RATE_MILLIS)
+        .contains(&workspace.update_rate_millis)
+    {
+        Duration::from_millis(workspace.update_rate_millis)
+    } else {
+        DEFAULT_OBSERVATION_UPDATE_RATE
+    };
+    let mut settings = workspace.settings_layout.clone();
+    settings.normalize();
+    if let Some(presentation) = &workspace.fits_presentation {
+        fits.restore_presentation(presentation);
+    }
+    (
+        update_rate,
+        workspace.show_source_control_tooltips,
+        settings,
+    )
+}
+
+/// Restore layout only for views whose saved identity and kind still match.
+pub fn restore_tiles(
+    tiles: &mut TileWorkspace,
+    saved: SavedTileWorkspace,
+    views: &[ViewPanel],
+    saved_kinds: &BTreeMap<String, String>,
+) {
+    tiles.restore(saved, |tab| match tab.route() {
+        PanelRoute::View(id, _) => views.iter().any(|view| {
+            view.id() == id && saved_kinds.get(id).is_some_and(|kind| kind == view.kind())
+        }),
+        _ => true,
+    });
+}
+
+/// Preview changes never replace or reset panel visibility and geometry.
+pub fn configure_preview_panels(views: &mut [ViewPanel], enabled: bool) {
+    for view in views {
+        view.set_panel_preview(enabled);
+    }
+}
+
+pub fn replace_view_panels(current: &mut Vec<ViewPanel>, mut next: Vec<ViewPanel>) {
+    let current_kinds: HashMap<_, _> = current
+        .iter()
+        .map(|view| (view.id().to_owned(), view.kind()))
+        .collect();
+    let compatible: HashSet<_> = next
+        .iter()
+        .filter(|view| {
+            current_kinds
+                .get(view.id())
+                .is_some_and(|kind| *kind == view.kind())
+        })
+        .map(|view| view.id().to_owned())
+        .collect();
+    let presentations = current
+        .iter()
+        .filter_map(|view| {
+            view.presentation()
+                .map(|presentation| (view.id().to_owned(), presentation))
+        })
+        .collect::<HashMap<_, _>>();
+
+    for view in &mut next {
+        if compatible.contains(view.id())
+            && let Some(presentation) = presentations.get(view.id())
+        {
+            view.restore_presentation(presentation);
+        }
+    }
+    *current = next;
+}
+
+#[cfg(test)]
+mod tests;

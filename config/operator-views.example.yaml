@@ -1,0 +1,130 @@
+# GUI Workstation view composition. Copy a view list entry to create another
+# panel instance, give it a distinct stable id, and bind it to the required
+# PipeWire node.name/media.name. Multiple view IDs may intentionally share a source;
+# each panel keeps independent presentation state.
+# GUI navigation only; these groups do not declare RTC or device identities.
+# GUI-only preview declarations for the two pixel products above. This association
+# establishes no live sample coherence, detector registration, or native AO
+# observation authority. Overlay display state remains independent per panel.
+# GUI-only placeholder; no RTC endpoint or PipeWire node identity mapping.
+# GUI-only prepared regions and flux declarations. Native PWFS sample
+# projection and registration remain unimplemented; these fixture layers are
+# never painted on native pixels. Configured Pyramid WFS image views use the
+# shared scalar viewer, Settings, Metadata, and hover behavior. No built-in
+# Differential signal panel is provided.
+schema_version: 11
+group:
+  - id: wavefront-sensors
+    title: Wavefront sensors
+  - id: high-order-wfs
+    title: High-order WFS
+    parent: wavefront-sensors
+  - id: pyramid-wfs
+    title: Pyramid WFS
+    parent: wavefront-sensors
+view:
+  - id: wavefront-sensor-image
+    kind: video_source
+    title: Detector image
+    group: high-order-wfs
+    overlay: high-order-wavefront-sensor
+    source:
+      node_name: high-order-video-source
+      media_name: wavefront-sensor-image
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_pixels: true
+    ratatui:
+      presentation: statistics
+  - id: calibrated-pixels
+    kind: ndarray
+    title: Calibrated pixels
+    group: high-order-wfs
+    overlay: high-order-wavefront-sensor
+    source:
+      node_name: calibrated-pixels-queue-output
+      media_name: calibrated-pixels
+    egui:
+      open_on_start: true
+      colormap: viridis
+      preserve_square_elements: true
+    ratatui:
+      presentation: statistics
+  - id: deformable-mirror
+    kind: deformable_mirror_actuator_map
+    title: Deformable Mirror
+    layout:
+      component: simulated-deformable-mirror
+      product: deformable-mirror-physical-actuator-layout
+    demanded:
+      component: simulated-deformable-mirror
+      product: deformable-mirror-demanded-physical-actuator-vector
+    applied:
+      component: simulated-deformable-mirror
+      product: deformable-mirror-applied-physical-actuator-vector
+    engineering_offset:
+      component: simulated-deformable-mirror
+      product: deformable-mirror-engineering-offset-vector
+    egui:
+      open_on_start: true
+  - id: correction-controller-status
+    kind: component_status
+    title: Correction Controller
+    component: correction-controller
+  - id: pyramid-detector-image
+    kind: video_source
+    title: Detector image
+    group: pyramid-wfs
+    overlay: pyramid-wavefront-sensor
+    source:
+      node_name: pyramid-video-source
+      media_name: pyramid-detector-image
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_pixels: true
+    ratatui:
+      presentation: statistics
+  - id: pyramid-calibrated-pixels
+    kind: ndarray
+    title: Calibrated pixels
+    group: pyramid-wfs
+    overlay: pyramid-wavefront-sensor
+    source:
+      node_name: pyramid-calibrated-pixels-queue-output
+      media_name: pyramid-calibrated-pixels
+    egui:
+      open_on_start: true
+      colormap: viridis
+      preserve_square_elements: true
+    ratatui:
+      presentation: statistics
+overlay:
+  - id: high-order-wavefront-sensor
+    kind: shack_hartmann_wavefront_sensor
+    layout:
+      component: high-order-wavefront-sensor
+      product: shack-hartmann-subaperture-layout
+    slopes:
+      component: high-order-wavefront-sensor
+      product: shack-hartmann-wavefront-slope-vector
+    flux:
+      component: high-order-wavefront-sensor
+      product: shack-hartmann-subaperture-flux-vector
+    validity:
+      component: high-order-wavefront-sensor
+      product: shack-hartmann-subaperture-validity-vector
+    egui:
+      show_quiver: true
+  - id: pyramid-wavefront-sensor
+    kind: pyramid_wavefront_sensor
+    regions:
+      component: pyramid-wavefront-sensor
+      product: pyramid-prepared-pupil-regions
+    flux:
+      component: pyramid-wavefront-sensor
+      product: pyramid-pupil-flux
+    egui:
+      show_regions: true
+      show_region_centers: true

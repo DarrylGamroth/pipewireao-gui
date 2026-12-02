@@ -1,0 +1,13 @@
+[package]
+name = "wayland-decoration-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+smithay-client-toolkit = { path = "../../vendor/smithay-client-toolkit", default-features = false }
+wayland-client = "=0.31.15"
+wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"] }
+wayland-server = "=0.31.14"
+libc = "0.2"

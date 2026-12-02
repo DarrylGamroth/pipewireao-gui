@@ -1,0 +1,517 @@
+//! Transport-neutral ordered update sequencing. No I/O is performed here.
+use super::{RtcLastOutcome, RtcRequest, RtcSnapshot};
+use std::collections::VecDeque;
+
+/// Ordered, bounded submissions; the host owns transport and resource preparation.
+pub struct UpdateBatch<T> {
+    generation: u64,
+    session_id: String,
+    remaining: VecDeque<T>,
+    waiting: Option<String>,
+    acknowledged: usize,
+    total: usize,
+    ready: bool,
+    stopped: Option<String>,
+}
+
+/// Progress determined from owned RTC snapshots.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateProgress {
+    /// The submitted operation has no matching completion yet.
+    Waiting,
+    /// The host may submit the next staged operation.
+    Ready,
+    /// The sequence must end; no operation may be retried.
+    Stopped(String),
+    /// All operations were acknowledged.
+    Complete,
+}
+
+impl<T> UpdateBatch<T> {
+    /// Admit one nonempty bounded sequence against a fresh, idle session.
+    pub fn new(snapshot: &RtcSnapshot, updates: Vec<T>) -> Result<Self, String> {
+        if updates.is_empty() || updates.len() > 65 {
+            return Err("Stage between 1 and 65 update operations".into());
+        }
+        if !snapshot.connected || !snapshot.fresh_status || snapshot.pending.is_some() {
+            return Err("A fresh, idle RTC session is required to submit updates".into());
+        }
+        Ok(Self {
+            generation: snapshot.generation,
+            session_id: snapshot
+                .session_id
+                .clone()
+                .ok_or("RTC session identity is missing")?,
+            total: updates.len(),
+            remaining: updates.into(),
+            waiting: None,
+            acknowledged: 0,
+            ready: false,
+            stopped: None,
+        })
+    }
+
+    /// Advance only on a matching acknowledgement; terminal stops remain stopped.
+    pub fn observe(&mut self, snapshot: &RtcSnapshot) -> UpdateProgress {
+        if let Some(reason) = &self.stopped {
+            return UpdateProgress::Stopped(reason.clone());
+        }
+        self.ready = false;
+        let progress = self.progress(snapshot);
+        if let UpdateProgress::Stopped(reason) = &progress {
+            self.stopped = Some(reason.clone());
+        }
+        self.ready = matches!(progress, UpdateProgress::Ready);
+        progress
+    }
+
+    fn record_reply(&mut self, snapshot: &RtcSnapshot) -> Result<(), String> {
+        if let Some(id) = &self.waiting
+            && let Some(last) = &snapshot.last
+        {
+            let request = match last {
+                RtcLastOutcome::Accepted { request, .. }
+                | RtcLastOutcome::Rejected { request, .. }
+                | RtcLastOutcome::Unknown { request, .. } => request,
+            };
+            if request.generation == self.generation
+                && request.session_id.as_deref() == Some(&self.session_id)
+                && &request.id == id
+            {
+                match last {
+                    RtcLastOutcome::Accepted { .. } => {
+                        self.acknowledged += 1;
+                        self.waiting = None;
+                    }
+                    RtcLastOutcome::Rejected { rejection, .. } => {
+                        return Err(format!(
+                            "Update {} rejected: {}",
+                            self.acknowledged + 1,
+                            rejection.message
+                        ));
+                    }
+                    RtcLastOutcome::Unknown { detail, .. } => {
+                        return Err(format!(
+                            "Update {} has an unknown outcome: {detail}",
+                            self.acknowledged + 1
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn progress(&mut self, snapshot: &RtcSnapshot) -> UpdateProgress {
+        if let Err(reason) = self.record_reply(snapshot) {
+            return UpdateProgress::Stopped(reason);
+        }
+        if self.acknowledged == self.total {
+            return UpdateProgress::Complete;
+        }
+        if !snapshot.connected
+            || !snapshot.fresh_status
+            || snapshot.generation != self.generation
+            || snapshot.session_id.as_deref() != Some(&self.session_id)
+        {
+            return UpdateProgress::Stopped("RTC session changed or lost freshness".into());
+        }
+        if self.waiting.is_some() {
+            if snapshot.pending.as_ref().is_some_and(|request| {
+                request.generation == self.generation
+                    && request.session_id.as_deref() == Some(&self.session_id)
+                    && Some(&request.id) == self.waiting.as_ref()
+            }) {
+                return UpdateProgress::Waiting;
+            }
+            return UpdateProgress::Stopped(
+                "Update completion is missing; outcome is unknown".into(),
+            );
+        }
+        if snapshot.pending.is_some() {
+            return UpdateProgress::Stopped(
+                "Another RTC request interrupted the update sequence".into(),
+            );
+        }
+        UpdateProgress::Ready
+    }
+
+    /// Inspect the next staged update after an observation reports readiness.
+    pub fn next_update(&self) -> Option<&T> {
+        self.ready.then(|| self.remaining.front()).flatten()
+    }
+
+    /// Record the one dispatched request and release its staged update.
+    /// A failed admission leaves that update queued and cannot be retried automatically.
+    pub fn mark_submitted(&mut self, request: &RtcRequest) -> Result<(), String> {
+        if !self.ready || self.waiting.is_some() || self.remaining.is_empty() {
+            return Err("The update sequence is not ready to submit".into());
+        }
+        if request.generation != self.generation
+            || request.session_id.as_deref() != Some(&self.session_id)
+        {
+            self.ready = false;
+            self.stopped = Some("RTC session changed before update submission".into());
+            return Err(self.stopped.clone().unwrap());
+        }
+        self.remaining.pop_front();
+        self.waiting = Some(request.id.clone());
+        self.ready = false;
+        Ok(())
+    }
+
+    /// Number of accepted operations, independent of active adoption.
+    pub fn acknowledged(&self) -> usize {
+        self.acknowledged
+    }
+
+    /// Number of operations staged when the sequence was admitted.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    /// Number of operations that have not been submitted.
+    pub fn remaining(&self) -> usize {
+        self.remaining.len()
+    }
+
+    /// Settle queued receipts from this attachment without releasing another update.
+    pub fn disconnected_status(mut self, snapshot: &RtcSnapshot) -> String {
+        let outcome = self.record_reply(snapshot);
+        if self.acknowledged == self.total {
+            return format!("All {} operations acknowledged.", self.total);
+        }
+        let reason = match outcome {
+            Err(reason) => reason,
+            Ok(()) if self.waiting.is_some() => {
+                format!("Update {} has an unknown outcome", self.acknowledged + 1)
+            }
+            Ok(()) => "Session disconnected".into(),
+        };
+        self.stopped_status(&reason)
+    }
+
+    /// Explain a stopped sequence without implying rollback or retry.
+    pub fn stopped_status(&self, reason: &str) -> String {
+        format!(
+            "{reason}. {} of {} operations acknowledged; {} not sent. No rollback or automatic retry.",
+            self.acknowledged,
+            self.total,
+            self.remaining.len()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rtc::{
+        RtcCommand, RtcOutcome, RtcRejection, RtcRequest, RtcResult, RtcScalar, RtcState,
+    };
+    use std::collections::BTreeMap;
+
+    fn snapshot() -> RtcSnapshot {
+        RtcSnapshot {
+            connected: true,
+            fresh_status: true,
+            generation: 7,
+            session_id: Some("session-a".into()),
+            state: Some(RtcState::Running),
+            ..Default::default()
+        }
+    }
+    fn scalar() -> RtcCommand {
+        RtcCommand::PropertiesSet {
+            graph: "processing".into(),
+            values: BTreeMap::from([("loop:gain".into(), RtcScalar::Float(-0.3))]),
+        }
+    }
+    fn parameter(name: &str) -> RtcCommand {
+        RtcCommand::Parameter {
+            graph: "processing".into(),
+            parameter: name.into(),
+            element_type: "F32_LE".into(),
+            dimensions: vec![3],
+            schema: "test/1".into(),
+            path: "/not-opened-by-state-test".into(),
+        }
+    }
+    fn dispatch(
+        batch: &mut UpdateBatch<RtcCommand>,
+        snapshot: &mut RtcSnapshot,
+        id: &str,
+    ) -> RtcRequest {
+        assert!(matches!(batch.observe(snapshot), UpdateProgress::Ready));
+        let request = RtcRequest {
+            id: id.into(),
+            generation: snapshot.generation,
+            session_id: snapshot.session_id.clone(),
+            command: batch.next_update().unwrap().clone(),
+        };
+        batch.mark_submitted(&request).unwrap();
+        snapshot.pending = Some(request.clone());
+        assert!(matches!(batch.observe(snapshot), UpdateProgress::Waiting));
+        request
+    }
+    fn acknowledge(snapshot: &mut RtcSnapshot, request: RtcRequest, outcome: RtcOutcome) {
+        snapshot.pending = None;
+        let result = match &request.command {
+            RtcCommand::PropertiesSet { graph, .. } => RtcResult::PropertiesSet {
+                graph: graph.clone(),
+                generations: BTreeMap::new(),
+                active_adoption_observed: outcome == RtcOutcome::Active,
+            },
+            RtcCommand::Parameter {
+                graph, parameter, ..
+            } => RtcResult::Parameter {
+                graph: graph.clone(),
+                parameter: parameter.clone(),
+                generation: None,
+                active_adoption_observed: false,
+            },
+            _ => unreachable!(),
+        };
+        snapshot.last = Some(RtcLastOutcome::Accepted {
+            request,
+            outcome,
+            result,
+        });
+    }
+    #[test]
+    fn mixed_sequence_preserves_order_and_advances_on_acknowledgement_not_adoption() {
+        let mut snapshot = snapshot();
+        let mut batch = UpdateBatch::new(
+            &snapshot,
+            vec![scalar(), parameter("offset"), parameter("reconstructor")],
+        )
+        .unwrap();
+        let first = dispatch(&mut batch, &mut snapshot, "first");
+        assert!(matches!(first.command, RtcCommand::PropertiesSet { .. }));
+        acknowledge(&mut snapshot, first, RtcOutcome::Active);
+        let second = dispatch(&mut batch, &mut snapshot, "second");
+        assert!(
+            matches!(&second.command, RtcCommand::Parameter { parameter, .. } if parameter == "offset")
+        );
+        acknowledge(&mut snapshot, second, RtcOutcome::Submitted);
+        let third = dispatch(&mut batch, &mut snapshot, "third");
+        assert!(
+            matches!(&third.command, RtcCommand::Parameter { parameter, .. } if parameter == "reconstructor")
+        );
+        acknowledge(&mut snapshot, third, RtcOutcome::Submitted);
+        assert!(matches!(batch.observe(&snapshot), UpdateProgress::Complete));
+        assert_eq!(batch.acknowledged, 3);
+        // Repeated display/polling of a completed reply cannot send or count it again.
+        assert!(matches!(batch.observe(&snapshot), UpdateProgress::Complete));
+        assert_eq!(batch.acknowledged, 3);
+    }
+    #[test]
+    fn rejected_or_unknown_step_does_not_release_remaining_updates() {
+        for unknown in [false, true] {
+            let mut snapshot = snapshot();
+            let mut batch = UpdateBatch::new(
+                &snapshot,
+                vec![scalar(), parameter("offset"), parameter("reconstructor")],
+            )
+            .unwrap();
+            let first = dispatch(&mut batch, &mut snapshot, "first");
+            acknowledge(&mut snapshot, first, RtcOutcome::Submitted);
+            let second = dispatch(&mut batch, &mut snapshot, "second");
+            snapshot.pending = None;
+            snapshot.last = Some(if unknown {
+                RtcLastOutcome::Unknown {
+                    request: second,
+                    detail: "response lost".into(),
+                }
+            } else {
+                RtcLastOutcome::Rejected {
+                    request: second,
+                    accepted: true,
+                    rejection: RtcRejection {
+                        field: "parameter".into(),
+                        message: "owner refused".into(),
+                    },
+                }
+            });
+            assert!(matches!(
+                batch.observe(&snapshot),
+                UpdateProgress::Stopped(_)
+            ));
+            assert_eq!(batch.acknowledged, 1);
+            assert_eq!(batch.remaining.len(), 1);
+            assert!(batch.stopped_status("Stopped").contains("1 not sent"));
+        }
+    }
+    #[test]
+    fn disconnect_settles_the_last_receipt_without_releasing_the_unsent_suffix() {
+        for (reply, before_last, expected) in [
+            (
+                "accepted",
+                false,
+                "1 of 2 operations acknowledged; 1 not sent",
+            ),
+            ("accepted", true, "All 2 operations acknowledged"),
+            (
+                "rejected",
+                false,
+                "Update 1 rejected: owner refused. 0 of 2 operations acknowledged; 1 not sent",
+            ),
+            (
+                "missing",
+                false,
+                "Update 1 has an unknown outcome. 0 of 2 operations acknowledged; 1 not sent",
+            ),
+        ] {
+            let mut snapshot = snapshot();
+            let mut batch =
+                UpdateBatch::new(&snapshot, vec![scalar(), parameter("offset")]).unwrap();
+            let mut request = dispatch(&mut batch, &mut snapshot, "first");
+            if before_last {
+                acknowledge(&mut snapshot, request, RtcOutcome::Active);
+                request = dispatch(&mut batch, &mut snapshot, "second");
+            }
+            match reply {
+                "accepted" => acknowledge(&mut snapshot, request, RtcOutcome::Submitted),
+                "rejected" => {
+                    snapshot.last = Some(RtcLastOutcome::Rejected {
+                        request,
+                        accepted: false,
+                        rejection: RtcRejection {
+                            field: "control".into(),
+                            message: "owner refused".into(),
+                        },
+                    })
+                }
+                _ => {}
+            }
+            snapshot.pending = None;
+            snapshot.connected = false;
+            snapshot.session_id = None;
+            assert!(batch.disconnected_status(&snapshot).contains(expected));
+        }
+    }
+
+    #[test]
+    fn final_acknowledgement_remains_complete_when_connection_is_lost() {
+        let mut snapshot = snapshot();
+        let mut batch = UpdateBatch::new(&snapshot, vec![scalar(), parameter("offset")]).unwrap();
+        let first = dispatch(&mut batch, &mut snapshot, "first");
+        acknowledge(&mut snapshot, first, RtcOutcome::Active);
+        let second = dispatch(&mut batch, &mut snapshot, "second");
+        acknowledge(&mut snapshot, second, RtcOutcome::Submitted);
+        snapshot.connected = false;
+        snapshot.fresh_status = false;
+        snapshot.session_id = None;
+        assert_eq!(batch.observe(&snapshot), UpdateProgress::Complete);
+        assert_eq!(batch.acknowledged(), 2);
+        assert!(batch.next_update().is_none());
+    }
+
+    #[test]
+    fn stale_identity_missing_reply_and_unrelated_reply_cannot_advance() {
+        for fault in 0..5 {
+            let mut snapshot = snapshot();
+            let mut batch =
+                UpdateBatch::new(&snapshot, vec![scalar(), parameter("offset")]).unwrap();
+            let mut first = dispatch(&mut batch, &mut snapshot, "first");
+            match fault {
+                0 => snapshot.generation += 1,
+                1 => snapshot.session_id = Some("replacement".into()),
+                2 => snapshot.fresh_status = false,
+                3 => {
+                    snapshot.pending = None;
+                }
+                _ => {
+                    first.id = "unrelated".into();
+                    acknowledge(&mut snapshot, first, RtcOutcome::Active);
+                }
+            }
+            assert!(matches!(
+                batch.observe(&snapshot),
+                UpdateProgress::Stopped(_)
+            ));
+            assert_eq!(batch.acknowledged, 0);
+            assert_eq!(batch.remaining.len(), 1);
+        }
+    }
+    #[test]
+    fn admission_requires_a_nonempty_bounded_sequence_and_fresh_session() {
+        assert!(UpdateBatch::<RtcCommand>::new(&snapshot(), Vec::new()).is_err());
+        assert!(UpdateBatch::new(&snapshot(), (0..66).map(|_| scalar()).collect()).is_err());
+        let mut stale = snapshot();
+        stale.fresh_status = false;
+        assert!(UpdateBatch::new(&stale, vec![scalar()]).is_err());
+        stale = snapshot();
+        stale.pending = Some(RtcRequest {
+            id: "busy".into(),
+            generation: stale.generation,
+            session_id: stale.session_id.clone(),
+            command: RtcCommand::Status,
+        });
+        assert!(UpdateBatch::new(&stale, vec![scalar()]).is_err());
+    }
+    #[test]
+    fn opaque_staging_releases_only_one_update_per_matching_acknowledgement() {
+        let mut snapshot = snapshot();
+        let mut batch = UpdateBatch::new(&snapshot, vec![11_u64, 22, 33]).unwrap();
+        assert_eq!(batch.next_update(), None);
+        assert_eq!(batch.observe(&snapshot), UpdateProgress::Ready);
+        assert_eq!(batch.next_update(), Some(&11));
+        assert_eq!(batch.remaining(), 3);
+        let request = RtcRequest {
+            id: "first".into(),
+            generation: snapshot.generation,
+            session_id: snapshot.session_id.clone(),
+            command: scalar(),
+        };
+        batch.mark_submitted(&request).unwrap();
+        assert!(batch.mark_submitted(&request).is_err());
+        assert_eq!(batch.next_update(), None);
+        assert_eq!(batch.remaining(), 2);
+        snapshot.pending = Some(request.clone());
+        assert_eq!(batch.observe(&snapshot), UpdateProgress::Waiting);
+        assert_eq!(batch.next_update(), None);
+        acknowledge(&mut snapshot, request, RtcOutcome::Submitted);
+        assert_eq!(batch.observe(&snapshot), UpdateProgress::Ready);
+        assert_eq!(batch.next_update(), Some(&22));
+        assert_eq!(batch.acknowledged(), 1);
+        assert_eq!(batch.total(), 3);
+    }
+
+    #[test]
+    fn stopping_on_lost_completion_cannot_resume_on_a_late_acceptance() {
+        let mut snapshot = snapshot();
+        let mut batch = UpdateBatch::new(&snapshot, vec![scalar(), parameter("offset")]).unwrap();
+        let request = dispatch(&mut batch, &mut snapshot, "first");
+        snapshot.pending = None;
+        let stopped = batch.observe(&snapshot);
+        assert!(matches!(stopped, UpdateProgress::Stopped(_)));
+        acknowledge(&mut snapshot, request.clone(), RtcOutcome::Submitted);
+        assert_eq!(batch.observe(&snapshot), stopped);
+        assert_eq!(batch.acknowledged(), 0);
+        assert_eq!(batch.remaining(), 1);
+        assert!(batch.mark_submitted(&request).is_err());
+        assert!(batch.next_update().is_none());
+    }
+
+    #[test]
+    fn identical_request_id_from_another_generation_or_session_cannot_acknowledge() {
+        for different_session in [false, true] {
+            let mut snapshot = snapshot();
+            let mut batch =
+                UpdateBatch::new(&snapshot, vec![scalar(), parameter("offset")]).unwrap();
+            let mut request = dispatch(&mut batch, &mut snapshot, "first");
+            if different_session {
+                request.session_id = Some("replacement".into());
+            } else {
+                request.generation += 1;
+            }
+            acknowledge(&mut snapshot, request, RtcOutcome::Submitted);
+            assert!(matches!(
+                batch.observe(&snapshot),
+                UpdateProgress::Stopped(_)
+            ));
+            assert_eq!(batch.acknowledged(), 0);
+            assert_eq!(batch.remaining(), 1);
+        }
+    }
+}

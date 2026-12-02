@@ -1,0 +1,14 @@
+# The catalog path is relative to this file. Open again to reload edited colors.
+schema_version: 11
+colormap_files: [colormaps.example.yaml]
+view:
+  - id: owner-image
+    kind: ndarray
+    title: Owner image
+    source:
+      node_name: image-owner
+      media_name: image
+    egui:
+      open_on_start: true
+      colormap: blue-white-red
+      preserve_square_elements: true

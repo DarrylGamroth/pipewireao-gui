@@ -1,0 +1,17 @@
+# Same-frame mean slopes from the headless scientific summary owner.
+# Field positions, labels and units are supplied by the source.
+schema_version: 11
+view:
+  - id: mean-slopes
+    kind: time_series
+    title: Mean X/Y slopes
+    expected_schema: pipewireao/shack-hartmann-summary-f32/1
+    xy_channels: [mean_x_slope, mean_y_slope]
+    xy_equal_axes: true
+    y_axis_title: Mean Y slope
+    history_capacity: 2048
+    source:
+      node_name: rtc-wfs-summary-queue-output
+      media_name: wfs-summary
+    egui:
+      open_on_start: true

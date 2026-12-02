@@ -1,0 +1,37 @@
+[package]
+name = "pipewireao-gui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+fitsio-pure = "=0.22.0"
+# egui 0.37 separates the symbol fallback from the base text fonts.
+egui = { version = "=0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+elk-layout = "=0.11.0"
+serde_yaml_ng = "=0.10.0"
+web-time = "=1.1.0"
+time = { version = "0.3", default-features = false, features = ["std", "formatting"] }
+egui_tiles = { version = "=0.18.0", default-features = false, features = ["serde"] }
+egui_plot = { version = "=0.38.0", default-features = false }
+egui_table = { version = "=0.11.0", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "ErrorEvent", "Event", "Window", "Performance"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3.20"
+ron = "0.12"
+fitsio = "=0.21.10"
+eframe = { version = "=0.37.0", default-features = false, features = ["persistence"] }
+egui_kittest = { version = "=0.37.0", default-features = false, features = ["eframe", "snapshot", "wgpu"] }
+pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
+
+[lints.rust]
+missing_docs = "warn"

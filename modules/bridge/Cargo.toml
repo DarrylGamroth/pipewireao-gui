@@ -1,0 +1,16 @@
+[package]
+name = "pipewireao-module-protocol-web"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pipewire_module_protocol_web"
+crate-type = ["cdylib"]
+test = true
+
+[dependencies]
+pipewireao-bridge = { path = "../../crates/bridge" }
+pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
+libc = "0.2"

@@ -1,0 +1,375 @@
+# GUI reference
+
+Copy an example from [config/](../config/) and use source selectors advertised by your graph.
+
+## Operator-view configuration
+
+Load a view file from **File > Open view configuration…** or provide
+one at startup:
+
+```sh
+cargo run -- --view-config config/operator-views.example.yaml
+```
+
+To attach the existing pixel-calibration filter, frame assembly, and a
+capacity-one ndarray queue to a running local video graph, select a source
+mode negotiated as `GRAY8`, `GRAY16_LE`, or `GRAY16_BE`, enable a positive
+frame rate, and restart acquisition. Then run:
+
+```sh
+julia --startup-file=no --project=scripts scripts/run_pixel_calibration_test_graph.jl
+```
+
+The Julia fixture uses `PipeWireAO.jl` directly: it discovers registry globals,
+enumerates the exact capture format mirrored by the queue's
+`video-queue-output` `EnumFormat`, and reads an ordinary source's active
+output-port `Format`. It does not invoke `pwao-cli` or parse `pwao-dump` output,
+and it refuses to construct a mismatched graph. Frame assembly
+negotiates transparent complete-frame passthrough for Gigelink and the
+configured row-block alternative for a row-block source. Its output feeds the
+existing queue module configured as a capacity-one, lease-backed
+`application/ndarray` observation boundary. The GUI observes
+`calibrated-pixels-queue-output`.
+
+The operator-view schema is owned by this GUI and accepts version 11 only. It rejects
+unknown fields, unknown view kinds, duplicate stable IDs, invalid logical
+bindings, and unsupported schema versions. It is separate from the active RTC
+development configuration, which remains standard PipeWire relaxed SPA-JSON.
+The example contains six configured views using four view kinds:
+
+- `video_source`
+- `ndarray`
+- `deformable_mirror_actuator_map`
+- `component_status`
+
+The separately declared `shack_hartmann_wavefront_sensor` overlay kind contains
+`id`, `layout`, `slopes`, `flux`, `validity` and optional `egui.show_quiver`.
+The `pyramid_wavefront_sensor` overlay contains `id`, `regions`, `flux` and
+optional `egui` region/centre display defaults.
+`video_source` and `ndarray` views may reference its ID with `overlay`; other
+kinds cannot. Pixel `[view.source]` tables use exact `node_name` and
+`media_name` PipeWire selectors, not agent/sample identities. Shack–Hartmann,
+pyramid, and DM bindings use `component` and `product` as GUI-only preview
+declarations. They do not resolve native sources or establish a live sample
+association. The `component_status` kind uses a GUI-only `component` placeholder;
+it is not an RTC or PipeWire identity mapping. Actual RTC session status is
+provided by the RTC session panel. Component-status Details has no Configured
+sources entries and continues to identify the live view as unimplemented. See the [GUI language and binding
+boundaries](language.md) for these distinctions. Overlay IDs are distinct
+from view and group IDs. Unknown or
+duplicate overlay declarations, invalid bindings and missing references fail
+configuration validation. The former standalone Shack-Hartmann view kind and
+all earlier operator-view schemas are rejected.
+
+There is no built-in pyramid Differential signal panel or configured
+Differential-signal view kind. Adding a configured kind requires a concrete
+owner profile; the GUI does not invent bindings for detector regions,
+differential products, validity, calibration, or cross-sample ordering.
+
+Existing `org.calculon...` and `api.calculon...` identifiers and the legacy SPA
+plugin path used by local fixtures are compatibility boundaries. The GUI does
+not rename them independently; their owning versioned schema and artifact
+migrations must define replacements.
+
+The YAML file is the DAW-like Workstation composition layer. A scientist can
+add, remove, title, and repeat named instances of the closed, typed view kinds
+without changing Rust. Distinct stable view IDs may bind the same source; those
+panels share capture where possible but retain independent display state. For
+example, these two views provide an overview and a separately adjustable detail
+panel over one source:
+
+```yaml
+schema_version: 11
+view:
+- id: science-image
+  kind: video_source
+  title: Science Image
+  source:
+    node_name: science-video-source
+    media_name: science-image
+  egui:
+    open_on_start: true
+    colormap: grayscale
+    preserve_square_pixels: true
+- id: science-image-detail
+  kind: video_source
+  title: Science Image Detail
+  source:
+    node_name: science-video-source
+    media_name: science-image
+  egui:
+    open_on_start: true
+    colormap: viridis
+    preserve_square_pixels: true
+```
+
+For `video_source` and `ndarray`, the optional `egui` mapping can contain only
+the settings to override. Omitted fields use the same presentation as an omitted
+mapping: `open_on_start: true`, `colormap: grayscale`, and square pixels or
+array elements. Unknown fields are rejected.
+
+The interactively edited dock tree is persisted separately from this logical
+view composition, as a DAW keeps workspace layout separate from signal or
+device identity. Renderer code still owns the behavior and controls for each
+kind; the file is not an arbitrary widget-description language. Adding a new
+semantic renderer remains a typed code-and-schema change. Panel implementations use the same
+workstation presentation convention: a primary visualization and, when the
+panel has controls or display settings, a tree-style settings area modelled on
+the generic `PropInfo`/`Props` source-control tree. Scientific data such as
+pyramid detector regions must come from an eventual owner contract rather than
+being entered as GUI layout configuration.
+
+For every kind already supported by the GUI-owned schema, creating another
+logical view requires only another YAML `view` entry: the scientist chooses
+its stable ID, title, binding, and declared presentation defaults. No Rust edit
+is required, including when two independently arranged views observe the same
+source. The shared responsive display/settings layout, summary readouts and
+pointer-adjacent hover primitives are implemented and used by several panels.
+Configured panels use compact status/authority headers. Pixel panels keep
+Metadata and the Layers, Viewport, Colour scale, and Colormap categories in the workspace's shared
+Settings panel. Detached views keep the responsive local settings tree.
+Viewport, Colour scale and Colormap are display choices; overlay Layers are presentation-only.
+Image controls, source selection, metadata, WFS layers and DM settings reuse
+one compact, striped label/control grid with shared column and widget sizing.
+Checkboxes use the same labelled row; either the label or checkbox toggles
+the option. Context menus retain direct menu choices instead of nested combo boxes.
+Observed sample metadata is in Metadata; configured sources and layouts are in Details. Video/Source
+and ndarray retain their image context menu. Expanding categories does not change observations;
+graph labels follow the selected body font.
+Headless layout/interaction tests and the fixture-only WASM/Playwright review
+cover shared presentation. Native connection workflows and OS-window behavior
+use their own acceptance tests.
+Ordinary labels and descriptions should use the body font; monospace is
+reserved for identifiers and aligned quantitative readouts. A genuinely new
+semantic kind still requires an owner-approved schema addition and a typed
+renderer.
+
+Scalar colormaps can also be defined in YAML without rebuilding the GUI. Add
+`colormap_files: [colormaps.yaml]` at the document root. Each path is resolved
+relative to the operator-view file. A palette catalog uses this structure:
+
+```yaml
+schema_version: 1
+colormap:
+  - id: blue-white-red
+    name: Blue–white–red
+    colors: [[45, 105, 210], [232, 232, 228], [220, 70, 45]]
+```
+
+Use the stable `id` in a view's `egui.colormap`, or select its display `name`
+in a scalar viewer's Colormap menu or Settings. The catalog also applies to
+ad hoc array views and local FITS inspection. See the
+[complete view example](../config/custom-colormap.example.yaml) and
+[palette file](../config/colormaps.example.yaml). Existing `grayscale` and `viridis`
+remain available with their existing appearance and default selections. The
+example catalog includes the muted blue–white–red DM palette, Cividis, Plasma,
+Inferno, Magma, Turbo, MATLAB Hot and MATLAB Copper. The 256-stop Matplotlib values come from its [listed data](https://github.com/matplotlib/matplotlib/blob/main/lib/matplotlib/_cm_listed.py)
+and the [BIDS colormap data](https://github.com/BIDS/colormap/blob/master/colormaps.py).
+Plasma, Inferno and Magma are CC0 (Nathaniel J. Smith and Stefan van der Walt).
+Cividis is by Jamie R. Nuñez, Christopher R. Anderton and Ryan S. Renslow; its
+source data is from [PNNL cmaputil](https://github.com/pnnl/cmaputil/blob/master/colormaps/cividis.txt)
+under the [Battelle license](https://github.com/pnnl/cmaputil/blob/master/LICENSE).
+Turbo is by Anton Mikhailov / Google, under Apache-2.0 ([Matplotlib contribution](https://github.com/matplotlib/matplotlib/pull/15275)).
+Hot and Copper follow MATLAB's built-in palette definitions ([Hot](https://www.mathworks.com/help/matlab/ref/hot.html),
+[Copper](https://www.mathworks.com/help/matlab/ref/copper.html)). Listed palettes are quantized by rounding each 0–1 RGB channel times
+255; the original three-stop muted DM colors are retained exactly.
+
+Each palette has 2–256 equally spaced RGB stops, with integer channels in
+0–255. Rendering uses the existing scalar interpolation and rounding. IDs use
+1–96 ASCII letters, digits, hyphens or underscores; names contain 1–160 bytes
+of nonempty text without control characters. A configuration admits at most
+16 catalog files, 64 custom palettes in total and 1 MiB per catalog. Unknown
+fields, invalid colors, duplicate IDs (including built-in IDs), unknown selected
+IDs and missing files reject the whole candidate configuration.
+
+Open the operator-view file again to reload changed catalogs. Saved workspace
+presentation stores the palette ID; restoration resolves that ID against the
+current configuration's colors. A removed palette leaves a newly constructed
+view's configured palette selected. Catalogs are owned by each configuration,
+so loading another configuration does not retain its predecessor's choices.
+Operator views accept YAML only; the native PipeWire SPA-JSON configuration
+format is unchanged. The offline actuator-layout exporter and parser use YAML
+as well.
+
+The [science-camera pixel template](../config/science-camera.example.yaml) composes
+the existing Video/Source and ndarray viewers for science images, corrected and
+uncorrected PSFs, a reference PSF and optional uncompensated/residual OPD maps. Its
+bindings are placeholders. Optical measurements depend on the reference, units,
+exposure and sample association published by the scientific owner.
+
+On first use, **Connect to session…** is the primary entry point. Each logical
+view honors its configured
+`open_on_start` value and opens its primary independent dockable tab. A
+deformable-mirror view also offers separate Demanded, Applied, Offset, and
+Shape control tabs when declared. Configured Pyramid WFS views provide Detector
+image and Calibrated pixels tabs. Tabs can be reordered or split within the tiled
+workspace and detached through their context menu. Closing a tab hides only that panel;
+selecting it in the Workspace tree opens it again. The Workspace tree groups scientific components
+under Wavefront sensors and Deformable mirrors, and lists DM Demanded, Applied,
+Offset, and Shape control as independent products. A configured Pyramid WFS
+group contains its configured pixel views. Detector image and Calibrated pixels
+use the shared scalar viewer, Settings, Metadata, and hover behavior.
+A single click selects and opens or focuses that exact existing dock
+tab, including a detached tab; repeated clicks do not create duplicates. The
+tree provides an eye visibility control. It has no read-only Selection sidebar/menu. Row
+hover details and configured panels' Details categories provide the full title,
+binding and scientific metadata. Details presents View ID and View type, native source
+criteria under Configured sources > Pixels, and relevant GUI preview roles
+under the same tree with Preview data badges. It shows only fields relevant to
+the selected panel and, for unimplemented kinds, a static
+**Live view: Unimplemented** row with explanatory hover text; the row does not
+report actual connection state.
+These actions do not select an RTC target or submit RTC,
+acquisition, calibration, or device commands, and they preserve panel state.
+Search and hierarchy remain. Search and selection are transient UI state;
+category expansion uses egui-owned state.
+None adds YAML fields or persisted workspace permissions.
+The native application persists the compatible
+dock tile tree, detached-window placement, update cadence, tooltip preference,
+explicit source choices, colormap, display range, query region,
+query-statistics choice, and viewport. Dock placement is restored only when a
+stable view identity still has the same closed kind. Per-panel presentation is
+restored only when that identity, kind, and configured sample binding remain
+compatible. A view whose binding changed keeps kind-compatible dock placement
+but uses its configured presentation; a new or kind-incompatible view uses
+`open_on_start`. Graph snapshots, samples, in-flight requests, PipeWire object
+IDs, and direct-engineering access are deliberately not persisted.
+
+Interactive loading is atomic. An invalid file reports its validation error
+without replacing the active panels. Compatible stable view IDs retain their
+dock placement and visibility; new or incompatible views honor
+`open_on_start`.
+
+Without `--view-config`, ordinary connected operation exposes only the expert
+PipeWire graph panel. Configured Pyramid WFS image panels are loaded from the
+view configuration; the former Differential signal study is not available in
+the current UI.
+
+Built-in dock titles are **PipeWire graph**, **RTC session** and **RTC controls**;
+the workspace tree uses contextual groups and configured YAML titles. The
+connection shell offers **Connect to session…**. The RTC dialog is also available from the **File** menu; opening or cancelling it does not alter
+models or adapters. Confirming RTC connection requests fresh status and
+attaches the declared graph and configured sample observations.
+Direct engineering access remains disabled by default.
+Use **File > Disconnect** to detach both GUI adapters without stopping the RTC;
+the previous
+remote name remains available for reconnection.
+The **Settings** menu selects the system, dark, or light interface theme and a
+configurable **Refresh interval** in milliseconds. It paces GUI observation and
+repainting; it does not change the source rate. The default is 33 ms (about
+30 Hz). Explicit Apply and lifecycle button clicks use the verified session. Hidden
+video and ndarray panels stop observing their source until they become visible
+again. Settings are arranged as expandable Appearance, Interaction, Access,
+and Updates branches. Interaction can enable or disable GenICam and other
+source-control tooltips. The workspace header reports the observed connection
+state; panel status reports the available product.
+
+## Build and test
+
+CI uses Rust 1.100.0. The native packages use the
+pinned PipeWireAO Rust dependency and a matching
+PipeWireAO SDK. Its GUI-owned operator-view schema is part of the
+browser-compatible library layer. On Linux, the native file chooser uses GTK 3
+directly so it does not depend on an XDG desktop portal; install the GTK 3
+development package
+(`libgtk-3-dev` on Debian or Ubuntu) before building.
+
+```sh
+PIPEWIREAO_BUILD="$(realpath ../PipeWireAO/build)"
+export PKG_CONFIG_PATH="$PIPEWIREAO_BUILD/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export LD_LIBRARY_PATH="$PIPEWIREAO_BUILD/src/pipewire${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_BUILD/spa/plugins"
+export PIPEWIREAO_CONFIG_DIR="$PIPEWIREAO_BUILD/src/daemon"
+export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_BUILD/src/modules"
+cargo fmt-project --check
+cargo test --locked --workspace
+cargo check-wasm
+cargo clippy --locked --workspace --all-targets -- -D warnings
+julia --startup-file=no --project=scripts scripts/runtests.jl
+```
+
+For an installed SDK, replace the build-tree environment exports with its
+matching directories before running the same checks:
+
+```sh
+PIPEWIREAO_PREFIX=/absolute/path/to/matching-sdk
+export PKG_CONFIG_PATH="$PIPEWIREAO_PREFIX/lib/pkgconfig"
+export LD_LIBRARY_PATH="$PIPEWIREAO_PREFIX/lib"
+export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_PREFIX/lib/spa-ao-0.2"
+export PIPEWIREAO_CONFIG_DIR="$PIPEWIREAO_PREFIX/share/pipewire-ao"
+export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_PREFIX/lib/pipewire-ao-0.3"
+```
+
+Native socket tests require the SPA plugin and configuration exports as well as
+the library search path.
+
+## Optional inspection for GUI development
+
+The default build has no egui inspection server. To let an external inspector
+such as [egui_mcp](https://github.com/rerun-io/egui_crates/tree/main/crates/egui_mcp)
+read the widget tree and drive normal GUI input, use the opt-in native feature:
+
+```sh
+EGUI_INSPECTION=1 cargo run --features inspection -- --view-config config/operator-views.example.yaml
+```
+
+The upstream eframe inspection feature listens on `127.0.0.1:5719` for that
+setting. Leaving `EGUI_INSPECTION` unset or setting it to `0` keeps inspection
+off even in a feature-enabled build. The MCP server is a separate development
+tool; it is not a GUI dependency or an RTC API. Input follows the same visible
+controls and operator opt-in checks as a human operator. Screenshot capture
+requires a visible rendered window. See the upstream
+[inspection guide](https://github.com/emilk/egui/tree/0.37.0/crates/egui_inspection).
+
+## Launch against installed PipeWireAO
+
+Use the native SDK selected by the RTC deployment for both the desktop
+application and the WebSocket bridge. CI uses PipeWireAO SDK 4.0.2. The Julia fixtures in `scripts/` resolve PipeWireAO 0.9.2
+and PipeWireAO_jll 4.0.2. The Rust binding pin
+`0897f4137df53cf89f19fda1d6233f434c931b5b` uses the native 4 metadata layout.
+Both clients share the [FITS metadata mapping](FITS_EXPORT.md#header-summaries-with-metadata-400).
+
+From this checkout, use the launcher to run a release GUI against the installed
+libraries and pkg-config files. It uses `/opt/pipewireao` by default and passes GUI arguments through. Set
+`PIPEWIREAO_GUI_CPUS` to opt into CPU affinity. Set
+`PIPEWIREAO_PREFIX` to use another install prefix; inherited
+`PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` entries are preserved. The launcher
+selects the unique PipeWireAO library directory under `lib`, `lib64`, or a
+multiarch subdirectory of `lib`, and configures its `spa-ao-0.2` plugins,
+`pipewire-ao-0.3` modules and `share/pipewire-ao` configuration. Explicit
+`PIPEWIREAO_SPA_PLUGIN_DIR`, `PIPEWIREAO_MODULE_DIR` and
+`PIPEWIREAO_CONFIG_DIR` overrides are preserved.
+
+```sh
+./scripts/run-gui.sh --view-config config/operator-views.example.yaml
+```
+
+For deterministic rendering checks without a running daemon, use the internal
+[browser review harness](../tools/browser-review/README.md).
+
+When a Wayland session is forwarded through waypipe, the graphics-resource
+protocol path can fail while a detached or maximized window is resized. Mesa
+software rendering is useful for host-driver failures:
+
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+  cargo run -- --view-config config/operator-views.example.yaml
+```
+
+This is a display-forwarding workaround. It does not change PipeWire transport,
+panel resize behavior, or RTC capability.
+
+If the application instead exits with `waypipe internal error`, software
+rendering in the application is not sufficient: the already-running waypipe
+proxy still exposes GPU-resource protocols. Restart the forwarding connection
+with waypipe's `--no-gpu` (`-n`) option. Use the same waypipe release at both
+ends; a client/server version mismatch can still fail shared-memory transfer
+during resize even with GPU forwarding disabled. For waypipe's SSH wrapper,
+the form is:
+
+```sh
+waypipe --no-gpu ssh HOST COMMAND
+```
+
+Then run the GUI with the software-rendering environment above. The option must
+be selected when waypipe starts; it cannot be applied to an existing proxy.

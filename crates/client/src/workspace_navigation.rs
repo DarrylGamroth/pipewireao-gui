@@ -1,0 +1,217 @@
+//! Target-neutral workspace hierarchy and selection, independent of docking and RTCs.
+
+use std::hash::Hash;
+
+use crate::panel_actions::{self, Icon};
+
+/// An existing panel identity and its current presentation metadata.
+pub struct Panel<K> {
+    pub id: K,
+    /// Compact tree label; the full dock title and metadata are available on hover.
+    pub label: String,
+    pub title: String,
+    pub status: String,
+    pub details: String,
+    /// Whether the panel is currently shown in the workspace.
+    pub visible: bool,
+}
+
+/// A GUI-only grouping, not a source, graph, or RTC execution group.
+pub struct Group<K> {
+    pub id: String,
+    pub title: String,
+    pub panels: Vec<Panel<K>>,
+    pub groups: Vec<Group<K>>,
+}
+
+impl<K: PartialEq> Group<K> {
+    fn find(&self, id: &K) -> Option<&Panel<K>> {
+        self.panels
+            .iter()
+            .find(|panel| &panel.id == id)
+            .or_else(|| self.groups.iter().find_map(|group| group.find(id)))
+    }
+
+    fn matches(&self, query: &str, ancestors: &str) -> bool {
+        let path = format!("{ancestors} {}", self.title);
+        self.panels.iter().any(|panel| panel.matches(query, &path))
+            || self.groups.iter().any(|group| group.matches(query, &path))
+    }
+}
+
+impl<K> Panel<K> {
+    fn matches(&self, query: &str, ancestors: &str) -> bool {
+        matches_search(
+            query,
+            &format!("{ancestors} {} {}", self.label, self.title),
+            &self.details,
+        )
+    }
+}
+
+/// Actions emitted by the workspace hierarchy.
+#[derive(Debug, PartialEq)]
+pub enum Action<K> {
+    Reveal(K),
+    SetVisibility(K, bool),
+}
+
+/// Transient UI state. It contains no source selection or property drafts.
+pub struct Navigation<K> {
+    pub search: String,
+    selected: Option<K>,
+}
+
+impl<K> Default for Navigation<K> {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            selected: None,
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
+    pub fn selected(&self) -> Option<&K> {
+        self.selected.as_ref()
+    }
+
+    pub fn select(&mut self, id: K) {
+        self.selected = Some(id);
+    }
+
+    /// Reconcile against the complete registry, not the search result or open tabs.
+    pub fn reconcile(&mut self, groups: &[Group<K>]) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| find(groups, id).is_none())
+        {
+            self.selected = None;
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, groups: &[Group<K>]) -> Vec<Action<K>> {
+        self.reconcile(groups);
+        ui.strong("Workspace");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.search).hint_text("Search panels and bindings"),
+        )
+        .accessible_name("Search panels and bindings");
+        let query = self.search.trim().to_lowercase();
+        let mut actions = Vec::new();
+        egui::ScrollArea::vertical()
+            .id_salt("workspace-tree")
+            .show(ui, |ui| {
+                // A long collapsing header can expand its child UI. Keep row
+                // actions anchored to the tree viewport, independent of depth.
+                let right = ui.max_rect().right().min(ui.clip_rect().right());
+                for group in groups {
+                    self.show_group(ui, group, &query, "", right, &mut actions);
+                }
+                if !groups.iter().any(|group| group.matches(&query, "")) {
+                    ui.label("No matching panels.");
+                }
+            });
+        actions
+    }
+
+    fn show_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &Group<K>,
+        query: &str,
+        ancestors: &str,
+        right: f32,
+        actions: &mut Vec<Action<K>>,
+    ) {
+        if !group.matches(query, ancestors) {
+            return;
+        }
+        let header = egui::CollapsingHeader::new(&group.title)
+            .id_salt(("workspace-group", &group.id))
+            .default_open(true);
+        let header = if query.is_empty() {
+            header
+        } else {
+            header.open(Some(true))
+        };
+        let path = format!("{ancestors} {}", group.title);
+        header.show(ui, |ui| {
+            for panel in &group.panels {
+                if panel.matches(query, &path) {
+                    self.show_panel(ui, panel, right, actions);
+                }
+            }
+            for child in &group.groups {
+                self.show_group(ui, child, query, &path, right, actions);
+            }
+        });
+    }
+
+    fn show_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        panel: &Panel<K>,
+        right: f32,
+        actions: &mut Vec<Action<K>>,
+    ) -> egui::Rect {
+        ui.push_id(&panel.id, |ui| {
+            let visibility_label = if panel.visible {
+                format!("Hide {}", panel.title)
+            } else {
+                format!("Show {}", panel.title)
+            };
+            let width = right - ui.available_rect_before_wrap().left();
+            let spacing = ui.spacing().item_spacing.x;
+            let icon_width = 24.0;
+            let label_width = (width - icon_width - spacing).max(1.0);
+            let (reveal_response, visibility_response) = ui
+                .horizontal(|ui| {
+                    let response = ui
+                        .add_sized(
+                            [label_width, 24.0],
+                            egui::Button::selectable(self.selected.as_ref() == Some(&panel.id), ())
+                                .left_text(&panel.label)
+                                .truncate(),
+                        )
+                        .on_hover_text(format!(
+                            "{}\n{}\n{}",
+                            panel.title, panel.status, panel.details
+                        ));
+                    let icon = if panel.visible {
+                        Icon::Visible
+                    } else {
+                        Icon::Hidden
+                    };
+                    (response, panel_actions::button(ui, icon, &visibility_label))
+                })
+                .inner;
+            if reveal_response.clicked() {
+                self.select(panel.id.clone());
+                actions.push(Action::Reveal(panel.id.clone()));
+            }
+            if visibility_response.clicked() {
+                actions.push(Action::SetVisibility(panel.id.clone(), !panel.visible));
+            }
+            visibility_response.rect
+        })
+        .inner
+    }
+}
+
+fn find<'a, K: PartialEq>(groups: &'a [Group<K>], id: &K) -> Option<&'a Panel<K>> {
+    groups.iter().find_map(|group| group.find(id))
+}
+
+pub fn matches_search(query: &str, title: &str, details: &str) -> bool {
+    let title = title.to_lowercase();
+    let details = details.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| title.contains(word) || details.contains(word))
+}
+
+#[cfg(test)]
+mod tests;

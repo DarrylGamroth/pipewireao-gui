@@ -1,0 +1,98 @@
+# GUI pixel-view template, not an RTC deployment or science-output protocol.
+# Replace every placeholder node_name/media_name criterion with an explicitly published,
+# compatible non-gating observation source. These names do not correspond to
+# outputs in the current RTC deployment. Basic readouts require actual source pixels;
+# no optical metrics or preview data are created.
+# Launch with --view-config config/science-camera.example.yaml after editing.
+# The camera image is not intrinsically a normalized point-spread function.
+# Whether correction is active must not be inferred from this panel title.
+# Owner-normalized simulated counterpart to the camera image. Do not rename
+# arbitrary camera counts to PSF or infer this product from RTC state.
+# A matched, independent simulation branch without DM correction; not a request
+# to stop correction in the running RTC. Its normalization belongs to the owner.
+# Optional diagnostic views. OPD is an optical path length, not phase or a DM
+# command. Units, support and registration must be declared by the source.
+schema_version: 11
+group:
+  - id: science-cameras
+    title: Science cameras
+  - id: science-camera
+    title: Science camera
+    parent: science-cameras
+  - id: simulation
+    title: Simulation
+view:
+  - id: science-image
+    kind: video_source
+    title: Science image
+    group: science-camera
+    source:
+      node_name: placeholder-science-source
+      media_name: science-image
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_pixels: true
+      measurements:
+        scope: whole_image
+        selected:
+          - minimum
+          - maximum
+          - mean
+          - standard_deviation
+          - finite_sample_count
+  - id: corrected-psf
+    kind: ndarray
+    title: Corrected PSF
+    group: science-camera
+    source:
+      node_name: placeholder-science-diagnostics
+      media_name: corrected-psf
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_elements: true
+  - id: uncorrected-psf
+    kind: ndarray
+    title: Uncorrected PSF
+    group: simulation
+    source:
+      node_name: placeholder-science-diagnostics
+      media_name: uncorrected-psf
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_elements: true
+  - id: reference-psf
+    kind: ndarray
+    title: Diffraction-limited reference
+    group: simulation
+    source:
+      node_name: placeholder-science-diagnostics
+      media_name: reference-psf
+    egui:
+      open_on_start: false
+      colormap: grayscale
+      preserve_square_elements: true
+  - id: uncompensated-opd
+    kind: ndarray
+    title: Uncompensated pupil OPD
+    group: simulation
+    source:
+      node_name: placeholder-science-diagnostics
+      media_name: uncompensated-opd
+    egui:
+      open_on_start: false
+      colormap: viridis
+      preserve_square_elements: true
+  - id: residual-opd
+    kind: ndarray
+    title: Residual wavefront (OPD)
+    group: simulation
+    source:
+      node_name: placeholder-science-diagnostics
+      media_name: residual-opd
+    egui:
+      open_on_start: false
+      colormap: viridis
+      preserve_square_elements: true

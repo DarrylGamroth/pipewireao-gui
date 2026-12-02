@@ -1,0 +1,405 @@
+use super::*;
+use crate::test_ui::HeadlessContext as _;
+use pipewireao_gui::client::ConnectionStatus;
+use pipewireao_gui::rtc::{RtcCommand, RtcEvent, RtcOutcome, RtcReply, RtcResult, RtcState};
+
+fn input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 700.0),
+        )),
+        ..Default::default()
+    }
+}
+
+fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    output
+        .shapes
+        .iter()
+        // Dialog headings precede the identically titled action button.
+        .rev()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing rendered text: {label}"))
+}
+
+fn click(position: egui::Pos2) -> egui::RawInput {
+    egui::RawInput {
+        events: vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..input()
+    }
+}
+
+fn app(preview: bool) -> PipeWireAoApp {
+    PipeWireAoApp::new(crate::tests::example_config(), None, preview)
+}
+
+#[test]
+fn connection_action_is_visible_in_preview_and_disconnected_mode() {
+    for preview in [true, false] {
+        let mut app = app(preview);
+        let context = egui::Context::default();
+        let before_rtc = app.rtc_model.snapshot();
+        let before_client = app.client_model.snapshot().clone();
+        let _ = context.run_test_ui(input(), |ui| {
+            app.show_workspace_menu(ui);
+        });
+        let output = context.run_test_ui(input(), |ui| {
+            app.show_workspace_menu(ui);
+        });
+        text_position(&output, "File");
+        text_position(&output, "⚙");
+        let position = text_position(&output, "Connect to session…");
+        let _ = context.run_test_ui(click(position), |ui| {
+            assert_eq!(
+                app.show_workspace_menu(ui),
+                super::super::WorkspaceAction::ConnectSession
+            );
+        });
+        app.open_connection_dialog(ConnectionDialog::Session);
+        assert_eq!(app.panel_preview, preview);
+        assert_eq!(app.rtc_model.snapshot(), before_rtc);
+        assert_eq!(app.client_model.snapshot().revision, before_client.revision);
+        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    }
+}
+
+#[test]
+fn connected_header_offers_disconnect_without_a_file_menu() {
+    let mut app = app(false);
+    app.rtc_model.connect();
+    let before = app.rtc_model.snapshot();
+    let context = egui::Context::default();
+    let _ = context.run_test_ui(input(), |ui| {
+        app.show_workspace_menu(ui);
+    });
+    let output = context.run_test_ui(input(), |ui| {
+        app.show_workspace_menu(ui);
+    });
+    let position = text_position(&output, "Disconnect");
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "Connect to session…")));
+    let _ = context.run_test_ui(click(position), |ui| {
+        assert_eq!(
+            app.show_workspace_menu(ui),
+            super::super::WorkspaceAction::Disconnect
+        );
+    });
+    assert_eq!(
+        app.rtc_model.snapshot(),
+        before,
+        "menu rendering returns an action without dispatching lifecycle requests"
+    );
+}
+
+#[test]
+fn opening_and_cancelling_either_dialog_preserves_preview_and_models() {
+    for preview in [true, false] {
+        for dialog in [ConnectionDialog::Session, ConnectionDialog::PipeWire] {
+            let mut app = app(preview);
+            let context = egui::Context::default();
+            let before = app.rtc_model.snapshot();
+            let revision = app.client_model.snapshot().revision;
+            let presentations = app
+                .views
+                .iter()
+                .map(|view| view.presentation())
+                .collect::<Vec<_>>();
+            app.open_connection_dialog(dialog);
+            let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+            let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+            let position = text_position(&output, "Cancel");
+            let _ = context.run_test_ui(click(position), |ui| app.show_connection_dialog(ui));
+            assert!(app.connection_dialog.is_none());
+            assert_eq!(app.panel_preview, preview);
+            assert_eq!(app.rtc_model.snapshot(), before);
+            assert_eq!(app.client_model.snapshot().revision, revision);
+            assert_eq!(
+                app.views
+                    .iter()
+                    .map(|view| view.presentation())
+                    .collect::<Vec<_>>(),
+                presentations
+            );
+            assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+            assert!(!app.direct_engineering_access);
+        }
+    }
+}
+
+#[test]
+fn escape_dismisses_without_attaching_and_preserves_pending_request() {
+    let mut app = app(false);
+    app.rtc_model.connect();
+    app.rtc_model.request(RtcCommand::Status).unwrap();
+    let before = app.rtc_model.snapshot();
+    app.open_connection_dialog(ConnectionDialog::Session);
+    let context = egui::Context::default();
+    let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let _ = context.run_test_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..input()
+        },
+        |ui| app.show_connection_dialog(ui),
+    );
+    assert!(app.connection_dialog.is_none());
+    assert_eq!(app.rtc_model.snapshot(), before);
+    assert!(app.rtc_adapter.is_none());
+}
+
+#[test]
+fn explicit_connection_leaves_preview_but_waits_for_fresh_verification() {
+    let mut app = app(true);
+    // An embedded NUL cannot identify a valid locator. This checks the GUI
+    // transition without addressing any existing deployment.
+    app.connect_session("\0".into());
+    assert!(!app.panel_preview);
+    assert!(app.workspace_open);
+    assert!(app.adapter.is_none());
+    assert!(!app.direct_engineering_access);
+    let snapshot = app.rtc_model.snapshot();
+    assert!(!snapshot.connected && snapshot.pending.is_none());
+    assert!(!snapshot.fresh_status && snapshot.session_id.is_none());
+    assert_eq!(app.navigation.selected(), Some(&PanelTab::RtcSession));
+    assert_eq!(app.active_settings_target(), Some(PanelTab::RtcSession));
+    let context = egui::Context::default();
+    let output = context.run_test_ui(input(), |ui| app.show_dock_area(ui));
+    text_position(&output, "Disconnected");
+    for label in ["Start", "Stop", "Reset"] {
+        let button = text_position(&output, label);
+        let _ = context.run_test_ui(click(button), |ui| app.show_dock_area(ui));
+        assert_eq!(
+            app.rtc_model.snapshot(),
+            snapshot,
+            "unverified {label} is disabled"
+        );
+    }
+    app.disconnect_rtc();
+    assert!(!app.rtc_model.snapshot().connected);
+}
+
+#[test]
+fn blank_connection_does_not_leave_preview() {
+    let mut app = app(true);
+    app.connect_session("  ".into());
+    assert!(app.panel_preview);
+    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_model.snapshot().pending.is_none());
+}
+
+#[test]
+fn dialog_button_explicitly_connects_without_a_lifecycle_request() {
+    let mut app = app(true);
+    app.open_connection_dialog(ConnectionDialog::Session);
+    let context = egui::Context::default();
+    context.global_style_mut(|style| style.animation_time = 0.0);
+    let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let advanced = text_position(&output, "Advanced");
+    let output = context.run_test_ui(click(advanced), |ui| app.show_connection_dialog(ui));
+    let field = text_position(&output, "/run/user/…/control.json");
+    let _ = context.run_test_ui(click(field), |ui| app.show_connection_dialog(ui));
+    // Too long for any locator path: this cannot reach a real endpoint.
+    let _ = context.run_test_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Text("x".repeat(256))],
+            ..input()
+        },
+        |ui| app.show_connection_dialog(ui),
+    );
+    assert!(app.panel_preview);
+    assert!(app.rtc_adapter.is_none());
+    let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let button = text_position(&output, "Connect to session");
+    let _ = context.run_test_ui(click(button), |ui| app.show_connection_dialog(ui));
+    assert!(!app.panel_preview);
+    assert!(app.connection_dialog.is_none());
+    assert!(!app.rtc_model.snapshot().connected);
+    assert!(app.rtc_model.snapshot().pending.is_none());
+    assert!(app.adapter.is_none());
+    app.disconnect_rtc();
+}
+
+#[test]
+fn connection_status_uses_owner_evidence_independently_of_pipewire() {
+    let mut app = app(false);
+    let context = egui::Context::default();
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    text_position(&output, "RTC · disconnected");
+    text_position(&output, "PipeWire · disconnected");
+    let generation = app.rtc_model.connect();
+    let request = app.rtc_model.request(RtcCommand::Status).unwrap();
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    text_position(&output, "RTC · querying status…");
+    app.rtc_model.apply(RtcEvent::Reply {
+        generation,
+        reply: RtcReply {
+            accepted: None,
+            id: request.id,
+            session_id: Some("fixture-session".into()),
+            state: Some(RtcState::Running),
+            response: Ok((
+                RtcOutcome::Observed,
+                RtcResult::Status {
+                    lifecycle_state: RtcState::Running,
+                    running: true,
+                    owned_nodes: 2,
+                    owned_links: 1,
+                    discarded_buffers: 0,
+                },
+            )),
+        },
+    });
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    text_position(&output, "RTC · RUNNING");
+    text_position(&output, "PipeWire · disconnected");
+    let request = app.rtc_model.request(RtcCommand::Status).unwrap();
+    app.rtc_model.apply(RtcEvent::Unknown {
+        generation,
+        id: request.id,
+        detail: "fixture disconnect".into(),
+    });
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    text_position(&output, "RTC · disconnected");
+    text_position(&output, "PipeWire · disconnected");
+}
+
+#[test]
+fn pending_non_status_query_does_not_claim_status_refresh() {
+    let mut app = app(false);
+    app.rtc_model.connect();
+    app.rtc_model.request(RtcCommand::Groups).unwrap();
+    let context = egui::Context::default();
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    text_position(&output, "RTC · status unavailable");
+}
+
+#[test]
+fn selected_endpoint_does_not_claim_a_live_rtc_connection() {
+    let mut app = app(false);
+    let generation = app.rtc_model.connect();
+    let request = app.rtc_model.request(RtcCommand::Status).unwrap();
+    let context = egui::Context::default();
+    for failed in [false, true] {
+        if failed {
+            app.rtc_model.apply(RtcEvent::Unknown {
+                generation,
+                id: request.id.clone(),
+                detail: "endpoint unavailable".into(),
+            });
+        }
+        // A live native client is retained until an unknown result, then retired.
+        assert_eq!(app.rtc_model.snapshot().connected, !failed);
+        assert!(!app.rtc_model.snapshot().fresh_status);
+        app.reveal_panel(PanelTab::RtcSession);
+        let output = context.run_test_ui(input(), |ui| app.show_dock_area(ui));
+        text_position(
+            &output,
+            if failed {
+                "Disconnected"
+            } else {
+                "Status stale · Refresh required"
+            },
+        );
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                if matches!(text.galley.text(), "READY" | "RUNNING")))
+        );
+        let groups = app.navigation_groups();
+        let rtc = groups.iter().find(|group| group.id == "rtc").unwrap();
+        let row = rtc
+            .panels
+            .iter()
+            .find(|panel| panel.id == PanelTab::RtcSession)
+            .unwrap();
+        assert_eq!(
+            row.status,
+            if failed {
+                "RTC endpoint not selected"
+            } else {
+                "RTC endpoint selected · status required"
+            }
+        );
+        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    }
+}
+
+#[test]
+fn pipewire_dialog_connects_only_the_observer_on_explicit_click() {
+    let mut app = app(true);
+    // Exceeds the Unix socket address limit; never addresses a live remote.
+    app.remote = "x".repeat(256);
+    let before_rtc = app.rtc_model.snapshot();
+    app.open_connection_dialog(ConnectionDialog::PipeWire);
+    let context = egui::Context::default();
+    let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    assert!(app.panel_preview && app.adapter.is_none());
+    let position = text_position(&output, "Connect PipeWire");
+    let _ = context.run_test_ui(click(position), |ui| app.show_connection_dialog(ui));
+    assert!(!app.panel_preview);
+    assert!(app.adapter.is_some());
+    assert!(app.connection_dialog.is_none());
+    assert!(app.rtc_adapter.is_none());
+    assert_eq!(app.rtc_model.snapshot(), before_rtc);
+    assert!(!app.direct_engineering_access);
+    app.disconnect();
+}
+
+#[test]
+fn pipewire_status_uses_model_evidence_not_adapter_or_remote_draft() {
+    use pipewireao_gui::client::{AdapterEvent, ConnectionGeneration, GraphSnapshot};
+    let mut app = app(false);
+    let context = egui::Context::default();
+    for (revision, connection_status, label) in [
+        (1, ConnectionStatus::Connecting, "PipeWire · connecting…"),
+        (
+            2,
+            ConnectionStatus::Connected,
+            "PipeWire · connected · 0 nodes",
+        ),
+    ] {
+        app.client_model.reduce_event(AdapterEvent::Graph {
+            generation: ConnectionGeneration(1),
+            revision,
+            snapshot: GraphSnapshot {
+                connection_status,
+                ..GraphSnapshot::default()
+            },
+        });
+        app.remote = "unsubmitted remote draft".into();
+        assert!(app.adapter.is_none());
+        let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+        text_position(&output, label);
+        text_position(&output, "RTC · disconnected");
+    }
+}

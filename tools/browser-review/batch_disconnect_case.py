@@ -1,0 +1,239 @@
+"""Verify terminal transaction receipts through browser teardown and RTC selection."""
+
+import json
+import struct
+from urllib.parse import urlsplit
+
+from playwright.sync_api import TimeoutError
+
+from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, response, text
+from dm_deadline_case import DmFixture
+from live_review import state, wait_state
+from review import click, text_at
+from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
+from rtc_ui_review import submit_transaction
+
+PARAMETERS = ('first', 'second')
+CONFIG = 'schema_version: 11\nsession: {label: fixture, graphs: [dm]}\nview: []\nparameter:\n' + ''.join(
+    f"""  - title: Fixture {name}
+    graph: dm
+    parameter: {name}
+    shape: [1]
+    layout: column-major
+    schema: fixture/array/1
+""" for name in PARAMETERS
+)
+REPLACEMENT = 'b9d170e2-e1e7-4cdd-a15e-f994dc4b2455'
+
+
+class BatchFixture(DmFixture):
+    def __init__(self, page):
+        super().__init__(page)
+        self.config = CONFIG
+        self.transport = 'tooltips'
+        self.writes = []
+        self.prepared = []
+        self.replacement = dict(self.session, session_id=REPLACEMENT, owner_pid=124, incarnation=6)
+        self.hint = {key: self.replacement[key] for key in (
+            'label', 'session_id', 'owner_pid', 'incarnation', 'node_name'
+        )}
+        self.catalog = [
+            dict(id=name, content_oid='a' * 40, commit_oid='b' * 40, object_format='sha1',
+                 sequence=index, manifest=dict(
+                     label=f'Catalog {name}', scope=dict(graph='dm', parameter=name),
+                     schema='fixture/array/1',
+                     preparation=dict(target_type='Float32', target_shape=[1])))
+            for index, name in enumerate(PARAMETERS, 1)
+        ]
+        for path in ('**/backend-capabilities', '**/backend-capabilities?attachment=*'):
+            page.route(path, lambda route: Fixture.resource(
+                route, '{"native_parity":true,"engineering_controls":false}'))
+        page.route('**/view-config.yaml?attachment=*', lambda route: Fixture.resource(route, CONFIG))
+
+    def graph_registry(self):
+        graph = record(pod_id(11), long(110), text('dm'), text('Data/Filter'), text('running'),
+                       text('fixture'), long(1), long(0), text(''), text(''))
+        return super().graph_registry(extra_nodes=(graph,))
+
+    def socket(self, route):
+        url = urlsplit(route.url)
+        if url.path == '/events' and url.query:
+            self.events = 1
+        if url.path not in ('/sessions', '/management'):
+            return super().socket(route)
+        sessions = url.path == '/sessions'
+        ready = dict(event='Ready')
+        if not sessions:
+            ready.update(catalog_available=True, simulator_available=False)
+        route.send(response(ready, sessions=sessions))
+
+        def request(data):
+            correlation, metadata = fields(data)[1:3]
+            identity, = struct.unpack('<Q', correlation[1])
+            action = json.loads(metadata[1][:-1])
+            operation = action['operation']
+            if operation == 'Refresh':
+                event = dict(event='Choices', error=None, choices=[
+                    dict(kind='Session', id=1, hint=self.hint, detail='Replacement fixture RTC')])
+            elif operation == 'Select':
+                assert action['choice_id'] == 1, action
+                self.session = self.replacement
+                event = dict(event='Selected', selection=dict(
+                    choice_id=1, attachment='c' * 48, session=self.hint))
+            elif operation == 'Release':
+                event = dict(event='Released', attachment=action['attachment'])
+            elif operation == 'Catalog':
+                event = dict(event='Catalog', page=dict(items=self.catalog, next_after_sequence=None))
+            elif operation == 'BindRtc':
+                event = dict(event='RtcBound', fence=action['fence'])
+            elif operation == 'Prepare':
+                selection = action['selection']
+                assert selection['id'] in PARAMETERS, action
+                self.prepared.append(selection['id'])
+                event = dict(event='Prepared', token=len(self.prepared), selection=selection,
+                             preview=dict(file='fixture.fits', dataset='Image', source_type='F32',
+                                          shape=[1], units=None, attributes={}))
+            else:
+                raise AssertionError(action)
+            route.send(response(event, identity, sessions=sessions))
+        route.on_message(request)
+
+    def rtc_socket(self, route):
+        session = self.session
+        session_id = session['session_id']
+        self.rtc_generation += 1
+        generation = long(self.rtc_generation)
+
+        def event(correlation, opcode, *body):
+            return record(generation, correlation, pod_id(opcode), *body)
+
+        def reply(correlation, request_id, result, accepted=True):
+            body = record(boolean(accepted), request_id, text(session_id), pod_id(4), result)
+            return event(correlation, 3, record(pod_id(1), generation, body))
+
+        identity = record(text(session['label']), text(session_id), pod_id(session['owner_pid']),
+                          long(session['incarnation']), text(session['remote']), text(session['node_name']))
+        selected = record(identity, pod_id(session['global_id']), long(session['object_serial']),
+                          long(session['query_token']), pod_id(4))
+        route.send(event(long(0), 1, selected))
+        route.send(event(long(0), 6, generation, text(session_id), text('a' * 48)))
+
+        def request(data):
+            supplied, correlation, operation, *body = fields(data)
+            assert pod(*supplied) == generation
+            opcode, = struct.unpack('<I', operation[1])
+            correlation = pod(*correlation)
+            if opcode == 1:
+                route.send(event(correlation, 2, boolean(True)))
+                return
+            request_id, _, _, command = fields(pod(*body[0]))
+            tag, *arguments = fields(pod(*command))
+            command_id, = struct.unpack('<I', tag[1])
+            request_id = pod(*request_id)
+            if opcode == 5:
+                assert command_id == 7
+                graph, parameter = arguments[:2]
+                assert graph[1] == b'dm\0'
+                name = parameter[1][:-1].decode()
+                receipt = record(pod_id(7), text('dm'), text(name), pod(1), boolean(False))
+                accepted = reply(correlation, request_id, record(pod_id(1), pod_id(4), receipt))
+                rejected = reply(correlation, request_id,
+                                 record(pod_id(2), text('parameter'), text('Fixture rejected update')),
+                                 accepted=False)
+                self.writes.append((session_id, name, route, accepted, rejected))
+                return
+            assert opcode == 2, (opcode, body)
+            if command_id == 1:
+                result = record(pod_id(1), pod_id(4), boolean(True), long(1), long(0), long(0))
+            elif command_id == 2:
+                result = record(pod_id(2), record())
+            else:
+                assert command_id == 3 and arguments == [(8, b'dm\0')], (command_id, arguments)
+                result = record(pod_id(3), text('dm'), record())
+            route.send(reply(correlation, request_id, record(pod_id(1), pod_id(1), result)))
+        route.on_message(request)
+
+
+def wait_writes(page, fixture, count):
+    for _ in range(100):
+        if len(fixture.writes) >= count:
+            return fixture.writes[count - 1]
+        page.wait_for_timeout(40)
+    raise AssertionError((count, fixture.writes, state(page)))
+
+
+def switch_session(page):
+    before = state(page)['generation']
+    click(page, 'File')
+    click(page, 'Session…')
+    text_at(page, 'Replacement fixture RTC')
+    click(page, 'Connect')
+    try:
+        return wait_state(page, f'state.generation > {before} && state.configuration_ready'
+                          f' && state.rtc.fresh_status && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}'
+                          ' && state')
+    except TimeoutError as error:
+        raise AssertionError(state(page)) from error
+
+
+def batch_disconnect(page, url, mode):
+    fixture = BatchFixture(page)
+    original = fixture.session['session_id']
+    open_clocked_browser(page, url)
+    click(page, 'Connect')
+    wait_state(page, 'state.backend.bound && state.rtc.graph_session_matches && state.rtc.fresh_status')
+    click(page, 'Transaction', side='tree', settled=True)
+    for index, name in enumerate(PARAMETERS, 1):
+        click(page, 'Select target', side='display', settled=True)
+        click(page, f'Fixture {name}', settled=True)
+        click(page, 'Select artifact', side='display', settled=True)
+        click(page, f'Catalog {name}', settled=True)
+        wait_state(page, f'state.backend.prepared.length === {index} && !state.backend.busy')
+        click(page, '+ Add', side='display', settled=True)
+    submit_transaction(page)
+    _, _, route, accepted, rejected = wait_writes(page, fixture, 1)
+    if mode == 'final':
+        route.send(accepted)
+        _, _, route, accepted, _ = wait_writes(page, fixture, 2)
+    expected = {
+        'accepted': '1 of 2 operations acknowledged; 1 not sent',
+        'final': 'All 2 operations acknowledged.',
+        'rejected': 'Update 1 rejected: Fixture rejected update. 0 of 2 operations acknowledged; 1 not sent',
+        'missing': 'Update 1 has an unknown outcome:',
+    }[mode]
+    if mode != 'missing':
+        count = pause_frames(page, '/rtc')
+        route.send(rejected if mode == 'rejected' else accepted)
+        wait_message(page, '/rtc', count)
+        route.close()
+        page.wait_for_function("receiptClock.closes['/rtc'] === 1", polling=10)
+        advance_clock(page, 0)
+        wait_state(page, 'state.backend.disconnected_batch_status')
+    replacement = switch_session(page)
+    summary = replacement['backend']['disconnected_batch_status']
+    assert original in summary and REPLACEMENT not in summary and expected in summary, summary
+    if mode == 'missing':
+        assert '0 of 2 operations acknowledged; 1 not sent' in summary, summary
+    assert replacement['backend']['batch'] is None
+    mutations = [(session, name) for session, name, *_ in fixture.writes]
+    assert mutations == [(original, name) for name in PARAMETERS[:2 if mode == 'final' else 1]], mutations
+    history = [entry for entry in replacement['rtc']['history'] if 'command: Parameter {' in entry]
+    assert len(history) == len(mutations), history
+    for outcome in history:
+        assert original in outcome and REPLACEMENT not in outcome, outcome
+    assert history[-1].startswith(dict(accepted='Accepted', final='Accepted',
+                                       rejected='Rejected', missing='Unknown')[mode]), history
+    click(page, 'Transaction', side='tree', settled=True)
+    text_at(page, summary, side='display')
+    return dict(status=summary, writes=mutations)
+
+
+def batch_disconnects(new, url):
+    results = {}
+    for mode in ('accepted', 'rejected', 'final', 'missing'):
+        context, page = new()
+        try:
+            results[mode] = batch_disconnect(page, url, mode)
+        finally:
+            context.close()
+    return results

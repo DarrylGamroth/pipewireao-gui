@@ -1,0 +1,134 @@
+use crate::{
+    DEFAULT_UPDATE_RATE,
+    workspace::{PanelTab, WORKSPACE_STORAGE_KEY, WorkspaceState},
+};
+use pipewireao_gui::view_panel::ViewPanel;
+use std::time::Duration;
+
+#[test]
+fn current_tiles_restore_hidden_detached_and_selected_panels_with_preferences() {
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    let selected = PanelTab::RtcSession;
+    let detached = PanelTab::FitsInspection;
+    let hidden = PanelTab::View("calibrated-pixels".into());
+    app.reveal_panel(detached.clone());
+    app.tiles_workspace.as_mut().unwrap().detach(&detached);
+    app.reveal_panel(selected.clone());
+    app.set_panel_visibility(hidden.clone(), false);
+    app.update_rate = Duration::from_millis(125);
+    app.show_source_control_tooltips = false;
+    let mut fits_presentation = app.fits_inspection.presentation();
+    fits_presentation.scale = pipewireao_gui::array_display::Scale::Asinh;
+    fits_presentation.show_overview = false;
+    assert!(app.fits_inspection.restore_presentation(&fits_presentation));
+    fn geometry(tiles: &crate::workspace::tiles::TileWorkspace) -> serde_json::Value {
+        let mut value = serde_json::to_value(tiles.capture()).unwrap();
+        // Upstream serializes a HashSet as an array; its order is not layout state.
+        value["tree"]["tiles"]["invisible"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|id| id.as_u64().unwrap());
+        value
+    }
+    let before = geometry(app.tiles_workspace.as_ref().unwrap());
+    let presentations: Vec<_> = app.views.iter().map(ViewPanel::presentation).collect();
+    let mut storage = crate::tests::TestStorage::default();
+    eframe::App::save(&mut app, &mut storage);
+    assert!(
+        !eframe::Storage::get_string(&storage, WORKSPACE_STORAGE_KEY)
+            .unwrap()
+            .contains("dock_state")
+    );
+    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), false);
+    assert_eq!(geometry(restored.tiles_workspace.as_ref().unwrap()), before);
+    assert_eq!(restored.active_settings_target(), Some(selected));
+    assert!(!restored.panel_visible(&hidden));
+    assert!(restored.panel_visible(&detached));
+    assert!(
+        !restored
+            .tiles_workspace
+            .as_ref()
+            .unwrap()
+            .docked_visible()
+            .contains(&detached)
+    );
+    assert_eq!(restored.update_rate, Duration::from_millis(125));
+    assert!(!restored.show_source_control_tooltips);
+    assert_eq!(
+        restored
+            .views
+            .iter()
+            .map(ViewPanel::presentation)
+            .collect::<Vec<_>>(),
+        presentations
+    );
+    assert_eq!(restored.fits_inspection.presentation(), fits_presentation);
+    assert!(restored.workspace_notice.is_none());
+    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+    assert!(!restored.direct_engineering_access);
+}
+
+#[test]
+fn schema_seven_without_tiles_resets_only_layout_and_reports_it() {
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    app.update_rate = Duration::from_millis(125);
+    app.show_source_control_tooltips = false;
+    app.settings_layout = serde_json::from_str(r#"{"preferred_width":475.0}"#).unwrap();
+    let mut saved = WorkspaceState::capture(
+        &app.views,
+        app.tiles_workspace.as_ref().unwrap(),
+        app.update_rate,
+        false,
+        &app.settings_layout,
+    );
+    saved.tiles = None;
+    let mut storage = crate::tests::TestStorage::default();
+    eframe::set_value(&mut storage, WORKSPACE_STORAGE_KEY, &saved);
+    // Unknown obsolete fields are skipped; no dock model or schema migration is retained.
+    let serialized = eframe::Storage::get_string(&storage, WORKSPACE_STORAGE_KEY).unwrap();
+    eframe::Storage::set_string(&mut storage, WORKSPACE_STORAGE_KEY, serialized.replacen("(", "(dock_state: (surfaces: [Main((nodes: [Empty], focused_node: None))], focused_surface: Some((0))),", 1));
+    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), false);
+    assert!(
+        restored
+            .workspace_notice
+            .as_deref()
+            .unwrap()
+            .contains("default panel layout")
+    );
+    assert!(restored.panel_visible(&PanelTab::Graph));
+    assert_eq!(restored.update_rate, app.update_rate);
+    assert!(!restored.show_source_control_tooltips);
+    assert_eq!(restored.settings_layout, app.settings_layout);
+    assert_eq!(
+        restored
+            .views
+            .iter()
+            .map(ViewPanel::presentation)
+            .collect::<Vec<_>>(),
+        app.views
+            .iter()
+            .map(ViewPanel::presentation)
+            .collect::<Vec<_>>()
+    );
+    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+}
+
+#[test]
+fn unsupported_workspace_schema_keeps_safe_defaults() {
+    let app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    let mut saved = WorkspaceState::capture(
+        &app.views,
+        app.tiles_workspace.as_ref().unwrap(),
+        Duration::from_millis(125),
+        false,
+        &app.settings_layout,
+    );
+    saved.schema_version -= 1;
+    let mut storage = crate::tests::TestStorage::default();
+    eframe::set_value(&mut storage, WORKSPACE_STORAGE_KEY, &saved);
+    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), false);
+    assert_eq!(restored.update_rate, DEFAULT_UPDATE_RATE);
+    assert!(restored.show_source_control_tooltips);
+    assert!(restored.panel_visible(&PanelTab::Graph));
+    assert!(restored.workspace_notice.is_none());
+}

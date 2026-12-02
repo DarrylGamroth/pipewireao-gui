@@ -1,0 +1,10 @@
+/target/
+/tools/browser-review/target/
+/tools/browser-review/dist/
+__pycache__/
+*.swp
+core
+core.*
+
+/browser/target/
+/browser/dist/

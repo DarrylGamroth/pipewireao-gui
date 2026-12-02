@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PipeWireAO GUI</title>
+  <link rel="icon" href="data:,">
+  <link data-trunk rel="rust" data-bin="pipewireao-gui-browser">
+  <link data-trunk rel="rust" data-bin="fits-encoder" data-type="worker" data-bindgen-target="web">
+  <link data-trunk rel="copy-file" href="fits-export-worker.js">
+  <style>html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #171717; } canvas { width: 100%; height: 100%; }</style>
+</head>
+<body><canvas id="gui"></canvas></body>
+</html>

@@ -1,0 +1,60 @@
+[package]
+name = "pipewireao-gui-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+autolib = false
+default-run = "pipewireao-gui"
+description = "Detachable engineering GUI for PipeWireAO graphs"
+
+[features]
+default = []
+inspection = ["eframe/inspection"]
+
+[dependencies]
+nix = { version = "0.29.0", features = ["time"] }
+pipewireao-gui = { path = "crates/client" }
+pipewireao-gui-native = { path = "crates/native" }
+# egui 0.37 separates the symbol fallback from the base text fonts.
+egui = { version = "=0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+serde_yaml_ng = "=0.10.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+fitsio = "=0.21.10"
+rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
+raw-window-handle = "0.6.2"
+pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
+tempfile = "3.20"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pipewireao-gui-native = { path = "crates/native", features = ["test-support"] }
+libc = "0.2"
+egui_kittest = { version = "=0.37.0", default-features = false, features = ["eframe", "snapshot", "wgpu"] }
+tempfile = "3.20"
+
+[lints.rust]
+missing_docs = "warn"
+
+[patch.crates-io]
+# Keep displayed Wayland decoration buffers in pools that never grow.
+# See vendor/README.md for attribution, evidence and removal criteria.
+smithay-client-toolkit = { path = "vendor/smithay-client-toolkit" }
+
+[[example]]
+name = "native-observation"
+path = "src/live_observation_example.rs"
+
+[[bin]]
+name = "pipewireao-gui"
+path = "src/main.rs"
+
+[workspace]
+members = ["crates/client", "crates/native", "crates/bridge", "modules/bridge"]
+default-members = [".", "crates/client", "crates/native", "crates/bridge", "modules/bridge"]
+exclude = ["browser", "tools/browser-review"]
+resolver = "2"

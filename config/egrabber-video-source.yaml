@@ -1,0 +1,12 @@
+schema_version: 11
+view:
+  - id: egrabber-video-source
+    kind: video_source
+    title: eGrabber Video Source
+    source:
+      node_name: video-queue-output
+      media_name: raw-video-frame
+    egui:
+      open_on_start: true
+      colormap: grayscale
+      preserve_square_pixels: true

@@ -1,0 +1,675 @@
+//! Read-only exploratory source selection and its per-connection input contract.
+
+use super::*;
+use crate::settings_search::Section;
+use crate::{
+    client::{NdArrayElementType, SourceMatchCriteria},
+    operator_view::TimeSeriesChannel,
+};
+
+#[derive(Debug, PartialEq)]
+pub(super) struct InputContract {
+    schema: String,
+    element_type: NdArrayElementType,
+    layout: NdArrayLayout,
+    rank: u32,
+    rows: u32,
+    columns: u32,
+}
+
+impl From<&NdArrayFrameSnapshot> for InputContract {
+    fn from(frame: &NdArrayFrameSnapshot) -> Self {
+        Self {
+            schema: frame.schema.clone(),
+            element_type: frame.element_type,
+            layout: frame.layout,
+            rank: frame.native_rank,
+            rows: frame.rows,
+            columns: frame.columns,
+        }
+    }
+}
+
+impl TimeSeriesPanel {
+    pub(super) fn channels<'a>(&'a self, spec: &'a TimeSeriesView) -> &'a [TimeSeriesChannel] {
+        if self.source_channels.is_some() {
+            return &self.resolved_channels;
+        }
+        self.presentation
+            .channels
+            .as_deref()
+            .unwrap_or(&spec.channels)
+    }
+
+    pub(super) fn axes<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+    ) -> Option<&'a crate::operator_view::XyAxes> {
+        if self.source_channels.is_some() {
+            self.resolved_axes.as_ref()
+        } else {
+            self.presentation.xy_axes.as_ref().or(spec.xy_axes.as_ref())
+        }
+    }
+
+    pub(super) fn units<'a>(&'a self, spec: &'a TimeSeriesView) -> &'a str {
+        if let Some(description) = &self.source_channels {
+            let mut values = self.channels(spec).iter().filter_map(|channel| {
+                description
+                    .channels
+                    .iter()
+                    .find(|value| value.index == channel.index)
+            });
+            let units = |channel: &'a crate::client::ChannelDescription| {
+                channel.units.as_deref().map(crate::units::display_units)
+            };
+            let first = values.next().and_then(units);
+            return if values.all(|channel| units(channel) == first) {
+                first.unwrap_or("units not published")
+            } else {
+                "mixed units"
+            };
+        }
+        let units = self.presentation.units.as_deref().unwrap_or_else(|| {
+            if self.presentation.selected_source.is_some() {
+                "raw value"
+            } else {
+                &spec.units
+            }
+        });
+        if self.presentation.selected_source.is_none()
+            && spec.expected_schema == crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1
+            && units == "ADC counts"
+        {
+            crate::units::ADU_PER_EXPOSURE
+        } else {
+            crate::units::display_units(units)
+        }
+    }
+
+    pub(super) fn reset_input(&mut self) {
+        self.input_contract = None;
+        self.input_changed = false;
+        self.source_channels = None;
+        self.channels_changed = false;
+        self.channel_error = None;
+        self.channel_graph_revision = None;
+        self.channel_format = None;
+        self.channel_result = Ok(());
+        self.resolved_channels.clear();
+        self.resolved_axes = None;
+        self.clear();
+    }
+
+    pub(super) fn select_source(
+        &mut self,
+        selection: Option<SourceMatchCriteria>,
+        spec: &TimeSeriesView,
+        snapshot: &ClientSnapshot,
+    ) {
+        self.presentation.selected_source = selection;
+        // A different source can publish different units. Never carry a fixed
+        // display range onto it, or overwrite the configured source's defaults.
+        self.presentation.xy_range = None;
+        self.presentation.xy_auto_scale =
+            (spec.is_xy() && self.presentation.selected_source.is_some()).then_some(true);
+        self.presentation.channel_names = self
+            .presentation
+            .selected_source
+            .is_none()
+            .then(|| spec.named_channels().map(<[String]>::to_vec))
+            .flatten();
+        self.presentation.xy_channels = self
+            .presentation
+            .selected_source
+            .is_none()
+            .then(|| spec.xy_channels.clone())
+            .flatten();
+        self.presentation.units = None;
+        self.presentation.xy_axes = (self.presentation.selected_source.is_some() && spec.is_xy())
+            .then(|| crate::operator_view::XyAxes {
+                x_index: 0,
+                y_index: 1,
+                x_axis_title: "Element 0".into(),
+                y_axis_title: "Element 1".into(),
+                x_units: "raw value".into(),
+                y_units: "raw value".into(),
+                equal_axes: spec.equal_axes(),
+                x_range: None,
+                y_range: None,
+            });
+        self.presentation.channels = self.presentation.selected_source.as_ref().map(|_| {
+            let count = if spec.is_xy() { 2 } else { 1 };
+            (0..count)
+                .map(|index| TimeSeriesChannel {
+                    index,
+                    title: format!("Element {index}"),
+                })
+                .collect()
+        });
+        self.presentation.selected_channels = vec![
+            true;
+            self.presentation.channels.as_ref().map_or_else(
+                || spec.channel_count(),
+                Vec::len
+            )
+        ];
+        self.source = None;
+        self.reset_input();
+        self.update(snapshot, spec);
+    }
+
+    pub(super) fn source_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        spec: &TimeSeriesView,
+        snapshot: &ClientSnapshot,
+    ) {
+        let mut selection = self.presentation.selected_source.clone();
+        let mut restore_configured = false;
+        Section::new("Source").keywords("Ndarray source Observation Reload source").default_open(true).show(ui, |ui| {
+            show_settings_grid(ui, ("series-source-grid", &spec.id), |ui| {
+                ui.label("Ndarray source");
+                egui::ComboBox::from_id_salt(("series-source", &spec.id))
+                    .selected_text(selection.as_ref().map_or(spec.source.node_name.as_str(), |source| &source.name))
+                    .truncate().show_ui(ui, |ui| {
+                        restore_configured = ui.selectable_value(&mut selection, None, format!("{} (configured)", spec.source.node_name)).clicked();
+                        for node in snapshot.nodes.iter().filter(|node| node.is_ndarray_source() && node.identity.is_some() && (node.name != spec.source.node_name || node.media_name != spec.source.media_name)) {
+                            ui.selectable_value(&mut selection, Some(SourceMatchCriteria::from_node(node)), format!("{} · {}", node.name, node.media_name));
+                        }
+                    });
+                ui.end_row();
+                if self.presentation.selected_source.is_some() || self.channels_changed {
+                    ui.label("Observation");
+                    if ui.button("Reload source")
+                        .on_hover_text("Accept the current source schema and scalar format/shape; clear previous history. This only changes GUI observation.")
+                        .clicked() {
+                        self.reset_input();
+                        self.update(snapshot, spec);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if restore_configured || selection != self.presentation.selected_source {
+            self.select_source(selection, spec, snapshot);
+        }
+    }
+
+    pub(super) fn source_metadata(&self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
+        Section::new("Metadata")
+            .keywords("Schema Format Shape Channel description Channels Clock")
+            .show(ui, |ui| {
+                show_settings_grid(ui, ("series-metadata", &spec.id), |ui| {
+                    ui.label("Schema");
+                    settings_value(
+                        ui,
+                        self.input_contract.as_ref().map_or_else(
+                            || {
+                                if self.presentation.selected_source.is_some() {
+                                    "Awaiting first valid frame"
+                                } else {
+                                    spec.expected_schema.as_str()
+                                }
+                            },
+                            |contract| contract.schema.as_str(),
+                        ),
+                    );
+                    ui.end_row();
+                    if let Some(contract) = &self.input_contract {
+                        ui.label("Format");
+                        settings_value(
+                            ui,
+                            &format!("{:?} · {:?}", contract.element_type, contract.layout),
+                        );
+                        ui.end_row();
+                        ui.label("Shape");
+                        settings_value(
+                            ui,
+                            &format!(
+                                "rank {} · {} × {}",
+                                contract.rank, contract.rows, contract.columns
+                            ),
+                        );
+                        ui.end_row();
+                    }
+                    if let Some(error) = &self.channel_error {
+                        ui.label("Channel description");
+                        settings_value(ui, error);
+                        ui.end_row();
+                    }
+                    ui.label("Channels");
+                    settings_value(
+                        ui,
+                        if self.source_channels.is_some() {
+                            "Published by source"
+                        } else {
+                            "Names not published or unavailable"
+                        },
+                    );
+                    ui.end_row();
+                    ui.label("Clock");
+                    settings_value(
+                        ui,
+                        if self.presentation.selected_source.is_some() {
+                            "Elapsed SPA Header PTS"
+                        } else if spec.sample_period_seconds.is_some() {
+                            "Configured model period"
+                        } else {
+                            "Elapsed SPA Header PTS"
+                        },
+                    );
+                    ui.end_row();
+                });
+            });
+    }
+
+    pub(super) fn xy_settings(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
+        if self.source_channels.is_some() {
+            self.named_xy_settings(ui, spec);
+            return;
+        }
+        if self.presentation.xy_channels.is_some() {
+            ui.weak("Source channel descriptions unavailable");
+            return;
+        }
+        let Some(mut axes) = self
+            .presentation
+            .xy_axes
+            .as_ref()
+            .or(spec.xy_axes.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        let before = axes.clone();
+        let channels = self.channels(spec).to_vec();
+        let configured_names = self.presentation.selected_source.is_none();
+        Section::new("X/Y axes")
+            .keywords(
+                "X channel Y channel X source index Y source index X label Y label X units Y units",
+            )
+            .default_open(true)
+            .show(ui, |ui| {
+                show_settings_grid(ui, ("xy-axes", &spec.id), |ui| {
+                    for (label, index, title, units) in [
+                        (
+                            "X",
+                            &mut axes.x_index,
+                            &mut axes.x_axis_title,
+                            &mut axes.x_units,
+                        ),
+                        (
+                            "Y",
+                            &mut axes.y_index,
+                            &mut axes.y_axis_title,
+                            &mut axes.y_units,
+                        ),
+                    ] {
+                        if configured_names {
+                            ui.label(format!("{label} channel"));
+                            let previous = *index;
+                            egui::ComboBox::from_id_salt((&spec.id, label, "configured-channel"))
+                                .selected_text(
+                                    channels
+                                        .iter()
+                                        .find(|channel| channel.index == *index)
+                                        .map_or("Unavailable", |channel| channel.title.as_str()),
+                                )
+                                .truncate()
+                                .show_ui(ui, |ui| {
+                                    for channel in &channels {
+                                        ui.selectable_value(index, channel.index, &channel.title)
+                                            .on_hover_text(format!(
+                                                "Source index {}",
+                                                channel.index
+                                            ));
+                                    }
+                                });
+                            if *index != previous
+                                && let Some(channel) =
+                                    channels.iter().find(|channel| channel.index == *index)
+                            {
+                                title.clone_from(&channel.title);
+                            }
+                        } else {
+                            ui.label(format!("{label} source index"));
+                            ui.add(egui::DragValue::new(index).range(0..=65535));
+                        }
+                        ui.end_row();
+                        ui.label(format!("{label} label"));
+                        ui.add(egui::TextEdit::singleline(title).char_limit(160));
+                        ui.end_row();
+                        ui.label(format!("{label} units"));
+                        ui.add(egui::TextEdit::singleline(units).char_limit(160));
+                        ui.end_row();
+                    }
+                });
+            });
+        if axes != before
+            && axes.x_index != axes.y_index
+            && [
+                &axes.x_axis_title,
+                &axes.y_axis_title,
+                &axes.x_units,
+                &axes.y_units,
+            ]
+            .iter()
+            .all(|text| valid_text(text, 160))
+        {
+            let mut channels = self.channels(spec).to_vec();
+            for index in [axes.x_index, axes.y_index] {
+                if !channels.iter().any(|channel| channel.index == index) {
+                    channels.push(TimeSeriesChannel {
+                        index,
+                        title: format!("Element {index}"),
+                    });
+                }
+            }
+            if valid_channels(&channels) {
+                let changed_indices =
+                    before.x_index != axes.x_index || before.y_index != axes.y_index;
+                self.presentation
+                    .selected_channels
+                    .resize(channels.len(), true);
+                self.presentation.channels = Some(channels);
+                self.presentation.xy_axes = Some(axes);
+                if changed_indices {
+                    self.channel_graph_revision = None;
+                    self.clear();
+                }
+            }
+        }
+    }
+
+    pub(super) fn xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
+        if self.presentation.xy_auto_scale == Some(true) {
+            None
+        } else {
+            self.presentation.xy_range.or(configured_xy_range(spec))
+        }
+    }
+
+    fn lock_xy_range(&mut self, spec: &TimeSeriesView) {
+        if self
+            .presentation
+            .xy_range
+            .or(configured_xy_range(spec))
+            .is_none()
+        {
+            // Capture the current samples once; later samples never move fixed bounds.
+            let axes = self.axes(spec);
+            let channels = self.channels(spec);
+            let ranges = axes
+                .map(|axes| {
+                    [axes.x_index, axes.y_index].map(|axis| {
+                        let position = channels.iter().position(|channel| channel.index == axis);
+                        let radius = self
+                            .history
+                            .iter()
+                            .filter_map(|point| position.map(|index| point.values[index].abs()))
+                            .fold(0., f64::max);
+                        let radius = if radius > 0. && (2. * radius).is_finite() {
+                            radius
+                        } else {
+                            1.
+                        };
+                        [-radius, radius]
+                    })
+                })
+                .unwrap_or([[-1., 1.]; 2]);
+            self.presentation.xy_range = Some(ranges);
+        }
+        self.presentation.xy_auto_scale = Some(false);
+        self.reset_plot = true;
+    }
+
+    pub(super) fn xy_plot_settings(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
+        if !spec.is_xy() {
+            return;
+        }
+        Section::new("Plot range")
+            .keywords("Auto range Autoscale Center on zero X min X max Y min Y max Scale Equal axis scale")
+            .default_open(true)
+            .show(ui, |ui| {
+                let mut automatic = self.xy_range(spec).is_none();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut automatic, "Autoscale").changed() {
+                        if automatic {
+                            self.presentation.xy_auto_scale = Some(true);
+                            self.reset_plot = true;
+                        } else {
+                            self.lock_xy_range(spec);
+                        }
+                    }
+                    if ui.button("Center on zero").clicked() {
+                        self.lock_xy_range(spec);
+                        if let Some(ranges) = self.xy_range(spec) {
+                            let centered = ranges.map(|range| {
+                                let radius = range[0].abs().max(range[1].abs());
+                                [-radius, radius]
+                            });
+                            if valid_xy_range(centered) {
+                                self.presentation.xy_range = Some(centered);
+                            }
+                        }
+                    }
+                });
+                let mut equal = self
+                    .presentation
+                    .xy_equal_axes
+                    .unwrap_or_else(|| spec.equal_axes());
+                if ui.checkbox(&mut equal, "Equal axis scale").changed() {
+                    self.presentation.xy_equal_axes = Some(equal);
+                    self.reset_plot = true;
+                }
+                if let Some(mut ranges) = self.xy_range(spec) {
+                    let before = ranges;
+                    show_settings_grid(ui, ("xy-range", &spec.id), |ui| {
+                        for (axis, range) in ["X", "Y"].into_iter().zip(&mut ranges) {
+                            let speed = ((range[1] - range[0]) * 0.01).max(f64::MIN_POSITIVE);
+                            let units = self
+                                .axes(spec)
+                                .map(|axes| {
+                                    if axis == "X" {
+                                        axes.x_units.as_str()
+                                    } else {
+                                        axes.y_units.as_str()
+                                    }
+                                })
+                                .unwrap_or("input units");
+                            for (bound, value) in ["minimum", "maximum"].into_iter().zip(range) {
+                                let label = ui.label(format!("{axis} {bound} ({units})"));
+                                ui.add(egui::DragValue::new(value).speed(speed))
+                                    .labelled_by(label.id);
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    if ranges != before && valid_xy_range(ranges) {
+                        self.presentation.xy_range = Some(ranges);
+                        self.reset_plot = true;
+                    }
+                    ui.weak("Fixed bounds; equal axis scale may add space on one axis.");
+                }
+            });
+    }
+
+    pub(super) fn channel_settings(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
+        if self.source_channels.is_some() {
+            self.named_channel_settings(ui, spec);
+            return;
+        }
+        if self.presentation.channel_names.is_some() {
+            ui.weak("Source channel descriptions unavailable");
+            return;
+        }
+
+        let mut channels = self.channels(spec).to_vec();
+        let before = channels.clone();
+        let mut remove = None;
+        let width = ui.available_width();
+        let show_visibility = !spec.is_xy();
+        let widths = if show_visibility {
+            vec![36., 62., (width - 156.).max(30.), 58.]
+        } else {
+            vec![62., (width - 120.).max(30.), 58.]
+        };
+        ui.allocate_ui(
+            egui::vec2(width, (28. * (channels.len() + 1) as f32 + 8.).min(260.)),
+            |ui| {
+                egui_table::Table::new()
+                    .id_salt(("series-channel-table", &spec.id))
+                    .num_rows(channels.len() as u64)
+                    .columns(
+                        widths
+                            .into_iter()
+                            .map(|width| egui_table::Column::new(width).range(width..=width))
+                            .collect::<Vec<_>>(),
+                    )
+                    .headers([egui_table::HeaderRow::new(28.)])
+                    .show(
+                        ui,
+                        &mut ChannelTable {
+                            channels: &mut channels,
+                            selected: &mut self.presentation.selected_channels,
+                            remove: &mut remove,
+                            show_visibility,
+                        },
+                    );
+            },
+        );
+        if let Some(index) = remove.filter(|_| channels.len() > 1) {
+            channels.remove(index);
+            self.presentation.selected_channels.remove(index);
+        }
+        if channels.len() < 64
+            && ui.button("Add channel").clicked()
+            && let Some(index) =
+                (0..=65535).find(|index| channels.iter().all(|channel| channel.index != *index))
+        {
+            channels.push(TimeSeriesChannel {
+                index,
+                title: format!("Element {index}"),
+            });
+            self.presentation.selected_channels.push(true);
+        }
+        if channels != before {
+            if valid_channels(&channels)
+                && self
+                    .presentation
+                    .xy_axes
+                    .as_ref()
+                    .or(spec.xy_axes.as_ref())
+                    .is_none_or(|axes| {
+                        [axes.x_index, axes.y_index]
+                            .iter()
+                            .all(|index| channels.iter().any(|channel| channel.index == *index))
+                    })
+            {
+                self.presentation.channels = Some(channels);
+                self.channel_graph_revision = None;
+                self.clear();
+            } else {
+                // Invalid duplicate indices or empty labels never enter execution ownership.
+                self.presentation
+                    .selected_channels
+                    .resize(before.len(), true);
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Keep both X/Y axes, distinct indices and nonempty labels",
+                );
+            }
+        }
+        let mut units = self.units(spec).to_owned();
+        show_settings_grid(ui, ("series-units", &spec.id), |ui| {
+            ui.label("Units");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut units)
+                        .char_limit(160)
+                        .desired_width(ui.available_width()),
+                )
+                .changed()
+                && valid_text(&units, 160)
+            {
+                self.presentation.units = Some(units);
+            }
+            ui.end_row();
+        });
+    }
+}
+
+struct ChannelTable<'a> {
+    channels: &'a mut [TimeSeriesChannel],
+    selected: &'a mut [bool],
+    remove: &'a mut Option<usize>,
+    show_visibility: bool,
+}
+
+impl egui_table::TableDelegate for ChannelTable<'_> {
+    fn header_cell_ui(&mut self, ui: &mut egui::Ui, cell: &egui_table::HeaderCellInfo) {
+        ui.add(
+            egui::Label::new(
+                ["Show", "Index", "Label", ""]
+                    [cell.group_index + usize::from(!self.show_visibility)],
+            )
+            .truncate(),
+        );
+    }
+
+    fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &egui_table::CellInfo) {
+        let index = cell.row_nr as usize;
+        egui::Frame::new().inner_margin(2).show(ui, |ui| {
+            let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            match cell.col_nr + usize::from(!self.show_visibility) {
+                0 => {
+                    ui.checkbox(&mut self.selected[index], "");
+                }
+                1 => {
+                    ui.add_sized(
+                        size,
+                        egui::DragValue::new(&mut self.channels[index].index).range(0..=65535),
+                    );
+                }
+                2 => {
+                    ui.add_sized(
+                        size,
+                        egui::TextEdit::singleline(&mut self.channels[index].title).char_limit(160),
+                    );
+                }
+                3 => {
+                    if ui
+                        .add_enabled(self.channels.len() > 1, egui::Button::new("Remove").small())
+                        .clicked()
+                    {
+                        *self.remove = Some(index);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        });
+    }
+}
+
+pub(super) fn valid_text(value: &str, maximum: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
+}
+
+pub(super) fn valid_channels(channels: &[TimeSeriesChannel]) -> bool {
+    (1..=64).contains(&channels.len())
+        && channels.iter().enumerate().all(|(index, channel)| {
+            channel.index <= 65535
+                && valid_text(&channel.title, 160)
+                && channels[..index]
+                    .iter()
+                    .all(|prior| prior.index != channel.index)
+        })
+}
+
+pub(super) fn valid_source(source: &SourceMatchCriteria) -> bool {
+    source.is_ndarray_source()
+        && valid_text(&source.name, 4096)
+        && source.media_name.len() <= 4096
+        && !source.media_name.chars().any(char::is_control)
+}

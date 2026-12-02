@@ -1,0 +1,1012 @@
+//! Observed PipeWire topology, node diagnostics and advertised engineering controls.
+
+mod blocks;
+mod details;
+mod selection;
+mod topology;
+mod visibility;
+use selection::Selection;
+
+use egui;
+
+use crate::settings_search::Section;
+use crate::{
+    client::{ClientIntent, ClientSnapshot, NodeIdentity, NodeSnapshot, PortObservation},
+    property_editor::PropertyEditor,
+    rtc::RtcSnapshot,
+    view_panel::{
+        PanelContent, RtcGraphControlsPanel, RtcPanelAction, ViewPanelOptions,
+        layout::{
+            PanelArea, settings_checkbox, settings_value, show_panel_content, show_settings_grid,
+        },
+    },
+};
+
+/// Verified RTC context for declared graph controls on this PipeWire connection.
+pub struct GraphRtcControls<'a> {
+    /// Current observations from the selected native RTC session.
+    pub snapshot: &'a RtcSnapshot,
+    /// Exact configured RTC graph targets; display labels are not identifiers.
+    pub graphs: &'a [String],
+    /// The verified RTC session and PipeWire remote are the same current session.
+    pub session_matches: bool,
+    /// Explicit operator actions, dispatched by the application's RTC client.
+    pub actions: &'a mut Vec<RtcPanelAction>,
+    /// Shared owner of immediate edits and the separate transaction builder.
+    pub panel: &'a mut RtcGraphControlsPanel,
+}
+
+#[derive(Default)]
+pub struct GraphPanel {
+    selection: Option<Selection>,
+    property_filter: String,
+    visibility: visibility::Visibility,
+    connected_ports_only: bool,
+    layout_cache: topology::Cache,
+    property_editor: PropertyEditor,
+    port_observation: Option<PortObservation>,
+    port_inspector_notice: Option<&'static str>,
+    port_menu_opened: bool,
+    engineering_access: Option<bool>,
+    engineering_access_request: Option<bool>,
+}
+
+impl GraphPanel {
+    /// Present connection-scoped direct controls only when supported by the host.
+    /// `requested` is separate from the acknowledged access used to enable edits.
+    pub fn set_engineering_access(&mut self, requested: Option<bool>) {
+        self.engineering_access = requested;
+        if requested.is_none() {
+            self.engineering_access_request = None;
+        }
+    }
+
+    /// Take a deliberate operator opt-in; the host owns admission and acknowledgement.
+    pub fn take_engineering_access_request(&mut self) -> Option<bool> {
+        self.engineering_access_request.take()
+    }
+
+    /// Drain the operator's port-view action after the workspace render borrow ends.
+    pub fn take_port_observation(&mut self) -> Option<PortObservation> {
+        self.port_observation.take()
+    }
+    /// Show the outcome of a graph-port action in the graph panel.
+    pub fn set_port_inspector_notice(&mut self, notice: Option<&'static str>) {
+        self.port_inspector_notice = notice;
+    }
+
+    /// Whether a port handled the secondary click in the latest graph display.
+    pub fn port_menu_opened(&self) -> bool {
+        self.port_menu_opened
+    }
+
+    pub fn update(&mut self, snapshot: &ClientSnapshot) {
+        if self
+            .selection
+            .is_some_and(|selection| !selection.is_current(snapshot))
+        {
+            self.selection = None;
+            self.property_editor.clear();
+        }
+        if self.selection.is_none() {
+            let blocks = blocks::blocks(snapshot);
+            let categories = visibility::categories(snapshot, &blocks);
+            self.selection = snapshot.nodes.iter().find_map(|node| {
+                node.identity
+                    .filter(|identity| self.visibility.includes(categories[&identity.object_id]))
+                    .map(Selection::Node)
+            });
+        }
+    }
+
+    /// Current connection-local inspector selection, cleared on source replacement.
+    pub fn selected_node(&self) -> Option<NodeIdentity> {
+        self.selection.and_then(Selection::node)
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+        self.show_content(
+            ui,
+            snapshot,
+            ViewPanelOptions {
+                show_tooltips: true,
+                direct_engineering_access: false,
+                content: PanelContent::Combined,
+            },
+            &mut Vec::new(),
+        );
+    }
+
+    pub fn show_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        options: ViewPanelOptions,
+        intents: &mut Vec<ClientIntent>,
+    ) {
+        self.show_content_with_rtc(ui, snapshot, options, intents, None);
+    }
+
+    /// Render graph controls through the selected RTC for explicitly declared graphs.
+    pub fn show_content_with_rtc(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        options: ViewPanelOptions,
+        intents: &mut Vec<ClientIntent>,
+        mut rtc: Option<GraphRtcControls<'_>>,
+    ) {
+        self.update(snapshot);
+        show_panel_content(
+            ui,
+            egui::vec2(900.0, 600.0),
+            options.content,
+            egui::Id::unique("pipewire-graph-content"),
+            |area, ui| match area {
+                PanelArea::Display => self.show_display(ui, snapshot),
+                PanelArea::Settings => {
+                    self.show_settings(ui, snapshot, options, intents, rtc.as_mut())
+                }
+            },
+        );
+    }
+
+    fn visible_blocks<'a>(&self, snapshot: &'a ClientSnapshot) -> Vec<blocks::Block<'a>> {
+        let blocks = blocks::blocks(snapshot);
+        let categories = visibility::categories(snapshot, &blocks);
+        let shown = blocks
+            .into_iter()
+            .filter(|block| {
+                self.visibility
+                    .includes(categories[&block.primary().object_id()])
+            })
+            .collect();
+        if self.visibility.all_nodes {
+            shown
+        } else {
+            blocks::group_clients(snapshot, shown)
+        }
+    }
+
+    fn show_display(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+        self.port_menu_opened = false;
+        let shown = self.visible_blocks(snapshot);
+        let shown_nodes = shown
+            .iter()
+            .flat_map(|block| block.nodes().map(NodeSnapshot::object_id))
+            .collect::<std::collections::BTreeSet<_>>();
+        let shown_links = snapshot
+            .links
+            .iter()
+            .filter(|link| {
+                shown_nodes.contains(&link.output_node_id)
+                    && shown_nodes.contains(&link.input_node_id)
+            })
+            .count();
+        crate::view_panel::layout::show_panel_header(ui, "PipeWire graph", |ui| {
+            ui.weak(format!(
+                "{} of {} nodes · {} of {} links",
+                shown_nodes.len(), snapshot.nodes.len(), shown_links, snapshot.links.len()
+            ))
+            .on_hover_text("Read-only topology. Filtered nodes and links remain active. RTC lifecycle is shown in Session.");
+        });
+
+        if let Some(notice) = self.port_inspector_notice {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        }
+
+        if snapshot.nodes.is_empty() {
+            ui.label(match snapshot.connection_status {
+                crate::client::ConnectionStatus::Disconnected => {
+                    "Select a running session to view its graph."
+                }
+                crate::client::ConnectionStatus::Connecting => "Connecting to PipeWire…",
+                crate::client::ConnectionStatus::Connected => "Waiting for PipeWire nodes…",
+            });
+            return;
+        }
+
+        let previous = self.selected_node();
+        let port_menu_opened = topology::show(
+            ui,
+            snapshot,
+            &shown,
+            &mut self.selection,
+            &mut self.port_observation,
+            egui::Id::unique((
+                "pipewire-topology-scroll",
+                self.visibility.all_nodes,
+                self.visibility.observation,
+                self.visibility.infrastructure,
+                self.connected_ports_only,
+            )),
+            !self.connected_ports_only,
+            &mut self.layout_cache,
+        );
+        self.port_menu_opened = port_menu_opened;
+        if self.selected_node() != previous {
+            self.property_editor.clear();
+        }
+    }
+
+    fn show_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        options: ViewPanelOptions,
+        intents: &mut Vec<ClientIntent>,
+        mut rtc: Option<&mut GraphRtcControls<'_>>,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt("pipewire-graph-controls")
+            .show(ui, |ui| {
+                Section::new("Display").keywords("View All nodes Processing flow Observation branches Control and drivers Connected ports only")
+                    .id_salt("pipewire-graph-display")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        show_settings_grid(ui, "pipewire-graph-display-grid", |ui| {
+                            let label = ui.label("View");
+                            egui::ComboBox::from_id_salt("pipewire-graph-view")
+                                .truncate()
+                                .selected_text(if self.visibility.all_nodes { "All nodes" } else { "Processing flow" })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.visibility.all_nodes, false, "Processing flow");
+                                    ui.selectable_value(&mut self.visibility.all_nodes, true, "All nodes");
+                                }).response.labelled_by(label.id);
+                            ui.end_row();
+                            if !self.visibility.all_nodes {
+                                settings_checkbox(ui, &mut self.visibility.observation, "Observation branches");
+                                settings_checkbox(ui, &mut self.visibility.infrastructure, "Control and drivers");
+                            }
+                            settings_checkbox(ui, &mut self.connected_ports_only, "Connected ports only");
+                        });
+                    });
+                let selected_node = match self.selection {
+                    Some(Selection::Node(identity)) => snapshot.nodes.iter().find(|node| node.identity == Some(identity) && node.has_controls),
+                    _ => None,
+                };
+                let rtc_node = selected_node.filter(|node| rtc.as_ref().is_some_and(|context| context.graphs.contains(&node.name)));
+                if let Some(node) = rtc_node {
+                    let identity = node.identity.unwrap();
+                    Section::new("Controls").keywords("Advertised properties Visibility")
+                        .matching_child(self.property_editor.matches_settings(ui, snapshot.controls_for(identity)))
+                        .id_salt(("pipewire-graph-controls-section", identity))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let context = rtc.as_mut().unwrap();
+                            context.panel.properties.show_single(
+                                ui,
+                                &mut self.property_editor,
+                                snapshot.controls_for(identity),
+                                options.show_tooltips,
+                                &node.name,
+                                crate::property_editor::rtc_controls::RtcPropertySession {
+                                    snapshot: context.snapshot,
+                                    matches: context.session_matches && snapshot.nodes.iter().filter(|candidate| candidate.name == node.name).count() == 1,
+                                    actions: context.actions,
+                                },
+                            );
+                        })
+                        .map(|section| section.header_response.on_hover_text("Advertised properties of the selected RTC graph. Edits use the selected session when editing finishes."));
+                }
+                if self.engineering_access.is_some() || (selected_node.is_some() && rtc_node.is_none()) {
+                    Section::new("Advanced").keywords("Enable direct PipeWire controls Direct node properties Visibility")
+                        .matching_child(self.property_editor.matches_settings(ui, selected_node.filter(|_| rtc_node.is_none()).and_then(|node| snapshot.controls_for(node.identity.unwrap()))))
+                        .id_salt("pipewire-graph-advanced")
+                        .show(ui, |ui| {
+                            if snapshot.connection_status == crate::client::ConnectionStatus::Connected
+                                && let Some(mut requested) = self.engineering_access
+                            {
+                                if ui.checkbox(&mut requested, "Enable direct PipeWire controls").changed() {
+                                    self.engineering_access = Some(requested);
+                                    self.engineering_access_request = Some(requested);
+                                }
+                                ui.weak("Allows direct node property writes and source commands outside RTC controls for this PipeWire connection.");
+                                if requested && !options.direct_engineering_access {
+                                    ui.weak("Awaiting direct-control acknowledgement.");
+                                }
+                            }
+                            if let Some(node) = selected_node.filter(|_| rtc_node.is_none()) {
+                                ui.strong("Direct node properties");
+                                self.property_editor.show(
+                                    ui,
+                                    "pipewire-graph",
+                                    snapshot.controls_for(node.identity.unwrap()),
+                                    options.show_tooltips,
+                                    options.direct_engineering_access,
+                                    intents,
+                                );
+                            }
+                        });
+                }
+                ui.separator();
+                if matches!(self.selection, Some(Selection::Port(_) | Selection::Link(_))) {
+                    details::show(ui, snapshot, &mut self.selection);
+                } else {
+                    Section::new("Node details").keywords("Node name Node ID Select a node Ports Connected links Properties Filter property names and values Object serial Connection generation Client ID Media class Media name State Device API Queue ID Link group Advertised controls").show(ui, |ui| self.show_node_inspector(ui, snapshot));
+                }
+            });
+    }
+
+    fn show_node_inspector(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+        let selected_name = self
+            .selected_node()
+            .and_then(|identity| {
+                snapshot
+                    .nodes
+                    .iter()
+                    .find(|node| node.identity == Some(identity))
+            })
+            .map(blocks::node_name)
+            .unwrap_or("Select a node");
+        let mut selected = self.selected_node();
+        show_settings_grid(ui, "pipewire-graph-inspector-node", |ui| {
+            ui.label("Node");
+            egui::ComboBox::from_id_salt("pipewire-graph-inspector-node-selector")
+                .truncate()
+                .selected_text(selected_name)
+                .show_ui(ui, |ui| {
+                    for node in snapshot.nodes.iter().filter(|node| node.identity.is_some()) {
+                        ui.selectable_value(
+                            &mut selected,
+                            node.identity,
+                            format!(
+                                "{} · {} · {}",
+                                blocks::node_name(node),
+                                blocks::node_class(node),
+                                node.state
+                            ),
+                        );
+                    }
+                });
+            ui.end_row();
+        });
+        if selected != self.selected_node() {
+            self.selection = selected.map(Selection::Node);
+            self.property_editor.clear();
+            self.update(snapshot);
+        }
+
+        let Some(node) = self.selected_node().and_then(|identity| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.identity == Some(identity))
+        }) else {
+            return;
+        };
+
+        show_node_details(ui, node);
+        show_info_properties(ui, node, &mut self.property_filter);
+        let port = show_ports(ui, snapshot, node);
+        let selected = port.or(show_links(ui, snapshot, node));
+        if let Some(selected) = selected {
+            self.selection = Some(selected);
+        }
+    }
+}
+
+fn show_info_properties(ui: &mut egui::Ui, node: &NodeSnapshot, filter: &mut String) {
+    ui.separator();
+    ui.strong("PipeWire node-info properties");
+    if node.info_properties.is_empty() {
+        ui.weak("No node-info properties published.");
+        return;
+    }
+
+    ui.add(
+        egui::TextEdit::singleline(filter)
+            .hint_text("Filter property names and values")
+            .desired_width(f32::INFINITY),
+    );
+    let properties = node
+        .info_properties
+        .iter()
+        .filter(|(key, value)| property_filter_matches(filter, key, value))
+        .collect::<Vec<_>>();
+    if properties.is_empty() {
+        ui.weak("No matching node-info properties.");
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("pipewire-node-info-properties")
+        .max_height(240.0)
+        .show(ui, |ui| {
+            show_settings_grid(ui, "pipewire-node-info-properties-grid", |ui| {
+                for (key, value) in properties {
+                    settings_value(ui, key);
+                    settings_value(ui, value);
+                    ui.end_row();
+                }
+            });
+        });
+}
+
+fn property_filter_matches(filter: &str, key: &str, value: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    filter.is_empty()
+        || key.to_lowercase().contains(&filter)
+        || value.to_lowercase().contains(&filter)
+}
+
+fn show_node_details(ui: &mut egui::Ui, node: &NodeSnapshot) {
+    ui.separator();
+    show_settings_grid(ui, "pipewire-node-diagnostics", |ui| {
+        let identity = node
+            .identity
+            .expect("the selected PipeWire node has an identity");
+        settings_value(ui, "Node ID");
+        settings_value(ui, &identity.object_id.to_string());
+        ui.end_row();
+        settings_value(ui, "Object serial");
+        settings_value(
+            ui,
+            &identity
+                .object_serial
+                .map_or_else(|| "—".to_owned(), |serial| serial.to_string()),
+        );
+        ui.end_row();
+        settings_value(ui, "Connection generation");
+        settings_value(ui, &identity.connection_generation.0.to_string());
+        ui.end_row();
+        settings_value(ui, "Client ID");
+        settings_value(
+            ui,
+            &node
+                .client_id
+                .map_or_else(|| "—".to_owned(), |client_id| client_id.to_string()),
+        );
+        ui.end_row();
+        settings_value(ui, "Media class");
+        settings_value(ui, &node.media_class);
+        ui.end_row();
+        settings_value(ui, "Media name");
+        settings_value(ui, text_or_dash(&node.media_name));
+        ui.end_row();
+        settings_value(ui, "State");
+        settings_value(ui, &node.state);
+        ui.end_row();
+        settings_value(ui, "Device API");
+        settings_value(ui, text_or_dash(&node.device_api));
+        ui.end_row();
+        settings_value(ui, "Queue ID");
+        settings_value(ui, text_or_dash(&node.queue_id));
+        ui.end_row();
+        settings_value(ui, "Link group");
+        settings_value(ui, text_or_dash(&node.link_group));
+        ui.end_row();
+        settings_value(ui, "Advertised controls");
+        settings_value(ui, if node.has_controls { "yes" } else { "no" });
+        ui.end_row();
+    });
+}
+
+fn show_ports(
+    ui: &mut egui::Ui,
+    snapshot: &ClientSnapshot,
+    node: &NodeSnapshot,
+) -> Option<Selection> {
+    let mut selected = None;
+    ui.separator();
+    ui.strong("Ports");
+    let ports: Vec<_> = snapshot
+        .ports
+        .iter()
+        .filter(|port| port.node_id == node.object_id())
+        .collect();
+    if ports.is_empty() {
+        ui.weak("No ports published.");
+    } else {
+        egui::Grid::new(("pipewire-node-ports", node.object_id()))
+            .striped(true)
+            .show(ui, |ui| {
+                for port in ports {
+                    ui.monospace(port.id.to_string());
+                    ui.label(format!("{:?}", port.direction).to_lowercase());
+                    if ui.link(&port.name).clicked() {
+                        selected = Selection::port(snapshot, port.id);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    selected
+}
+
+fn show_links(
+    ui: &mut egui::Ui,
+    snapshot: &ClientSnapshot,
+    node: &NodeSnapshot,
+) -> Option<Selection> {
+    let mut selected = None;
+    ui.separator();
+    ui.strong("Links");
+    let links: Vec<_> = snapshot
+        .links
+        .iter()
+        .filter(|link| {
+            link.output_node_id == node.object_id() || link.input_node_id == node.object_id()
+        })
+        .collect();
+    if links.is_empty() {
+        ui.weak("No links connected.");
+    } else {
+        egui::Grid::new(("pipewire-node-links", node.object_id()))
+            .striped(true)
+            .show(ui, |ui| {
+                for link in links {
+                    let output = node_label(snapshot, link.output_node_id);
+                    let input = node_label(snapshot, link.input_node_id);
+                    if ui.link(link.id.to_string()).clicked() {
+                        selected = Selection::link(snapshot, link.id);
+                    }
+                    ui.label(format!(
+                        "{output}:{} to {input}:{}",
+                        link.output_port_id, link.input_port_id
+                    ));
+                    ui.label(&link.state);
+                    ui.end_row();
+                }
+            });
+    }
+    selected
+}
+
+fn text_or_dash(value: &str) -> &str {
+    if value.is_empty() { "—" } else { value }
+}
+
+fn node_label(snapshot: &ClientSnapshot, node_id: u64) -> String {
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.object_id() == node_id)
+        .map_or_else(
+            || format!("node {node_id}"),
+            |node| blocks::node_name(node).to_owned(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ConnectionGeneration;
+    use crate::test_ui::HeadlessContext as _;
+
+    fn node(generation: u64, object_id: u64, name: &str) -> NodeSnapshot {
+        NodeSnapshot {
+            identity: Some(NodeIdentity::new(
+                ConnectionGeneration(generation),
+                object_id,
+            )),
+            name: name.into(),
+            ..NodeSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn unused_ports_are_visible_in_both_views_until_compact_mode_is_selected() {
+        use crate::client::{PortDirection, PortSnapshot};
+        let snapshot = ClientSnapshot {
+            connection_generation: Some(ConnectionGeneration(1)),
+            nodes: vec![node(1, 10, "endpoint")],
+            ports: vec![PortSnapshot {
+                id: 20,
+                node_id: 10,
+                name: "unused-output".into(),
+                direction: PortDirection::Output,
+                object_serial: Some(21),
+            }],
+            ..Default::default()
+        };
+        let mut panel = GraphPanel::default();
+        let context = egui::Context::default();
+        for all_nodes in [false, true] {
+            panel.visibility.all_nodes = all_nodes;
+            for compact in [false, true] {
+                panel.connected_ports_only = compact;
+                let output = context.run_test_ui(Default::default(), |ui| {
+                    panel.show_content(
+                        ui,
+                        &snapshot,
+                        ViewPanelOptions {
+                            content: PanelContent::Display,
+                            show_tooltips: false,
+                            direct_engineering_access: false,
+                        },
+                        &mut Vec::new(),
+                    );
+                });
+                let painted = output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "unused-output")
+                });
+                assert_eq!(
+                    painted, !compact,
+                    "all_nodes={all_nodes}, compact={compact}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn processing_flow_groups_visible_endpoints_and_all_nodes_expands_them() {
+        use crate::client::{PortDirection, PortSnapshot};
+        use std::{collections::BTreeMap, sync::Arc};
+        let mut snapshot = ClientSnapshot {
+            connection_generation: Some(ConnectionGeneration(1)),
+            nodes: vec![
+                node(1, 10, "alpha"),
+                node(1, 11, "beta"),
+                node(1, 12, "hidden"),
+            ],
+            ports: vec![PortSnapshot {
+                id: 21,
+                node_id: 12,
+                name: "in".into(),
+                direction: PortDirection::Input,
+                object_serial: None,
+            }],
+            ..Default::default()
+        };
+        for node in &mut snapshot.nodes {
+            node.client_id = Some(91);
+        }
+        snapshot.nodes[2].info_properties =
+            Arc::new(BTreeMap::from([("media.role".into(), "Analysis".into())]));
+        let mut panel = GraphPanel::default();
+        let flow = panel.visible_blocks(&snapshot);
+        assert_eq!(flow.len(), 1);
+        assert_eq!(
+            flow[0]
+                .nodes()
+                .map(NodeSnapshot::object_id)
+                .collect::<Vec<_>>(),
+            vec![10, 11]
+        );
+        panel.visibility.observation = true;
+        assert_eq!(panel.visible_blocks(&snapshot)[0].nodes().count(), 3);
+        panel.visibility.all_nodes = true;
+        let full = panel.visible_blocks(&snapshot);
+        assert_eq!(full.len(), 3);
+        assert!(
+            full.iter()
+                .all(|block| matches!(block, blocks::Block::Node(_)))
+        );
+        drop(full);
+        for node in &mut snapshot.nodes[..2] {
+            node.info_properties = Arc::new(BTreeMap::from([
+                ("pipewireao.graph.group.id".into(), "explicit".into()),
+                (
+                    "pipewireao.graph.group.name".into(),
+                    "Published group".into(),
+                ),
+                ("pipewireao.graph.group.class".into(), "Owner class".into()),
+            ]));
+        }
+        for all_nodes in [false, true] {
+            panel.visibility.all_nodes = all_nodes;
+            let shown = panel.visible_blocks(&snapshot);
+            let group = shown
+                .iter()
+                .find(|block| matches!(block, blocks::Block::Group { .. }))
+                .unwrap();
+            assert_eq!(group.name(), "Published group");
+            assert_eq!(group.ids(), "10 / 11");
+            assert!(
+                shown
+                    .iter()
+                    .all(|block| !matches!(block, blocks::Block::Client { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn selects_first_node() {
+        let snapshot = ClientSnapshot {
+            nodes: vec![
+                node(1, 10, "controller"),
+                NodeSnapshot {
+                    media_class: "Video/Source".into(),
+                    ..node(1, 11, "video-source")
+                },
+            ],
+            ..ClientSnapshot::default()
+        };
+        let mut panel = GraphPanel::default();
+
+        panel.update(&snapshot);
+
+        assert_eq!(
+            panel.selected_node(),
+            Some(NodeIdentity::new(ConnectionGeneration(1), 10))
+        );
+    }
+
+    #[test]
+    fn selection_tracks_connection_generation() {
+        let mut panel = GraphPanel::default();
+        panel.update(&ClientSnapshot {
+            nodes: vec![node(1, 10, "old source")],
+            ..ClientSnapshot::default()
+        });
+        panel.update(&ClientSnapshot {
+            nodes: vec![node(2, 10, "replacement source")],
+            ..ClientSnapshot::default()
+        });
+
+        assert_eq!(
+            panel.selected_node(),
+            Some(NodeIdentity::new(ConnectionGeneration(2), 10))
+        );
+    }
+
+    #[test]
+    fn direct_controls_require_an_explicit_advanced_opt_in_and_host_acknowledgement() {
+        let context = egui::Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let mut panel = GraphPanel::default();
+        let mut snapshot = ClientSnapshot {
+            connection_status: crate::client::ConnectionStatus::Connected,
+            ..Default::default()
+        };
+        panel.set_engineering_access(Some(false));
+        let render = |panel: &mut GraphPanel, snapshot: &ClientSnapshot, events| {
+            let mut intents = Vec::new();
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    panel.show_settings(
+                        ui,
+                        snapshot,
+                        ViewPanelOptions {
+                            show_tooltips: false,
+                            direct_engineering_access: false,
+                            content: PanelContent::Settings,
+                        },
+                        &mut intents,
+                        None,
+                    );
+                },
+            );
+            assert!(
+                intents.is_empty(),
+                "opening settings and opting in never writes node properties"
+            );
+            output
+        };
+        let position = |output: &egui::FullOutput, label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, label))
+        };
+        let click = |pos| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        render(&mut panel, &snapshot, vec![]);
+        let output = render(&mut panel, &snapshot, vec![]);
+        assert!(position(&output, "Enable direct PipeWire controls").is_none());
+        assert_eq!(panel.take_engineering_access_request(), None);
+        let advanced = position(&output, "Advanced").unwrap();
+        render(&mut panel, &snapshot, click(advanced));
+        let output = render(&mut panel, &snapshot, vec![]);
+        let checkbox = position(&output, "Enable direct PipeWire controls").unwrap();
+        assert_eq!(
+            panel.take_engineering_access_request(),
+            None,
+            "opening Advanced does not opt in"
+        );
+        render(&mut panel, &snapshot, click(checkbox));
+        assert_eq!(panel.take_engineering_access_request(), Some(true));
+        assert_eq!(panel.take_engineering_access_request(), None);
+        let output = render(&mut panel, &snapshot, vec![]);
+        assert!(position(&output, "Awaiting direct-control acknowledgement.").is_some());
+        // The browser retains an initial request while Enable(true) is pending,
+        // then clears it when the adapter consumes a rejection without enabling.
+        assert!(crate::browser_adapter::engineering_access_requested(
+            false,
+            Some(&crate::engineering::Request::Enable(true)),
+        ));
+        let requested = crate::browser_adapter::engineering_access_requested(false, None);
+        assert!(!requested);
+        panel.set_engineering_access(Some(requested));
+        let output = render(&mut panel, &snapshot, vec![]);
+        assert!(position(&output, "Enable direct PipeWire controls").is_some());
+        assert!(position(&output, "Awaiting direct-control acknowledgement.").is_none());
+        assert_eq!(
+            panel.take_engineering_access_request(),
+            None,
+            "a rejected initial enable is never retried"
+        );
+        // Capability/preview removal hides opt-in even when Advanced remains open.
+        panel.set_engineering_access(None);
+        let output = render(&mut panel, &snapshot, vec![]);
+        assert!(position(&output, "Enable direct PipeWire controls").is_none());
+        panel.set_engineering_access(Some(false));
+        snapshot.connection_status = crate::client::ConnectionStatus::Disconnected;
+        let output = render(&mut panel, &snapshot, vec![]);
+        assert!(position(&output, "Enable direct PipeWire controls").is_none());
+        assert_eq!(panel.take_engineering_access_request(), None);
+    }
+
+    #[test]
+    fn controls_follow_node_selection_and_start_collapsed() {
+        use crate::client::SourceControlSnapshot;
+        let identity = NodeIdentity::new(ConnectionGeneration(1), 10);
+        let snapshot = ClientSnapshot {
+            nodes: vec![
+                NodeSnapshot {
+                    has_controls: true,
+                    ..node(1, 10, "arbitrary-device")
+                },
+                node(1, 11, "ordinary-endpoint"),
+            ],
+            controls: std::collections::BTreeMap::from([(
+                identity,
+                SourceControlSnapshot {
+                    source: identity,
+                    prop_info_revision: 1,
+                    props_revision: 1,
+                    properties: vec![],
+                    diagnostic: Some("Device control diagnostic".into()),
+                },
+            )]),
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        let mut panel = GraphPanel::default();
+        let mut intents = Vec::new();
+        for (selection, controls_shown) in [
+            (Some(Selection::Node(identity)), true),
+            (
+                Some(Selection::Node(NodeIdentity::new(
+                    ConnectionGeneration(1),
+                    11,
+                ))),
+                false,
+            ),
+            (
+                Some(Selection::Port(selection::Port {
+                    node: identity,
+                    id: 20,
+                    serial: None,
+                })),
+                false,
+            ),
+            (None, false),
+        ] {
+            panel.selection = selection;
+            let output = context.run_test_ui(Default::default(), |ui| {
+                panel.show_settings(
+                    ui,
+                    &snapshot,
+                    ViewPanelOptions {
+                        show_tooltips: false,
+                        direct_engineering_access: false,
+                        content: PanelContent::Settings,
+                    },
+                    &mut intents,
+                    None,
+                );
+            });
+            let shown = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| text_position(&shape.shape, label).is_some())
+            };
+            assert_eq!(
+                shown("Advanced"),
+                controls_shown,
+                "selection: {selection:?}"
+            );
+            assert!(!shown("Controls source"));
+            assert!(!shown("Controls unavailable"));
+            assert!(
+                !shown("Device control diagnostic"),
+                "Advanced controls must start collapsed"
+            );
+            assert!(shown("Processing flow"));
+        }
+        assert!(intents.is_empty());
+    }
+
+    #[test]
+    fn filters_node_info_properties() {
+        assert!(property_filter_matches(
+            "VIDEO",
+            "media.class",
+            "Video/Source"
+        ));
+        assert!(property_filter_matches(
+            "node.name",
+            "node.name",
+            "test-source"
+        ));
+        assert!(!property_filter_matches(
+            "sink",
+            "media.class",
+            "Video/Source"
+        ));
+    }
+
+    fn text_position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_position(shape, label)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn inspector_selector_and_metadata_use_shared_columns_at_narrow_and_wide_widths() {
+        let node = node(1, 10, "controller");
+        let snapshot = ClientSnapshot {
+            nodes: vec![node.clone()],
+            ..ClientSnapshot::default()
+        };
+        let mut panel = GraphPanel::default();
+        panel.update(&snapshot);
+
+        let mut metadata_columns = Vec::new();
+        for width in [280.0, 900.0] {
+            let context = egui::Context::default();
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| panel.show_node_inspector(ui, &snapshot),
+            );
+            let find_position = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| text_position(&shape.shape, label))
+            };
+            let position = |label| {
+                find_position(label).unwrap_or_else(|| panic!("missing {label:?} at width {width}"))
+            };
+            let selector_label = position("Node");
+            let selector_value = position("controller");
+            let metadata_label = position("Node ID");
+            let metadata_value = position("10");
+            assert_eq!(selector_label.x, metadata_label.x);
+            let button_padding = context.global_style().spacing.button_padding.x;
+            assert!(
+                (selector_value.x - metadata_value.x - button_padding).abs() < 0.1,
+                "selector and metadata values should differ by button padding at width {width}: {selector_value:?}, {metadata_value:?}, padding {button_padding}"
+            );
+            assert!(selector_label.x < selector_value.x);
+            assert!(metadata_label.x < metadata_value.x);
+            assert!(find_position("PipeWire node").is_none());
+            assert!(find_position("Node inspector").is_none());
+            metadata_columns.push((metadata_value.x - metadata_label.x, width));
+        }
+        assert!(
+            metadata_columns[1].0 > metadata_columns[0].0,
+            "{metadata_columns:?}"
+        );
+    }
+}

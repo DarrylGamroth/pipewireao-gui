@@ -1,0 +1,83 @@
+{
+  "id": 97,
+  "object_serial": 98,
+  "node_name": "simulator-wfs",
+  "media_name": "simulator-wfs",
+  "prop_info": [],
+  "props": [
+    {
+      "params": [
+        "pipewireao.run-control.version",
+        1,
+        "pipewireao.run-control.completed-token",
+        5,
+        "pipewireao.run-control.result",
+        0,
+        "pipewireao.run-control.actual-state",
+        "stopped"
+      ]
+    },
+    {
+      "params": [
+        "pipewireao.reset-control.version",
+        1,
+        "pipewireao.reset-control.completed-token",
+        0,
+        "pipewireao.reset-control.result",
+        0
+      ]
+    },
+    {
+      "params": [
+        "pipewireao.source-snapshot.version",
+        1,
+        "pipewireao.source-snapshot.instance",
+        4611686018427387905,
+        "pipewireao.source-snapshot.kind",
+        3,
+        "pipewireao.source-snapshot.completed-token",
+        6,
+        "pipewireao.source-snapshot.result",
+        0,
+        "pipewireao.source-snapshot.generation",
+        1,
+        "pipewireao.source-snapshot.sequence",
+        0,
+        "pipewireao.source-snapshot.running",
+        false,
+        "pipewireao.source-snapshot.completed",
+        false,
+        "pipewireao.source-snapshot.report-generation",
+        1,
+        "pipewireao.source-snapshot.report-sequence",
+        0
+      ]
+    },
+    {
+      "params": [
+        "pipewireao.source-rejection.version",
+        1,
+        "pipewireao.source-rejection.instance",
+        4611686018427387905,
+        "pipewireao.source-rejection.kind",
+        0,
+        "pipewireao.source-rejection.completed-token",
+        0,
+        "pipewireao.source-rejection.result",
+        0,
+        "pipewireao.source-rejection.generation",
+        1,
+        "pipewireao.source-rejection.sequence",
+        0,
+        "pipewireao.source-rejection.running",
+        false,
+        "pipewireao.source-rejection.completed",
+        false,
+        "pipewireao.source-rejection.report-generation",
+        1,
+        "pipewireao.source-rejection.report-sequence",
+        0
+      ]
+    }
+  ]
+}

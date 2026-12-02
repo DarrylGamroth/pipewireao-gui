@@ -1,0 +1,35 @@
+# Browser tests
+
+The harness in this directory exercises shared panels in Chromium using
+synthetic data. The production browser has a `review` feature that exposes
+painted control positions and owned client snapshots for assertions. Test
+drivers use real pointer and keyboard input.
+
+## Mocked production browser
+
+Install Trunk, the Rust WASM target, and Playwright with Chromium. From the
+repository root, build and serve the instrumented production browser.
+
+```sh
+(cd browser && trunk build --locked --release --features review)
+python3 -m http.server 18080 --bind 127.0.0.1 --directory browser/dist
+```
+
+Run a case with the executable path printed by Playwright when Chromium is
+installed. The cases use mock RTC, management and graph endpoints.
+
+```sh
+python3 tools/browser-review/browser_state_review.py \
+  --url http://127.0.0.1:18080 --chromium /path/to/chromium \
+  --case management-receipts --output /tmp/gui-browser-check
+```
+
+CI also runs `rtc-deadline` and `batch-disconnect`. Use `--help` for the full
+case list. The FITS tools `export_worker_review.py`, `export_profile.py`, and
+`large_inspection_review.py` use generated inputs.
+
+## Disconnected panel fixture
+
+Build the fixture with `trunk build --locked --release` from this directory.
+Serve its `dist` directory and use `review.py`, `graph_review.py`,
+`image_review.py`, or `tiles_review.py` to exercise the rendered panels.

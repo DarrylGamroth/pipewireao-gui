@@ -1,0 +1,61 @@
+# Synthetic declarations illustrating two independently named residual views.
+# Replace each selector, schema, units and layout with the actual owner's declarations.
+# No residual is computed by the GUI, and these streams do not authorize DM control.
+schema_version: 11
+view:
+  - id: lowfs-residual
+    kind: deformable_mirror_actuator_map
+    title: LOWFS Residual
+    egui:
+      open_on_start: true
+    native_residual:
+      expected_schema: synthetic.owner.lowfs-residual/1
+      units: µm OPD
+      source:
+        node_name: lowfs-residual-owner
+        media_name: lowfs-residual
+      layout:
+        schema_version: 1
+        name: Synthetic residual source grid
+        command_order: Owner declared source order
+        axis_labels:
+          - column
+          - row
+        grid_shape:
+          - 3
+          - 1
+        command_positions:
+          - - 1
+            - 1
+          - - 2
+            - 1
+          - - 3
+            - 1
+  - id: scc-residual
+    kind: deformable_mirror_actuator_map
+    title: SCC Residual
+    egui:
+      open_on_start: true
+    native_residual:
+      expected_schema: synthetic.owner.scc-residual/1
+      units: µm OPD
+      source:
+        node_name: scc-residual-owner
+        media_name: scc-residual
+      layout:
+        schema_version: 1
+        name: Synthetic residual source grid
+        command_order: Owner declared source order
+        axis_labels:
+          - column
+          - row
+        grid_shape:
+          - 3
+          - 1
+        command_positions:
+          - - 1
+            - 1
+          - - 2
+            - 1
+          - - 3
+            - 1

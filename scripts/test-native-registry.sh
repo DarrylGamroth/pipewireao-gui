@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run registry integration tests against a fresh SDK daemon.
+set -euo pipefail
+
+runtime=$(mktemp -d)
+daemon=
+cleanup() {
+    if [[ -n "$daemon" ]]; then
+        kill "$daemon" 2>/dev/null || true
+        wait "$daemon" 2>/dev/null || true
+    fi
+    rm -rf -- "$runtime"
+}
+trap cleanup EXIT
+
+export XDG_RUNTIME_DIR="$runtime"
+export PIPEWIREAO_RUNTIME_DIR="$runtime"
+export PIPEWIREAO_REMOTE="$runtime/gui-test"
+export PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE="$PIPEWIREAO_REMOTE"
+cat > "$runtime/registry.conf" <<'CONFIG'
+context.properties = {
+    core.daemon = true
+    core.name = gui-test
+    support.dbus = false
+    context.data-loop.library.name = support/libspa-support
+}
+context.spa-libs = { support.* = support/libspa-support }
+context.modules = [
+    { name = libpipewire-module-scheduler-v1 }
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-access }
+    { name = libpipewire-module-spa-node-factory }
+]
+context.objects = [
+    { factory = spa-node-factory args = {
+        factory.name = support.node.driver
+        node.name = gui-test-node
+    } }
+]
+CONFIG
+pipewire-ao -c "$runtime/registry.conf" > "$runtime/daemon.log" 2>&1 &
+daemon=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ -S "$PIPEWIREAO_REMOTE" ]] && break
+    kill -0 "$daemon" 2>/dev/null || break
+    sleep 0.05
+done
+if [[ ! -S "$PIPEWIREAO_REMOTE" ]]; then
+    cat "$runtime/daemon.log" >&2
+    exit 1
+fi
+
+for test in connects_and_receives_the_initial_registry observer_survives_transient_client_globals; do
+    "$@" "$test" --ignored
+done

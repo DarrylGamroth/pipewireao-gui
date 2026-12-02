@@ -1,0 +1,707 @@
+//! Bounded histories of already measured, frame-associated scalar channels.
+
+use std::{collections::VecDeque, time::Duration};
+use web_time::Instant;
+
+mod channels;
+mod input;
+mod plot;
+use input::InputContract;
+
+use serde::{Deserialize, Serialize};
+
+use crate::settings_search::Section;
+use crate::{
+    array_display::ScalarFrame,
+    client::{
+        ClientSnapshot, ConnectionStatus, NdArrayElementType, NdArrayFrameSnapshot, NdArrayLayout,
+        NodeIdentity, SourceMatchCriteria,
+    },
+    operator_view::{TimeSeriesChannel, TimeSeriesView},
+};
+
+use super::{
+    finite_panel_extent,
+    header::PanelDetails,
+    layout::{
+        DATA_UNAVAILABLE, PanelArea, PanelContent, paint_awaiting_data, settings_checkbox,
+        settings_value, show_panel_content, show_settings_grid,
+    },
+};
+
+/// Saved display choices; scientific samples and source clocks are never persisted.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSeriesPresentation {
+    /// Visibility of each declared channel, in declaration order.
+    pub selected_channels: Vec<bool>,
+    /// Width of the trailing visible interval in source seconds.
+    pub time_window_seconds: f64,
+    /// Keep collecting bounded history while this chart is an inactive open tab.
+    #[serde(default)]
+    pub background_history: bool,
+    /// Explicit exploratory source; resolved uniquely across connection generations.
+    #[serde(default)]
+    pub selected_source: Option<SourceMatchCriteria>,
+    /// Optional scalar channel overrides, bounded to 64 distinct logical indices.
+    #[serde(default)]
+    pub channels: Option<Vec<TimeSeriesChannel>>,
+    /// Explicit display units without numerical conversion.
+    #[serde(default)]
+    pub units: Option<String>,
+    /// Optional override for the declared X/Y aspect ratio.
+    #[serde(default)]
+    pub xy_equal_axes: Option<bool>,
+    /// User override for automatic X/Y plot bounds; absent retains configuration.
+    #[serde(default)]
+    pub xy_auto_scale: Option<bool>,
+    /// User-selected fixed X and Y min/max pairs in the displayed units.
+    #[serde(default)]
+    pub xy_range: Option<[[f64; 2]; 2]>,
+    /// Saved axis choices for an X/Y chart.
+    #[serde(default)]
+    pub xy_axes: Option<crate::operator_view::XyAxes>,
+    /// Source-published names selected for the displayed scalar channels.
+    #[serde(default)]
+    pub channel_names: Option<Vec<String>>,
+    /// Source-published names selected for X and Y, independent of array positions.
+    #[serde(default)]
+    pub xy_channels: Option<[String; 2]>,
+}
+
+pub(super) fn binary_indicator_value(
+    frame: &NdArrayFrameSnapshot,
+    count: usize,
+) -> Result<u8, &'static str> {
+    if frame.native_rank != 1
+        || count != 1
+        || !matches!(
+            frame.element_type,
+            NdArrayElementType::Bool8 | NdArrayElementType::U8
+        )
+        || frame.bytes[0] > 1
+    {
+        return Err("Indicator requires one Bool8 or U8 value of 0 or 1");
+    }
+    Ok(frame.bytes[0])
+}
+
+struct Measurement {
+    elapsed_seconds: f64,
+    values: Vec<f64>,
+}
+
+pub(super) enum IndicatorState<'a> {
+    Current {
+        label: &'a str,
+        expires_at: Option<Instant>,
+    },
+    Stale,
+}
+
+pub(super) struct TimeSeriesPanel {
+    pub(super) source: Option<NodeIdentity>,
+    history: VecDeque<Measurement>,
+    last_revision: Option<u64>,
+    last_header: Option<(u64, i64)>,
+    last_values: Option<Vec<f64>>,
+    last_indicator_received: Option<Instant>,
+    origin: Option<(u64, i64)>,
+    error: Option<String>,
+    presentation: TimeSeriesPresentation,
+    paused: bool,
+    awaiting_resume: bool,
+    reset_plot: bool,
+    input_contract: Option<InputContract>,
+    input_changed: bool,
+    source_channels: Option<crate::client::NdArrayChannels>,
+    channels_changed: bool,
+    channel_error: Option<String>,
+    channel_graph_revision: Option<u64>,
+    channel_format: Option<InputContract>,
+    channel_result: Result<(), String>,
+    resolved_channels: Vec<TimeSeriesChannel>,
+    resolved_axes: Option<crate::operator_view::XyAxes>,
+}
+
+impl TimeSeriesPanel {
+    pub(super) fn new(spec: &TimeSeriesView) -> Self {
+        Self {
+            source: None,
+            history: VecDeque::new(),
+            last_revision: None,
+            last_header: None,
+            last_values: None,
+            last_indicator_received: None,
+            origin: None,
+            error: None,
+            presentation: TimeSeriesPresentation {
+                selected_channels: vec![true; spec.channel_count()],
+                time_window_seconds: 10.0,
+                background_history: false,
+                selected_source: None,
+                channels: None,
+                units: None,
+                xy_equal_axes: None,
+                xy_auto_scale: None,
+                xy_range: None,
+                xy_axes: None,
+                channel_names: spec.named_channels().map(<[String]>::to_vec),
+                xy_channels: spec.xy_channels.clone(),
+            },
+            paused: false,
+            awaiting_resume: false,
+            reset_plot: true,
+            input_contract: None,
+            input_changed: false,
+            source_channels: None,
+            channels_changed: false,
+            channel_error: None,
+            channel_graph_revision: None,
+            channel_format: None,
+            channel_result: Ok(()),
+            resolved_channels: Vec::new(),
+            resolved_axes: None,
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.awaiting_resume = false;
+        self.reset_plot = true;
+        self.history.clear();
+        self.origin = None;
+        self.last_header = None;
+        self.last_values = None;
+        self.last_indicator_received = None;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.clear_history();
+        self.last_revision = None;
+        self.error = None;
+    }
+
+    pub(super) fn pause_observation(&mut self) {
+        self.awaiting_resume = true;
+    }
+
+    pub(super) fn update(&mut self, snapshot: &ClientSnapshot, spec: &TimeSeriesView) {
+        let source = (snapshot.connection_status == ConnectionStatus::Connected)
+            .then(|| {
+                self.presentation
+                    .selected_source
+                    .as_ref()
+                    .map_or_else(
+                        || snapshot.resolve_ndarray_source(&spec.source),
+                        |criteria| {
+                            super::resolve_source_match(
+                                snapshot,
+                                criteria,
+                                crate::client::NodeSnapshot::is_ndarray_source,
+                            )
+                        },
+                    )
+                    .and_then(|node| node.identity)
+            })
+            .flatten();
+        if self.source != source {
+            self.clear();
+            self.input_contract = None;
+            self.input_changed = false;
+            self.source = source;
+            self.source_channels = None;
+            self.channels_changed = false;
+            self.channel_error = None;
+            self.channel_graph_revision = None;
+            self.channel_format = None;
+            self.channel_result = Ok(());
+            self.resolved_channels.clear();
+            self.resolved_axes = None;
+        }
+        let Some(source) = source else {
+            self.error = Some("Measurement source unavailable".into());
+            return;
+        };
+        // Releasing the last native subscription invalidates its owned sample.
+        // Retained history stays stale until a fresh sample can be fully admitted.
+        if self.awaiting_resume && snapshot.ndarray_frame(source).is_none() {
+            return;
+        }
+        if spec.indicator().is_none()
+            && let Err(error) = self.reconcile_channels(snapshot, source, spec)
+        {
+            self.clear_history();
+            self.error = Some(error);
+            return;
+        }
+        if let Some(frame) = snapshot.ndarray_frame(source) {
+            self.ingest(frame, spec);
+        } else {
+            self.clear();
+        }
+    }
+
+    fn ingest(&mut self, frame: &NdArrayFrameSnapshot, spec: &TimeSeriesView) {
+        if self.last_revision == Some(frame.sample_revision) {
+            return;
+        }
+        self.last_revision = Some(frame.sample_revision);
+        if let Err(error) = self.admit(frame, spec) {
+            self.clear_history();
+            self.error = Some(error);
+        }
+    }
+
+    fn admit(&mut self, frame: &NdArrayFrameSnapshot, spec: &TimeSeriesView) -> Result<(), String> {
+        if self.presentation.selected_source.is_none() && frame.schema != spec.expected_schema {
+            return Err(format!(
+                "Schema unavailable: expected {}, observed {}",
+                spec.expected_schema, frame.schema
+            ));
+        }
+        if self.presentation.selected_source.is_some() {
+            let contract = InputContract::from(frame);
+            if self.input_changed
+                || self
+                    .input_contract
+                    .as_ref()
+                    .is_some_and(|latched| *latched != contract)
+            {
+                self.input_changed = true;
+                return Err(
+                    "Input schema or scalar format/shape changed; reload source to accept".into(),
+                );
+            }
+        }
+        if !(1..=2).contains(&frame.native_rank)
+            || !matches!(
+                frame.layout,
+                NdArrayLayout::RowMajor | NdArrayLayout::ColumnMajor
+            )
+        {
+            return Err(
+                "Measurement requires a rank-one or rank-two scalar ndarray with a known layout"
+                    .into(),
+            );
+        }
+        let count = frame.validate()?;
+        let header = frame.header.ok_or("Measurement SPA Header unavailable")?;
+        if header.corrupted {
+            return Err("Measurement SPA Header marks a corrupted frame".into());
+        }
+        let timestamp = header
+            .timestamp_nanoseconds
+            .filter(|time| *time >= 0)
+            .ok_or("Measurement SPA Header timestamp unavailable")?;
+        let indicator = spec.indicator().is_some();
+        let values = if indicator {
+            vec![f64::from(binary_indicator_value(frame, count)?)]
+        } else {
+            self.channels(spec)
+                .iter()
+                .map(|channel| {
+                    if channel.index >= count {
+                        return Err(format!(
+                            "Channel {} index {} is absent from this frame",
+                            channel.title, channel.index
+                        ));
+                    }
+                    let value = frame.value(channel.index);
+                    value
+                        .is_finite()
+                        .then_some(value)
+                        .ok_or_else(|| format!("Channel {} is not finite", channel.title))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if let Some((sequence, time)) = self.last_header {
+            if header.sequence == sequence {
+                return if timestamp == time && self.last_values.as_ref() == Some(&values) {
+                    Ok(())
+                } else {
+                    Err(
+                        "Repeated SPA Header sequence has inconsistent timestamp or channel values"
+                            .into(),
+                    )
+                };
+            }
+            // A forward DISCONT packet is a measured point after a delivery gap.
+            // Only a regressing source clock starts a new history.
+            if header.sequence < sequence || timestamp <= time {
+                self.clear_history();
+            }
+        }
+        if self.presentation.selected_source.is_some() && self.input_contract.is_none() {
+            self.input_contract = Some(InputContract::from(frame));
+        }
+        self.last_header = Some((header.sequence, timestamp));
+        self.awaiting_resume = false;
+        self.error = None;
+        if indicator {
+            self.last_values = Some(values);
+            self.last_indicator_received = Some(Instant::now());
+            return Ok(());
+        }
+        self.last_values = Some(values.clone());
+        if self.paused {
+            return Ok(());
+        }
+        let (sequence_origin, time_origin) =
+            *self.origin.get_or_insert((header.sequence, timestamp));
+        let period = self
+            .presentation
+            .selected_source
+            .is_none()
+            .then_some(spec.sample_period_seconds)
+            .flatten();
+        let elapsed_seconds = period.map_or_else(
+            || (timestamp - time_origin) as f64 * 1e-9,
+            |period| (header.sequence - sequence_origin) as f64 * period,
+        );
+        if !elapsed_seconds.is_finite() {
+            return Err("Measurement elapsed time is not finite".into());
+        }
+        if self.history.len() == spec.history_capacity {
+            self.history.pop_front();
+        }
+        self.history.push_back(Measurement {
+            elapsed_seconds,
+            values,
+        });
+        Ok(())
+    }
+
+    pub(super) fn indicator_state<'a>(
+        &self,
+        spec: &'a TimeSeriesView,
+        snapshot: &ClientSnapshot,
+        now: Instant,
+    ) -> Option<IndicatorState<'a>> {
+        let labels = spec.indicator()?;
+        if self.error.is_some()
+            || self.awaiting_resume
+            || snapshot.connection_status != ConnectionStatus::Connected
+            || snapshot.ndarray_frame(self.source?)?.sample_revision != self.last_revision?
+        {
+            return None;
+        }
+        let label = match self.last_values.as_deref()? {
+            [0.0] => &labels.zero,
+            [1.0] => &labels.one,
+            _ => return None,
+        };
+        let expires_at = self
+            .last_indicator_received
+            .zip(labels.stale_after_ms)
+            .map(|(time, limit)| time + Duration::from_millis(u64::from(limit.get())));
+        if expires_at.is_some_and(|expiry| now >= expiry) {
+            Some(IndicatorState::Stale)
+        } else {
+            Some(IndicatorState::Current { label, expires_at })
+        }
+    }
+
+    pub(super) fn status(&self) -> &'static str {
+        if self.error.is_some() || self.awaiting_resume || self.history.is_empty() {
+            DATA_UNAVAILABLE
+        } else {
+            "Observed measurements"
+        }
+    }
+
+    pub(super) fn background_history_enabled(&self) -> bool {
+        self.presentation.background_history
+    }
+
+    pub(super) fn presentation(&self) -> TimeSeriesPresentation {
+        let mut saved = self.presentation.clone();
+        if saved.channel_names.is_some() {
+            // Persist selected names, never source-derived meaning or positions.
+            saved.channels = None;
+            saved.units = None;
+            saved.xy_axes = None;
+        }
+        saved
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        saved: &TimeSeriesPresentation,
+        spec: &TimeSeriesView,
+    ) -> bool {
+        if spec.indicator().is_some() {
+            return *saved == self.presentation;
+        }
+        if saved
+            .xy_range
+            .is_some_and(|range| !spec.is_xy() || !valid_xy_range(range))
+            || saved.xy_auto_scale.is_some() && !spec.is_xy()
+            || saved.xy_auto_scale == Some(false)
+                && saved.xy_range.or(configured_xy_range(spec)).is_none()
+        {
+            return false;
+        }
+        if let Some(names) = &saved.channel_names {
+            let valid_name = |name: &String| {
+                !name.is_empty()
+                    && name.len() <= 255
+                    && name.as_bytes()[0].is_ascii_lowercase()
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            };
+            if names.is_empty()
+                || names.len() > 64
+                || !names.iter().all(valid_name)
+                || names
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != names.len()
+                || saved.selected_channels.len() != names.len()
+                || saved.channels.is_some()
+                || saved.xy_axes.is_some()
+                || saved.units.is_some()
+                || !saved.time_window_seconds.is_finite()
+                || !(0.001..=86400.).contains(&saved.time_window_seconds)
+                || saved.xy_channels.as_ref().is_some_and(|axes| {
+                    !spec.is_xy()
+                        || axes[0] == axes[1]
+                        || axes.iter().any(|name| !names.contains(name))
+                })
+                || (spec.is_xy() && saved.xy_channels.is_none())
+                || saved
+                    .selected_source
+                    .as_ref()
+                    .is_some_and(|source| !input::valid_source(source))
+            {
+                return false;
+            }
+            self.presentation = saved.clone();
+            self.source = None;
+            self.input_contract = None;
+            self.input_changed = false;
+            self.source_channels = None;
+            self.channels_changed = false;
+            self.channel_error = None;
+            self.channel_graph_revision = None;
+            self.channel_format = None;
+            self.channel_result = Ok(());
+            self.resolved_channels.clear();
+            self.resolved_axes = None;
+            self.clear();
+            return true;
+        }
+        if saved.xy_channels.is_some()
+            || (saved.selected_source.is_none() && spec.named_channels().is_some())
+        {
+            return false;
+        }
+        let count = saved
+            .channels
+            .as_ref()
+            .map_or(spec.channels.len(), Vec::len);
+        if (spec.is_xy() && saved.selected_source.is_some() && saved.xy_axes.is_none())
+            || saved.xy_axes.is_some() && !spec.is_xy()
+            || saved
+                .xy_axes
+                .as_ref()
+                .or(spec.xy_axes.as_ref())
+                .is_some_and(|axes| {
+                    !spec.is_xy()
+                        || axes.x_index == axes.y_index
+                        || [axes.x_index, axes.y_index].iter().any(|index| {
+                            !saved
+                                .channels
+                                .as_deref()
+                                .unwrap_or(&spec.channels)
+                                .iter()
+                                .any(|channel| channel.index == *index)
+                        })
+                        || [
+                            &axes.x_axis_title,
+                            &axes.y_axis_title,
+                            &axes.x_units,
+                            &axes.y_units,
+                        ]
+                        .iter()
+                        .any(|text| !input::valid_text(text, 160))
+                })
+            || saved.selected_channels.len() != count
+            || saved
+                .channels
+                .as_deref()
+                .is_some_and(|channels| !input::valid_channels(channels))
+            || saved
+                .units
+                .as_deref()
+                .is_some_and(|units| !input::valid_text(units, 160))
+            || saved
+                .selected_source
+                .as_ref()
+                .is_some_and(|source| !input::valid_source(source))
+            || !saved.time_window_seconds.is_finite()
+            || !(0.001..=86400.0).contains(&saved.time_window_seconds)
+        {
+            return false;
+        }
+        self.presentation = saved.clone();
+        self.source = None;
+        self.input_contract = None;
+        self.input_changed = false;
+        self.source_channels = None;
+        self.channels_changed = false;
+        self.channel_error = None;
+        self.channel_graph_revision = None;
+        self.channel_format = None;
+        self.channel_result = Ok(());
+        self.resolved_channels.clear();
+        self.resolved_axes = None;
+        self.clear();
+        true
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        spec: &TimeSeriesView,
+        snapshot: &ClientSnapshot,
+        details: &PanelDetails,
+        content: PanelContent,
+        panel_id: egui::Id,
+    ) {
+        show_panel_content(
+            ui,
+            egui::vec2(640.0, 360.0),
+            content,
+            panel_id,
+            |area, ui| match area {
+                PanelArea::Display => {
+                    if spec.indicator().is_some() || self.history.is_empty() {
+                        let available = ui.available_size_before_wrap();
+                        let size = egui::vec2(
+                            finite_panel_extent(available.x, 640.0),
+                            finite_panel_extent(available.y, 360.0),
+                        );
+                        let (canvas, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        let now = Instant::now();
+                        let (label, color) = match self.indicator_state(spec, snapshot, now) {
+                            Some(IndicatorState::Current { label, expires_at }) => {
+                                if let Some(expiry) = expires_at {
+                                    ui.ctx().request_repaint_after(expiry - now);
+                                }
+                                (label, ui.visuals().text_color())
+                            }
+                            Some(IndicatorState::Stale) => ("Stale", ui.visuals().warn_fg_color),
+                            None => {
+                                paint_awaiting_data(ui, canvas, 4.0);
+                                return;
+                            }
+                        };
+                        ui.painter().text(
+                            canvas.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::TextStyle::Heading.resolve(ui.style()),
+                            color,
+                        );
+                    } else {
+                        if self.status() == DATA_UNAVAILABLE {
+                            ui.weak(DATA_UNAVAILABLE)
+                                .on_hover_text("Showing retained history");
+                        }
+                        if self.presentation.channel_names.is_none()
+                            || self.source_channels.is_some()
+                        {
+                            self.plot(ui, spec, panel_id);
+                        }
+                    }
+                }
+                PanelArea::Settings => {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("series-settings", &spec.id))
+                        .show(ui, |ui| {
+                            if spec.indicator().is_none() {
+                                self.source_settings(ui, spec, snapshot);
+                            }
+                            if let Some(error) = self.error.as_deref().filter(|error| *error != DATA_UNAVAILABLE) {
+                                ui.colored_label(ui.visuals().warn_fg_color, error);
+                            }
+                            if spec.indicator().is_some() {
+                                details.show(ui);
+                                return;
+                            }
+                            self.xy_settings(ui, spec);
+                            self.xy_plot_settings(ui, spec);
+                            if !spec.is_xy() {
+                                Section::new("Channels").keywords("Index Label Add channel Remove Units")
+                                    .default_open(true)
+                                    .show(ui, |ui| self.channel_settings(ui, spec));
+                            }
+                            Section::new("History").keywords("Time window Pause history Retained frames Clear Background history")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    show_settings_grid(ui, ("series-history", &spec.id), |ui| {
+                                        ui.label("Time window (s)");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(
+                                                    &mut self.presentation.time_window_seconds,
+                                                )
+                                                .range(0.001..=86400.0)
+                                                .speed(0.1),
+                                            )
+                                            .changed()
+                                        {
+                                            self.reset_plot = true;
+                                        }
+                                        ui.end_row();
+                                        settings_checkbox(
+                                            ui,
+                                            &mut self.presentation.background_history,
+                                            "Keep history in background",
+                                        )
+                                        .on_hover_text("Continue collecting bounded history while this chart is an inactive open tab. Hiding or closing the chart stops observation.");
+                                        settings_checkbox(ui, &mut self.paused, "Pause history");
+                                        ui.label("Retained frames");
+                                        settings_value(
+                                            ui,
+                                            &format!(
+                                                "{} / {}",
+                                                self.history.len(),
+                                                spec.history_capacity
+                                            ),
+                                        );
+                                        ui.end_row();
+                                        ui.label("History");
+                                        if ui.button("Clear").clicked() {
+                                            // Retain last_revision so clearing cannot re-add the current frame.
+                                            self.clear_history();
+                                        }
+                                        ui.end_row();
+                                    });
+                                });
+                            self.source_metadata(ui, spec);
+                            details.show(ui);
+                        });
+                }
+            },
+        );
+    }
+}
+
+fn configured_xy_range(spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
+    let axes = spec.xy_axes.as_ref()?;
+    Some([axes.x_range?, axes.y_range?])
+}
+
+fn valid_xy_range(ranges: [[f64; 2]; 2]) -> bool {
+    ranges.iter().all(|range| {
+        range.iter().all(|value| value.is_finite())
+            && range[0] < range[1]
+            && (range[1] - range[0]).is_finite()
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.100.0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Native tests and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libgtk-3-dev libcfitsio-dev pkg-config
+      - name: Install the PipeWireAO SDK
+        shell: bash
+        run: |
+          sdk="$RUNNER_TEMP/pipewireao-sdk"
+          archive="$RUNNER_TEMP/pipewireao-sdk.tar.gz"
+          curl --fail --location --retry 3 \
+            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v4.0.2%2B0/PipeWireAO.v4.0.2.x86_64-linux-gnu.tar.gz' \
+            --output "$archive"
+          echo "55dfdba8eeee6eada025fecc983931ab6c719fc70c8792432e8223728be87ef4  $archive" | sha256sum --check
+          mkdir -p "$sdk"
+          tar -xzf "$archive" -C "$sdk"
+          mkdir -m 700 "$RUNNER_TEMP/pipewireao-runtime"
+          {
+            echo "PKG_CONFIG_PATH=$sdk/lib/pkgconfig"
+            echo "LD_LIBRARY_PATH=$sdk/lib"
+            echo "PIPEWIREAO_CONFIG_DIR=$sdk/share/pipewire-ao"
+            echo "PIPEWIREAO_MODULE_DIR=$sdk/lib/pipewire-ao-0.3"
+            echo "PIPEWIREAO_SPA_PLUGIN_DIR=$sdk/lib/spa-ao-0.2"
+            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/pipewireao-runtime"
+          } >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+      - name: Install Rust and LLVM coverage tools
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,llvm-tools-preview
+          rustup override set "$RUST_VERSION"
+      - uses: taiki-e/install-action@v2
+        with:
+          # Recognizes Cargo 1.100's build directory layout.
+          tool: cargo-llvm-cov@0.9.1
+      - name: Lint the native workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Load and unload the module on a private core
+        run: |
+          cargo build --locked -p pipewireao-module-protocol-web
+          cc tools/module-review/host.c $(pkg-config --cflags --libs libpipewire-ao-0.3) -o "$RUNNER_TEMP/module-host"
+          python3 tools/module-review/smoke.py "$RUNNER_TEMP/module-host" target/debug/libpipewire_module_protocol_web.so
+      - name: Test and generate LCOV
+        run: |
+          cargo llvm-cov --locked --workspace --no-report
+          scripts/test-native-registry.sh cargo llvm-cov --locked --workspace --lib --no-report --
+          cargo llvm-cov report --workspace --lcov --output-path lcov.info
+      - name: Retain the LCOV report
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-coverage
+          path: lcov.info
+          if-no-files-found: error
+      - name: Upload to Codecov
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: codecov/codecov-action@v5
+        with:
+          use_oidc: true
+          files: lcov.info
+          disable_search: true
+          flags: native
+          fail_ci_if_error: true
+
+  browser:
+    name: WASM and browser workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust and the WASM target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          rustup override set "$RUST_VERSION"
+      - name: Check formatting
+        run: |
+          cargo fmt-project --check
+          cargo fmt --manifest-path browser/Cargo.toml -- --check
+          cargo fmt --manifest-path tools/browser-review/Cargo.toml -- --check
+      - name: Check WASM targets
+        run: |
+          cargo check-wasm --locked
+          cargo check-browser --locked
+          cargo clippy --locked --manifest-path browser/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked --manifest-path tools/browser-review/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - name: Check dependency boundaries
+        run: python3 tools/browser-review/check_dependencies.py
+      - name: Check FITS worker request fidelity
+        run: cargo test --locked --manifest-path browser/Cargo.toml --lib
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.21.14
+      - name: Build the instrumented browser
+        working-directory: browser
+        run: trunk build --locked --release --features review
+      - name: Check receipt ordering and session switching in Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser-tests"
+          source "$RUNNER_TEMP/browser-tests/bin/activate"
+          python -m pip install playwright==1.64.0
+          python -m playwright install --with-deps chromium
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -m http.server 18080 --bind 127.0.0.1 --directory browser/dist &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for scenario in management-receipts rtc-deadline batch-disconnect; do
+            python tools/browser-review/browser_state_review.py --url http://127.0.0.1:18080 --chromium "$chromium" --case "$scenario" --output "$RUNNER_TEMP/$scenario"
+          done
+
+  julia:
+    name: Julia graph fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
+      - name: Install fixture dependencies
+        run: |
+          julia --project=scripts -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git")); Pkg.instantiate()'
+      - name: Test graph fixtures
+        run: julia --startup-file=no --project=scripts scripts/runtests.jl
