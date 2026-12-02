@@ -782,8 +782,8 @@ mod ndarray_tests;
 mod tests;
 
 #[cfg(test)]
-#[path = "native_adapter/egrabber_tests.rs"]
-mod egrabber_tests;
+#[path = "native_adapter/video_source_tests.rs"]
+mod video_source_tests;
 
 #[cfg(test)]
 #[path = "native_adapter/props_tests.rs"]

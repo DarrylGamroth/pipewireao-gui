@@ -692,14 +692,18 @@ fn round_trips_exact_overlay_specs_with_preview_declaration_fields() {
 }
 
 #[test]
-fn parses_egrabber_configuration_with_current_schema() {
+fn parses_iris_configuration_with_current_schema() {
     let document = parse_and_validate(
-        include_str!("../../../../config/egrabber-video-source.yaml"),
+        include_str!("../../../../config/iris-video-source.yaml"),
         limits(),
     )
     .unwrap();
     assert_eq!(document.schema_version(), OPERATOR_VIEW_SCHEMA_VERSION);
-    assert_eq!(document.views().len(), 1);
+    let [OperatorViewSpec::VideoSource(view)] = document.views() else {
+        panic!("expected one Iris video view");
+    };
+    assert_eq!(view.source.node_name, "video-queue-output");
+    assert_eq!(view.source.media_name, "raw-video-frame");
     assert!(document.overlays().is_empty());
 }
 

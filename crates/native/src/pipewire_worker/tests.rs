@@ -438,9 +438,11 @@ fn receives_a_frame_from_the_ndarray_queue_output() {
 }
 
 #[test]
-#[ignore = "requires a live eGrabber and video queue test graph"]
+#[ignore = "requires a test video source and queue with published controls"]
 fn resolves_queue_identity_and_upstream_controls() {
-    let remote = std::env::var("PIPEWIREAO_REMOTE").unwrap_or_else(|_| "pipewire-ao-0".into());
+    let remote = std::env::var("PIPEWIREAO_REMOTE").expect("test daemon remote required");
+    let source_name =
+        std::env::var("PIPEWIREAO_VIDEO_TEST_SOURCE").expect("camera source name required");
     let worker = PipeWireWorker::start(Arc::new(|| {}), remote).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -450,7 +452,7 @@ fn resolves_queue_identity_and_upstream_controls() {
                 && node.media_name == "raw-video-frame"
                 && node.is_video_source()
         }) && let Some(controls) = snapshot.control_source_for(queue.id)
-            && controls.device_api == "egrabber"
+            && controls.name == source_name
             && !controls.prop_info.is_empty()
         {
             break;
@@ -464,9 +466,11 @@ fn resolves_queue_identity_and_upstream_controls() {
 }
 
 #[test]
-#[ignore = "requires a live eGrabber and video queue test graph"]
+#[ignore = "requires a test video source that reports acquisition state changes"]
 fn pauses_and_restarts_acquisition_without_losing_negotiation() {
-    let remote = std::env::var("PIPEWIREAO_REMOTE").unwrap_or_else(|_| "pipewire-ao-0".into());
+    let remote = std::env::var("PIPEWIREAO_REMOTE").expect("test daemon remote required");
+    let source_name =
+        std::env::var("PIPEWIREAO_VIDEO_TEST_SOURCE").expect("camera source name required");
     let worker = PipeWireWorker::start(Arc::new(|| {}), remote).unwrap();
     let setup_deadline = Instant::now() + Duration::from_secs(10);
     let (generation, queue_id, controls_id) = loop {
@@ -475,9 +479,10 @@ fn pauses_and_restarts_acquisition_without_losing_negotiation() {
             .nodes
             .iter()
             .find(|node| node.name == "video-queue-output")
-            && let Some(controls) = snapshot.control_source_for(queue.id)
+            && let Some(source) = snapshot.control_source_for(queue.id)
+            && source.name == source_name
         {
-            break (snapshot.generation, queue.id, controls.id);
+            break (snapshot.generation, queue.id, source.id);
         }
         assert!(
             Instant::now() < setup_deadline,
@@ -583,9 +588,9 @@ fn pauses_and_restarts_acquisition_without_losing_negotiation() {
 }
 
 #[test]
-#[ignore = "requires live eGrabber and video queue sources"]
+#[ignore = "requires the Iris video test graph"]
 fn switches_to_the_video_queue_output_without_disconnecting_the_core() {
-    let remote = std::env::var("PIPEWIREAO_REMOTE").unwrap_or_else(|_| "pipewire-ao-0".into());
+    let remote = std::env::var("PIPEWIREAO_REMOTE").expect("test daemon remote required");
     let worker = PipeWireWorker::start(Arc::new(|| {}), remote).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let (generation, source_id, queue_id) = loop {
@@ -593,7 +598,7 @@ fn switches_to_the_video_queue_output_without_disconnecting_the_core() {
         let source = snapshot
             .nodes
             .iter()
-            .find(|node| node.name.starts_with("egrabber_source."));
+            .find(|node| node.name == "iris-video-source");
         let queue = snapshot
             .nodes
             .iter()
@@ -603,7 +608,7 @@ fn switches_to_the_video_queue_output_without_disconnecting_the_core() {
         }
         assert!(
             Instant::now() < deadline,
-            "PipeWire did not publish the eGrabber and queue sources: {snapshot:?}"
+            "PipeWire did not publish the Iris and queue sources: {snapshot:?}"
         );
         thread::sleep(Duration::from_millis(20));
     };
@@ -626,12 +631,12 @@ fn switches_to_the_video_queue_output_without_disconnecting_the_core() {
         assert_eq!(
             snapshot.connection_status,
             ConnectionStatus::Connected,
-            "PipeWire disconnected while observing the eGrabber source: {:?}",
+            "PipeWire disconnected while observing the Iris source: {:?}",
             snapshot.diagnostic
         );
         assert!(
             Instant::now() < deadline,
-            "PipeWire did not deliver an eGrabber frame: {:?}",
+            "PipeWire did not deliver an Iris frame: {:?}",
             snapshot.diagnostic
         );
         thread::sleep(Duration::from_millis(20));

@@ -1,4 +1,4 @@
-//! Opt-in hardware observation; never sends property or acquisition commands.
+//! Opt-in video source observation; never sends property or acquisition commands.
 use super::*;
 use crate::test_ui::HeadlessContext as _;
 use pipewireao_gui::{
@@ -10,11 +10,11 @@ use pipewireao_gui::{
 use std::{thread, time::Instant};
 
 #[test]
-#[ignore = "requires an explicitly provided isolated eGrabber camera graph"]
-fn native_egrabber_properties_and_optional_images_use_shared_controls() {
+#[ignore = "requires an explicitly provided isolated video source with published controls"]
+fn native_video_source_properties_and_optional_images_use_shared_controls() {
     let remote =
-        std::env::var("PIPEWIREAO_EGRABBER_TEST_REMOTE").expect("isolated test remote required");
-    let name = std::env::var("PIPEWIREAO_EGRABBER_TEST_SOURCE")
+        std::env::var("PIPEWIREAO_VIDEO_TEST_REMOTE").expect("isolated test remote required");
+    let name = std::env::var("PIPEWIREAO_VIDEO_TEST_SOURCE")
         .expect("exact published camera name required");
     let context = egui::Context::default();
     let mut adapter = NativeAdapter::start(Arc::new(|| {}), remote).unwrap();
@@ -92,14 +92,7 @@ fn native_egrabber_properties_and_optional_images_use_shared_controls() {
     for access in [false, true, false] {
         let mut intents = vec![];
         let _ = context.run_test_ui(egui::RawInput::default(), |ui| {
-            editor.show(
-                ui,
-                "physical-camera",
-                Some(controls),
-                true,
-                access,
-                &mut intents,
-            );
+            editor.show(ui, "camera", Some(controls), true, access, &mut intents);
         });
         assert!(
             intents.is_empty(),
@@ -107,12 +100,12 @@ fn native_egrabber_properties_and_optional_images_use_shared_controls() {
         );
     }
     println!(
-        "Physical camera {}: {} property descriptors, {} observed values; exact names/keys and shared controls verified",
+        "Camera {}: {} property descriptors, {} observed values; exact names/keys and shared controls verified",
         name,
         controls.properties.len(),
         observed_values
     );
-    if let Ok(image_name) = std::env::var("PIPEWIREAO_EGRABBER_TEST_IMAGE_NODE") {
+    if let Ok(image_name) = std::env::var("PIPEWIREAO_VIDEO_TEST_IMAGE_NODE") {
         let image_source = model
             .snapshot()
             .nodes
@@ -121,7 +114,7 @@ fn native_egrabber_properties_and_optional_images_use_shared_controls() {
             .expect("image source absent")
             .identity
             .unwrap();
-        let observation = ObservationId::new("physical-camera-test", ViewBinding::Source);
+        let observation = ObservationId::new("camera-test", ViewBinding::Source);
         let requests = model.reduce_intent(ClientIntent::RequestObservation {
             observation: observation.clone(),
             kind: ObservationKind::Video,

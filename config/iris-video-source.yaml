@@ -1,8 +1,8 @@
 schema_version: 11
 view:
-  - id: egrabber-video-source
+  - id: iris-video-source
     kind: video_source
-    title: eGrabber Video Source
+    title: Iris video
     source:
       node_name: video-queue-output
       media_name: raw-video-frame

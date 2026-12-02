@@ -11,25 +11,8 @@ one at startup:
 cargo run -- --view-config config/operator-views.example.yaml
 ```
 
-To attach the existing pixel-calibration filter, frame assembly, and a
-capacity-one ndarray queue to a running local video graph, select a source
-mode negotiated as `GRAY8`, `GRAY16_LE`, or `GRAY16_BE`, enable a positive
-frame rate, and restart acquisition. Then run:
-
-```sh
-julia --startup-file=no --project=scripts scripts/run_pixel_calibration_test_graph.jl
-```
-
-The Julia fixture uses `PipeWireAO.jl` directly: it discovers registry globals,
-enumerates the exact capture format mirrored by the queue's
-`video-queue-output` `EnumFormat`, and reads an ordinary source's active
-output-port `Format`. It does not invoke `pwao-cli` or parse `pwao-dump` output,
-and it refuses to construct a mismatched graph. Frame assembly
-negotiates transparent complete-frame passthrough for Gigelink and the
-configured row-block alternative for a row-block source. Its output feeds the
-existing queue module configured as a capacity-one, lease-backed
-`application/ndarray` observation boundary. The GUI observes
-`calibrated-pixels-queue-output`.
+See the [development fixtures](../scripts/README.md) for Iris video, generated
+frames, and pixel-calibration graphs.
 
 The operator-view schema is owned by this GUI and accepts version 11 only. It rejects
 unknown fields, unknown view kinds, duplicate stable IDs, invalid logical
@@ -66,17 +49,10 @@ Differential-signal view kind. Adding a configured kind requires a concrete
 owner profile; the GUI does not invent bindings for detector regions,
 differential products, validity, calibration, or cross-sample ordering.
 
-Existing `org.calculon...` and `api.calculon...` identifiers and the legacy SPA
-plugin path used by local fixtures are compatibility boundaries. The GUI does
-not rename them independently; their owning versioned schema and artifact
-migrations must define replacements.
-
-The YAML file is the DAW-like Workstation composition layer. A scientist can
-add, remove, title, and repeat named instances of the closed, typed view kinds
-without changing Rust. Distinct stable view IDs may bind the same source; those
-panels share capture where possible but retain independent display state. For
-example, these two views provide an overview and a separately adjustable detail
-panel over one source:
+Use YAML to add, name, and arrange instances of the supported view kinds.
+Panels with distinct view IDs can share capture from one source and retain
+independent display settings. The following views provide an overview and a
+separately adjustable detail panel:
 
 ```yaml
 schema_version: 11

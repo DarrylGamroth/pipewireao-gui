@@ -3,8 +3,8 @@ using PipeWireAO
 
 include("test_export_actuator_layout.jl")
 
-module EGrabberFixture
-include("run_egrabber_test_graph.jl")
+module IrisFixture
+include("run_iris_test_graph.jl")
 end
 
 module PixelCalibrationFixture
@@ -15,80 +15,69 @@ module ObservationFixture
 include("run_observation_test_graph.jl")
 end
 
-const EGrabber = EGrabberFixture
+const Iris = IrisFixture
 const PixelCalibration = PixelCalibrationFixture
 const Observation = ObservationFixture
 
-@testset "eGrabber Video/Source fixture" begin
-    options = EGrabber.Options()
-    properties = EGrabber.source_properties(options)
-    @test properties["factory.name"] == "api.egrabber.source"
-    @test properties["api.egrabber.output-mode"] == "frame"
-    @test properties["node.loop.name"] == "rtc"
-    @test properties["node.name"] == "video-source"
-    @test properties["media.name"] == "raw-video-frame"
-    @test properties["api.egrabber.interface-index"] == "0"
-    @test properties["api.egrabber.device-index"] == "0"
-    @test properties["api.egrabber.stream-index"] == "0"
-    @test options.plugin_build == joinpath(
-        EGrabber.workspace_root(), "pipewireao-spa-plugin-egrabber", "build",
-    )
-    @test options.queue_build == joinpath(
-        EGrabber.workspace_root(), "pipewireao-spa-plugins-core", "build",
+@testset "Iris video fixture" begin
+    arguments = ["--remote", "/tmp/test/pipewire-ao-0", "--producer", "/test/producer.cti"]
+    options = Iris.parse_arguments(arguments)
+    @test options.remote == "/tmp/test/pipewire-ao-0"
+    properties = Iris.source_properties(options)
+    @test properties == Dict(
+        "factory.name" => "api.iris.source",
+        "node.loop.name" => "iris",
+        "node.name" => "iris-video-source",
+        "media.name" => "raw-video-frame",
+        "api.iris.producer" => "/test/producer.cti",
+        "api.iris.stream-index" => "0",
+        "api.iris.acquisition-control" => "remote-and-stream",
     )
 
-    selected = EGrabber.Options(serial="device-1", user_id="science")
-    selected_properties = EGrabber.source_properties(selected)
-    @test selected_properties["api.egrabber.serial"] == "device-1"
-    @test selected_properties["api.egrabber.user-id"] == "science"
-    @test !haskey(selected_properties, "api.egrabber.camera-serial")
+    selected = Iris.parse_arguments([arguments; "--serial"; "test-serial"; "--interface-id"; "if0"])
+    selected_properties = Iris.source_properties(selected)
+    @test selected_properties["api.iris.serial-number"] == "test-serial"
+    @test selected_properties["api.iris.interface-id"] == "if0"
 
-    queue_arguments = EGrabber.queue_module_arguments()
-    @test contains(queue_arguments, "queue.max-buffers=1")
-    @test contains(queue_arguments, "queue.overflow=drop-oldest")
-    @test contains(queue_arguments, "queue.storage=lease")
-    @test !contains(queue_arguments, "queue.storage=copy")
-    @test contains(queue_arguments, "queue.media=video/raw")
-    @test contains(queue_arguments, "node.name=video-queue-input")
-    @test contains(queue_arguments, "node.name=video-queue-output")
-    @test count("media.name=raw-video-frame", queue_arguments) == 2
-
-    @test_throws EGrabber.TestGraphError EGrabber.parse_arguments(["--buffer-count", "1"])
-    parsed = EGrabber.parse_arguments(["--producer", "coaxlink", "--control", "remote"])
-    @test parsed.producer == "coaxlink"
-    @test parsed.control == "remote"
-    indexed = EGrabber.parse_arguments([
-        "--plugin-build", "/test/egrabber", "--queue-build", "/test/core",
-        "--interface-index", "1", "--device-index", "2", "--stream-index", "3",
+    indexed = Iris.parse_arguments([
+        arguments; "--interface-id"; "if0"; "--device-id"; "cam0"; "--stream-index"; "1";
+        "--buffer-count"; "5"; "--acquisition-control"; "stream-only"
     ])
-    indexed_properties = EGrabber.source_properties(indexed)
-    @test indexed.plugin_build == "/test/egrabber"
-    @test indexed.queue_build == "/test/core"
-    @test indexed_properties["api.egrabber.interface-index"] == "1"
-    @test indexed_properties["api.egrabber.device-index"] == "2"
-    @test indexed_properties["api.egrabber.stream-index"] == "3"
-    for option in ("--interface-index", "--device-index", "--stream-index")
-        for value in ("-1", "bad", string(Int64(typemax(Cint)) + 1))
-            @test_throws EGrabber.TestGraphError EGrabber.parse_arguments([option, value])
-        end
-        @test_throws EGrabber.TestGraphError EGrabber.parse_arguments([option])
-    end
-    @test_throws EGrabber.TestGraphError EGrabber.parse_arguments(["--queue-build"])
+    indexed_properties = Iris.source_properties(indexed)
+    @test indexed_properties["api.iris.interface-id"] == "if0"
+    @test indexed_properties["api.iris.device-id"] == "cam0"
+    @test indexed_properties["api.iris.stream-index"] == "1"
+    @test indexed_properties["api.iris.buffer-count"] == "5"
+    @test indexed_properties["api.iris.acquisition-control"] == "stream-only"
 
+    @test_throws Iris.TestGraphError Iris.parse_arguments(arguments[3:4])
+    @test_throws Iris.TestGraphError Iris.parse_arguments(arguments[1:2])
+    @test_throws Iris.TestGraphError Iris.parse_arguments(["--remote", "default", arguments[3:4]...])
+    for extra in (
+        ["--device-id", "cam0"], ["--interface-id", "if0"],
+        ["--serial", "sn", "--interface-id", "if0", "--device-id", "cam0"],
+        ["--buffer-count", "0"], ["--stream-index", "-1"], ["--stream-index", "4294967296"],
+        ["--acquisition-control", "invalid"], ["--serial"], ["--obsolete", "value"],
+    )
+        @test_throws Iris.TestGraphError Iris.parse_arguments(vcat(arguments, extra))
+    end
+end
+
+@testset "fixture environment" begin
     environment_keys = (
         "PIPEWIREAO_CONFIG_DIR", "PIPEWIREAO_SPA_PLUGIN_DIR", "PIPEWIREAO_MODULE_DIR",
         "PIPEWIREAO_RUNTIME_DIR", "PIPEWIREAO_REMOTE", "PIPEWIREAO_LOG_SYSTEMD",
     )
     withenv((key => get(ENV, key, nothing) for key in environment_keys)...) do
-        EGrabber.configure_environment!(
-            "/test/pipewire", "/test/egrabber", "/test/runtime";
+        Observation.configure_environment!(
+            "/test/pipewire", "/test/source-plugin", "/test/runtime";
             module_build="/test/core",
         )
-        @test ENV["PIPEWIREAO_SPA_PLUGIN_DIR"] == "/test/egrabber/spa/plugins:/test/pipewire/spa/plugins"
+        @test ENV["PIPEWIREAO_SPA_PLUGIN_DIR"] == "/test/source-plugin/spa/plugins:/test/pipewire/spa/plugins"
         @test ENV["PIPEWIREAO_MODULE_DIR"] == "/test/core/src/modules/queue:/test/pipewire/src/modules"
         @test ENV["PIPEWIREAO_RUNTIME_DIR"] == "/test/runtime"
         @test ENV["PIPEWIREAO_REMOTE"] == "pipewire-ao-0"
-        EGrabber.configure_environment!("/test/pipewire", "/test/plugins", "/test/runtime")
+        Observation.configure_environment!("/test/pipewire", "/test/plugins", "/test/runtime")
         @test ENV["PIPEWIREAO_MODULE_DIR"] == "/test/plugins/src/modules/queue:/test/pipewire/src/modules"
     end
 end
@@ -174,25 +163,25 @@ end
         UInt32(3),
         Dict("node.id" => "10", "port.direction" => "out"),
     )
-    names = EGrabber.TestGraphSupport.named_nodes([node, duplicate, port])
+    names = Iris.TestGraphSupport.named_nodes([node, duplicate, port])
     @test names["video-source"] == UInt32[10, 11]
-    @test EGrabber.TestGraphSupport.global_node_id(port) == UInt32(10)
+    @test Iris.TestGraphSupport.global_node_id(port) == UInt32(10)
 
     camera = Global(
         UInt32(30),
         UInt32(0),
         "PipeWire:Interface:Node",
         UInt32(3),
-        Dict("node.name" => "egrabber_source.camera-serial"),
+        Dict("node.name" => "iris-video-source"),
     )
-    selected = EGrabber.created_source_node([node, duplicate, port, camera], UInt32(30))
+    selected = Iris.created_source_node([node, duplicate, port, camera], UInt32(30))
     @test selected.id == UInt32(30)
-    @test selected.properties["node.name"] == "egrabber_source.camera-serial"
-    @test EGrabber.created_source_node([node, duplicate, camera], UInt32(11)).id == UInt32(11)
-    @test_throws EGrabber.TestGraphError EGrabber.created_source_node([node, camera], UInt32(99))
-    @test_throws EGrabber.TestGraphError EGrabber.created_source_node([node, port], UInt32(21))
+    @test selected.properties["node.name"] == "iris-video-source"
+    @test Iris.created_source_node([node, duplicate, camera], UInt32(11)).id == UInt32(11)
+    @test_throws Iris.TestGraphError Iris.created_source_node([node, camera], UInt32(99))
+    @test_throws Iris.TestGraphError Iris.created_source_node([node, port], UInt32(21))
     unnamed = Global(UInt32(31), UInt32(0), "PipeWire:Interface:Node", UInt32(3), Dict{String,String}())
-    @test_throws EGrabber.TestGraphError EGrabber.created_source_node([unnamed], UInt32(31))
+    @test_throws Iris.TestGraphError Iris.created_source_node([unnamed], UInt32(31))
 end
 
 @testset "pixel-calibration fixture" begin
