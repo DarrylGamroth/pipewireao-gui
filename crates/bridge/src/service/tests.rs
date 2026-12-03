@@ -34,7 +34,8 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
         props: Arc::new(vec![(0, props.clone())]),
         ..Default::default()
     });
-    let session = test_session(PipeWireWorker::for_test_snapshot(snapshot.clone()));
+    let session = test_session(PipeWireWorker::for_test_snapshot(snapshot));
+    let snapshot = session.raw_snapshot().unwrap();
     for sample_path in [false, true] {
         let payload = wire::pod(&Value::Struct(vec![])).unwrap();
         let request = bridge_protocol::Message {
@@ -56,9 +57,39 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
         )
         .unwrap()
         .unwrap();
-        let Value::Struct(fields) = reply else {
-            panic!("registry")
-        };
+        let expected = wire::message(
+            Kind::Registry,
+            request.header.request_id,
+            request.header.generation,
+            wire::registry(
+                &snapshot,
+                session.wire_status(&snapshot, sample_path),
+                if sample_path {
+                    wire::RegistryProjection::Samples
+                } else {
+                    wire::RegistryProjection::Full
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply, expected);
+        let peer = session
+            .registry_message(
+                &snapshot,
+                session.wire_status(&snapshot, sample_path),
+                sample_path,
+                91,
+                snapshot.generation + 1,
+            )
+            .unwrap();
+        let peer = bridge_protocol::decode(&peer, wire::MAX_REPLY).unwrap();
+        let reply = bridge_protocol::decode(&reply, wire::MAX_REPLY).unwrap();
+        assert_eq!(peer.payload, reply.payload);
+        assert_eq!(peer.header.request_id, 91);
+        assert_eq!(peer.header.generation, snapshot.generation + 1);
+        assert_eq!(reply.header, request.header);
+        let fields = wire::fields(reply.payload).unwrap();
         let Value::Struct(nodes) = &fields[3] else {
             panic!("nodes")
         };
@@ -79,17 +110,26 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
             payload: &payload,
         };
         assert_eq!(
-            handle_session(
-                &session,
-                &snapshot,
-                snapshot.generation,
-                sample_path,
-                &mut None,
-                request,
-                false
+            wire::fields(
+                bridge_protocol::decode(
+                    &handle_session(
+                        &session,
+                        &snapshot,
+                        snapshot.generation,
+                        sample_path,
+                        &mut None,
+                        request,
+                        false
+                    )
+                    .unwrap()
+                    .unwrap(),
+                    wire::MAX_REPLY,
+                )
+                .unwrap()
+                .payload
             )
             .unwrap(),
-            Some(Value::Struct(vec![
+            vec![
                 id(3),
                 long(9),
                 long(0),
@@ -99,7 +139,7 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
                     id(0),
                     Value::Bytes(props.clone())
                 ])]),
-            ]))
+            ]
         );
     }
 }
@@ -107,8 +147,8 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
 #[test]
 fn rejects_unsupported_requests_and_stale_generations() {
     let worker = PipeWireWorker::for_test();
-    let snapshot = worker.snapshot();
     let session = test_session(worker);
+    let snapshot = session.raw_snapshot().unwrap();
     let peer_generation = snapshot.generation + 1;
     let payload = wire::pod(&Value::Struct(vec![])).unwrap();
     let mut subscription = None;

@@ -1,7 +1,10 @@
 //! Share read-only discovery for sockets on the same configured PipeWire remote.
 
-use crate::pipewire_worker::{
-    ConnectionStatus, GraphSnapshot, GraphSnapshots, NativeNotifier, PipeWireWorker,
+use crate::{
+    pipewire_worker::{
+        ConnectionStatus, GraphSnapshot, GraphSnapshots, NativeNotifier, PipeWireWorker,
+    },
+    wire::{self, RegistryProjection},
 };
 use std::{
     collections::BTreeMap,
@@ -13,6 +16,7 @@ pub(crate) struct ObservationRegistry {
     pub(crate) worker: Mutex<PipeWireWorker>,
     snapshots: GraphSnapshots,
     changes: watch::Sender<()>,
+    payloads: Mutex<RegistryPayloads>,
 }
 
 impl ObservationRegistry {
@@ -32,6 +36,7 @@ impl ObservationRegistry {
             snapshots: worker.snapshots(),
             worker: Mutex::new(worker),
             changes,
+            payloads: Mutex::default(),
         }
     }
 
@@ -42,6 +47,45 @@ impl ObservationRegistry {
     pub(crate) fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
+    pub(crate) fn payload(
+        &self,
+        snapshot: &Arc<GraphSnapshot>,
+        status: ConnectionStatus,
+        projection: RegistryProjection,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        let mut payloads = self.payloads.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = match projection {
+            RegistryProjection::Full => &mut payloads.events,
+            RegistryProjection::Samples => &mut payloads.samples,
+        };
+        if let Some(cached) = slot
+            && std::ptr::eq(cached.snapshot.as_ptr(), Arc::as_ptr(snapshot))
+            && cached.status == status
+        {
+            return Ok(Arc::clone(&cached.payload));
+        }
+
+        let payload = Arc::new(wire::pod(&wire::registry(snapshot, status, projection)?)?);
+        *slot = Some(RegistryPayload {
+            snapshot: Arc::downgrade(snapshot),
+            status,
+            payload: Arc::clone(&payload),
+        });
+        Ok(payload)
+    }
+}
+
+#[derive(Default)]
+struct RegistryPayloads {
+    events: Option<RegistryPayload>,
+    samples: Option<RegistryPayload>,
+}
+
+struct RegistryPayload {
+    // Keep the identity allocation alive without retaining the old graph.
+    snapshot: Weak<GraphSnapshot>,
+    status: ConnectionStatus,
+    payload: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Default)]
@@ -111,6 +155,51 @@ mod tests {
             .open(&remote, |_| Ok(worker(3, ConnectionStatus::Connected)))
             .unwrap();
         assert_eq!(next.snapshot().generation, 3);
+    }
+
+    #[test]
+    fn caches_each_projection_for_the_exact_snapshot_and_status() {
+        let registry =
+            ObservationRegistry::open(|_| Ok(worker(1, ConnectionStatus::Connected))).unwrap();
+        let snapshot = registry.snapshot();
+        let status = ConnectionStatus::Connected;
+        let events = registry
+            .payload(&snapshot, status, RegistryProjection::Full)
+            .unwrap();
+        let samples = registry
+            .payload(&snapshot, status, RegistryProjection::Samples)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&events, &samples));
+        assert!(Arc::ptr_eq(
+            &events,
+            &registry
+                .payload(&snapshot, status, RegistryProjection::Full)
+                .unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &samples,
+            &registry
+                .payload(&snapshot, status, RegistryProjection::Samples)
+                .unwrap()
+        ));
+
+        let connecting = registry
+            .payload(
+                &snapshot,
+                ConnectionStatus::Connecting,
+                RegistryProjection::Samples,
+            )
+            .unwrap();
+        assert_ne!(samples, connecting);
+
+        let replacement = Arc::new(GraphSnapshot {
+            diagnostic: Some("replacement".into()),
+            ..(*snapshot).clone()
+        });
+        let revised = registry
+            .payload(&replacement, status, RegistryProjection::Full)
+            .unwrap();
+        assert_ne!(events, revised);
     }
 
     #[test]

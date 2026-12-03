@@ -14,7 +14,10 @@ use pipewireao_gui::{
     client::{ConnectionGeneration, NodeIdentity, SampleSnapshot},
     engineering,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 pub(crate) struct Observation {
@@ -109,11 +112,12 @@ impl Observation {
         let status = self.session.wire_status(&snapshot, self.sample_path);
         let revision = (snapshot.revision, status);
         if self.published != Some(revision) {
-            batch.messages.push(wire::message(
-                Kind::Registry,
+            batch.messages.push(self.session.registry_message(
+                &snapshot,
+                status,
+                self.sample_path,
                 0,
                 generation,
-                registry(&snapshot, status, self.sample_path)?,
             )?);
             self.published = Some(revision);
         }
@@ -156,7 +160,7 @@ impl Observation {
                 request,
                 self.full,
             ) {
-                Ok(Some(value)) => Some(wire::message(request.header.kind, id, generation, value)?),
+                Ok(Some(message)) => Some(message),
                 Ok(None) => None,
                 Err(error) => Some(error_message(id, generation, error)?),
             }
@@ -210,21 +214,29 @@ impl Sample {
 
 pub(super) fn handle_session(
     session: &ObservationSession,
-    snapshot: &GraphSnapshot,
+    snapshot: &Arc<GraphSnapshot>,
     generation: u64,
     sample_path: bool,
     subscription: &mut Option<SampleSubscription>,
     request: bridge_protocol::Message<'_>,
     full: bool,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let fields = wire::fields(request.payload)?;
     if request.header.generation != generation {
         return Err("stale native connection generation".into());
     }
-    match request.header.kind {
+    let reply = match request.header.kind {
         Kind::Registry if fields.is_empty() => {
             let status = session.wire_status(snapshot, sample_path);
-            Ok(Some(registry(snapshot, status, sample_path)?))
+            return session
+                .registry_message(
+                    snapshot,
+                    status,
+                    sample_path,
+                    request.header.request_id,
+                    generation,
+                )
+                .map(Some);
         }
         Kind::Parameters => {
             let node = wire::source(snapshot, snapshot.generation, &fields)?;
@@ -236,7 +248,7 @@ pub(super) fn handle_session(
                     node.object_serial,
                 ),
             )?;
-            Ok(Some(wire::parameters(node, &fields)?))
+            Some(wire::parameters(node, &fields)?)
         }
         Kind::Subscribe if sample_path => {
             if subscription.is_some() || session.has_outstanding() {
@@ -247,7 +259,7 @@ pub(super) fn handle_session(
             }
             let desired = wire::subscription(snapshot, snapshot.generation, &fields, full)?;
             *subscription = Some(session.subscribe(desired)?);
-            Ok(Some(Value::Struct(vec![])))
+            Some(Value::Struct(vec![]))
         }
         Kind::UpdateRate if full && sample_path => {
             let [Value::Int(millis)] = fields.as_slice() else {
@@ -260,37 +272,31 @@ pub(super) fn handle_session(
                 .as_mut()
                 .ok_or("No active sample subscription")?
                 .set_period(Duration::from_millis(millis))?;
-            Ok(Some(Value::Struct(vec![])))
+            Some(Value::Struct(vec![]))
         }
         Kind::Unsubscribe if fields.is_empty() => {
             if session.has_outstanding() {
                 return Err("acknowledge outstanding sample before unsubscribing".into());
             }
             *subscription = None;
-            Ok(Some(Value::Struct(vec![])))
+            Some(Value::Struct(vec![]))
         }
         Kind::Ack if fields.is_empty() => {
             session.acknowledge(request.header.request_id)?;
-            Ok(None)
+            None
         }
-        _ => Err("unsupported operation on this read-only endpoint".into()),
-    }
-}
-
-fn registry(
-    snapshot: &GraphSnapshot,
-    status: ConnectionStatus,
-    sample_path: bool,
-) -> Result<Value, String> {
-    wire::registry(
-        snapshot,
-        status,
-        if sample_path {
-            wire::RegistryProjection::Samples
-        } else {
-            wire::RegistryProjection::Full
-        },
-    )
+        _ => return Err("unsupported operation on this read-only endpoint".into()),
+    };
+    reply
+        .map(|value| {
+            wire::message(
+                request.header.kind,
+                request.header.request_id,
+                generation,
+                value,
+            )
+        })
+        .transpose()
 }
 
 fn error_message(id: u64, generation: u64, detail: String) -> Result<Vec<u8>, String> {

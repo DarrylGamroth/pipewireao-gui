@@ -326,17 +326,13 @@ zoom/pan, hover details, bounded plot history, and statistics of the displayed
 image or selected region. These local statistics describe their actual region
 and samples.
 
-### Current metadata duplication
+### Registry messages
 
-Each socket currently owns its native registry and sends a complete registry
-when that snapshot revision changes, including every node-info property map.
-This preserves per-socket identity verification but duplicates discovery and
-inspection information on sample sockets. One key/value property contributes
-three POD records; record count is not a count of distinct scientific facts.
-The instrument document is also present among native endpoint properties.
+Read-only sockets on the same remote reuse the encoded registry payload for a
+snapshot. Each socket still writes its own generation and request ID. The
+events projection includes node metadata. The sample projection carries the
+identities and topology needed to verify source subscriptions.
 
-The intended follow-up is one discovery/inspection metadata channel per GUI,
-changed-object updates, and minimal identity/format verification for sample
-connections. Exact generation/node/serial retirement must remain intact. This
-optimization is not implemented by the capacity fix; compression alone would
-leave the duplication and repeated processing in place.
+Each socket sends a complete message for its projection when the observed
+registry changes. Payload reuse saves encoding work and preserves the wire
+format. It leaves the number of messages and their size unchanged.

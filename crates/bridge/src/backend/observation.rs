@@ -4,12 +4,16 @@ use crate::{
     native_adapter::NativeAdapter,
     observation::{Observation, ObservationRegistry, SharedObservations},
     pipewire_worker::{self, ConnectionStatus, PipeWireWorker, SampleInvalidation},
+    wire::{self, RegistryProjection},
 };
 use pipewireao_gui::client::{
     self, ConnectionGeneration, NdArraySelection, NodeIdentity, ObservationKind, PortObservation,
     SampleSnapshot,
 };
-use pipewireao_gui::engineering::{Event, Request};
+use pipewireao_gui::{
+    bridge_protocol::{self, Header, Kind},
+    engineering::{Event, Request},
+};
 use std::{
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -190,6 +194,35 @@ impl ObservationSession {
         } else {
             snapshot.connection_status
         }
+    }
+
+    pub(crate) fn registry_message(
+        &self,
+        snapshot: &Arc<pipewire_worker::GraphSnapshot>,
+        status: ConnectionStatus,
+        sample_path: bool,
+        request_id: u64,
+        generation: u64,
+    ) -> Result<Vec<u8>, String> {
+        let projection = if sample_path {
+            RegistryProjection::Samples
+        } else {
+            RegistryProjection::Full
+        };
+        let payload = self
+            .worker
+            .as_ref()
+            .ok_or("Native observation session is retired")?
+            .payload(snapshot, status, projection)?;
+        bridge_protocol::encode(
+            Header {
+                kind: Kind::Registry,
+                request_id,
+                generation,
+            },
+            &payload,
+            wire::MAX_REPLY,
+        )
     }
 
     /// Return the exact outstanding sample credit, including after dropping its subscription.
