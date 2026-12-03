@@ -80,12 +80,11 @@ python3 tools/browser-review/check_dependencies.py
 ```
 
 The [CI workflow](.github/workflows/ci.yml) runs on pushes and pull requests.
-It runs the Julia graph fixtures, exercises browser receipts and session switching in Chromium,
-and loads and unloads the bridge module twice on a private core.
-It retains `lcov.info` as a GitHub artifact and uploads line coverage from the
-native tests, including registry tests on a private PipeWire core, to Codecov. The upload uses GitHub OIDC and requires the
-[Codecov GitHub app](https://docs.codecov.com/docs/quick-start) to have access
-to this repository.
+The native workspace must exceed 90% line coverage. The report combines unit
+tests with public fixtures for live samples, RTC Status, browser session
+switching, and module unload. CI retains `lcov.info` and uploads it to Codecov
+using GitHub OIDC. See the [local coverage instructions](tools/module-review/README.md#workspace-coverage)
+to run the same gate.
 
 ## Documentation
 

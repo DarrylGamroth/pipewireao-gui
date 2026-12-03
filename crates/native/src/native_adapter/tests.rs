@@ -213,7 +213,8 @@ struct ObservationFixture {
 impl ObservationFixture {
     fn start(remote: &str, width: u32, height: u32) -> Result<Self, String> {
         let repository = crate::repository_root();
-        let mut child = Command::new("julia")
+        let mut command = Command::new("julia");
+        command
             .current_dir(&repository)
             .arg("--startup-file=no")
             .arg("--project=scripts")
@@ -223,7 +224,11 @@ impl ObservationFixture {
             .arg("--width")
             .arg(width.to_string())
             .arg("--height")
-            .arg(height.to_string())
+            .arg(height.to_string());
+        if std::env::var_os("PIPEWIREAO_GUI_TEST_INSTALLED_PLUGINS").is_some() {
+            command.arg("--installed-plugins");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())

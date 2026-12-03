@@ -40,6 +40,7 @@ Base.@kwdef mutable struct Options
         "build-cameras",
     )
     runtime_directory::String = default_runtime_directory()
+    installed_plugins::Bool = false
     remote::String = get(ENV, "PIPEWIREAO_REMOTE", TestGraphSupport.REMOTE)
     width::Int = 16
     height::Int = 12
@@ -56,6 +57,7 @@ function usage(io::IO=stdout)
     )
     println(io, "  --pipewire-build PATH     Local PipeWireAO build directory")
     println(io, "  --plugin-build PATH       Local device-plugin build directory")
+    println(io, "  --installed-plugins       Use the configured SDK and plugin search paths")
     println(io, "  --runtime-directory PATH  PipeWireAO runtime directory")
     println(io, "  --remote NAME             Existing PipeWireAO remote")
     println(io, "  --width COUNT             Frame width (default: 16)")
@@ -85,6 +87,11 @@ function parse_arguments(arguments=ARGS)
         argument = arguments[index]
         if argument in ("-h", "--help")
             options.help = true
+            index += 1
+            continue
+        end
+        if argument == "--installed-plugins"
+            options.installed_plugins = true
             index += 1
             continue
         end
@@ -287,27 +294,25 @@ function main(arguments=ARGS)
         return nothing
     end
 
-    pipewire_build = abspath(options.pipewire_build)
-    plugin_build = abspath(options.plugin_build)
-    runtime_directory = abspath(options.runtime_directory)
-    ensure_files(
-        (
-            joinpath(plugin_build, "spa", "plugins", "fits", "libspa-fits.so"),
-            joinpath(
-                plugin_build,
-                "src",
-                "modules",
-                "queue",
-                "libpipewire-module-queue.so",
+    if !options.installed_plugins
+        pipewire_build = abspath(options.pipewire_build)
+        plugin_build = abspath(options.plugin_build)
+        ensure_files(
+            (
+                joinpath(plugin_build, "spa", "plugins", "fits", "libspa-fits.so"),
+                joinpath(plugin_build, "src", "modules", "queue", "libpipewire-module-queue.so"),
             ),
-        ),
-    )
-    configure_environment!(
-        pipewire_build,
-        plugin_build,
-        runtime_directory;
-        remote=options.remote,
-    )
+        )
+        configure_environment!(
+            pipewire_build,
+            plugin_build,
+            abspath(options.runtime_directory);
+            remote=options.remote,
+        )
+    else
+        ENV["PIPEWIREAO_RUNTIME_DIR"] = abspath(options.runtime_directory)
+        ENV["PIPEWIREAO_REMOTE"] = options.remote
+    end
 
     mktempdir() do directory
         path = write_u16_fits_cube(

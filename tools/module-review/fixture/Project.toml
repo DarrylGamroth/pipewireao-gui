@@ -1,0 +1,10 @@
+[deps]
+PipeWireAO = "5d815c25-fdf3-4508-8205-db8be38ea5d0"
+PipeWireAORTC = "a3e2c7da-f73f-4284-8482-36ac422b34e6"
+PipeWireAO_jll = "cde84cf6-9a21-5ce0-b5e3-1526e778c30b"
+
+[compat]
+PipeWireAO = "=0.9.8"
+PipeWireAORTC = "=0.7.40"
+PipeWireAO_jll = "=4.0.11"
+julia = "1.13"

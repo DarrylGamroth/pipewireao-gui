@@ -14,6 +14,7 @@ env:
 jobs:
   rust:
     name: Native tests and coverage
+    needs: browser
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -29,7 +30,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libgtk-3-dev libcfitsio-dev pkg-config
+          sudo apt-get install -y clang libclang-dev libgtk-3-dev libcfitsio-dev pkg-config meson ninja-build
       - name: Install the PipeWireAO SDK
         shell: bash
         run: |
@@ -61,16 +62,24 @@ jobs:
           tool: cargo-llvm-cov@0.9.1
       - name: Lint the native workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Load and unload the module on a private core
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
+      - name: Install public coverage fixtures
         run: |
-          cargo build --locked -p pipewireao-module-protocol-web
-          cc tools/module-review/host.c $(pkg-config --cflags --libs libpipewire-ao-0.3) -o "$RUNNER_TEMP/module-host"
-          python3 tools/module-review/smoke.py "$RUNNER_TEMP/module-host" target/debug/libpipewire_module_protocol_web.so
-      - name: Test and generate LCOV
+          tools/module-review/install-fixtures.sh "$RUNNER_TEMP/coverage-fixtures"
+          julia --startup-file=no --project=tools/module-review/fixture -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git")); Pkg.instantiate()'
+      - uses: actions/download-artifact@v7
+        with:
+          name: browser-review
+          path: ${{ runner.temp }}/browser-review
+      - name: Enforce workspace line coverage above 90%
         run: |
-          cargo llvm-cov --locked --workspace --no-report
-          scripts/test-native-registry.sh cargo llvm-cov --locked --workspace --lib --no-report --
-          cargo llvm-cov report --workspace --lcov --output-path lcov.info
+          python3 -m venv "$RUNNER_TEMP/coverage-browser"
+          source "$RUNNER_TEMP/coverage-browser/bin/activate"
+          python -m pip install playwright==1.64.0
+          python -m playwright install --with-deps chromium
+          scripts/test-native-coverage.sh "$RUNNER_TEMP/coverage-fixtures/sdk" "$RUNNER_TEMP/browser-review" lcov.info
       - name: Retain the LCOV report
         uses: actions/upload-artifact@v6
         with:
@@ -120,6 +129,12 @@ jobs:
       - name: Build the instrumented browser
         working-directory: browser
         run: trunk build --locked --release --features review
+      - uses: actions/upload-artifact@v6
+        with:
+          name: browser-review
+          path: browser/dist
+          if-no-files-found: error
+          retention-days: 1
       - name: Check receipt ordering and session switching in Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-tests"

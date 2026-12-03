@@ -14,3 +14,29 @@ python3 tools/module-review/smoke.py /tmp/gui-module-host target/debug/libpipewi
 
 For module arguments and standalone hosting, see [the bridge module
 guide](../../docs/BRIDGE_MODULE.md#trying-the-module).
+
+## Workspace coverage
+
+The coverage gate uses a private core, generated FITS data, and the public
+RTC package. It checks native video and ndarray observation, read-only RTC
+Status, two browser clients switching sessions, and bridge unload. The FITS
+plugin, queue module, and fixture SDK are pinned by the installer. The fixture
+uses loopback ports and creates its own discovery directory.
+
+From the repository root, keep the usual native build SDK environment active.
+Install Meson, Ninja, Julia 1.13, cargo-llvm-cov 0.9.1, and Playwright 1.64.0
+with Chromium. Build the browser with its `review` feature.
+
+```sh
+scratch=$(mktemp -d)
+export CARGO_TARGET_DIR="$scratch/target"
+export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
+tools/module-review/install-fixtures.sh "$scratch/fixtures"
+julia --startup-file=no --project=tools/module-review/fixture -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git")); Pkg.instantiate()'
+(cd browser && trunk build --locked --release --features review --dist "$scratch/browser")
+scripts/test-native-coverage.sh "$scratch/fixtures/sdk" "$scratch/browser" "$scratch/lcov.info"
+rm -r -- "$scratch"
+```
+
+The runner enforces 90.01% line coverage across the Rust workspace and writes
+the passing LCOV report. The separate browser CI job checks the WASM host.
