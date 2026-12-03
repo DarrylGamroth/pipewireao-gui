@@ -206,7 +206,6 @@ context.properties = {
     support.dbus = false
     context.data-loops = [
       { loop.name = ordinary loop.class = data.rt loop.idle = eventfd }
-      { loop.name = rtc loop.class = data.rt loop.idle = busy-spin }
     ]
 }
 context.spa-libs = { api.fits.* = fits/libspa-fits }

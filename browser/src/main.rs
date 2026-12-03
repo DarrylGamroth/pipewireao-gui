@@ -568,6 +568,30 @@ impl PipeWireAoApp {
         );
     }
 
+    fn schedule_poll(&self, context: &egui::Context) {
+        // Socket and file callbacks wake the GUI. Keep polling only for work
+        // that can advance or expire without a message from the bridge.
+        if let Some(delay) = self
+            .adapter
+            .as_ref()
+            .and_then(BrowserAdapter::next_poll_delay)
+        {
+            context.request_repaint_after(delay);
+        }
+        if self.pending_attachment.is_some()
+            || self
+                .session_client
+                .as_ref()
+                .is_some_and(sessions::SessionClient::busy)
+            || self.management_state.waiting_for_reply()
+            || self.rtc_adapter.as_ref().is_some_and(BrowserRtc::busy)
+        {
+            context.request_repaint_after(self.display_period);
+        } else if self.rtc_adapter.is_some() {
+            context.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     fn apply_rtc_event(&mut self, event: RtcEvent) {
         self.event_log
             .apply_rtc(&mut self.rtc_model, event, self.rtc_selected.as_ref());
@@ -1487,7 +1511,6 @@ impl eframe::App for PipeWireAoApp {
                 }))
             .then_some(self.engineering_requested),
         );
-        ui.ctx().request_repaint_after(self.display_period);
         egui::CentralPanel::default().show(ui, |ui| {
             self.fits_inspection
                 .set_open_unavailable(self.management_state.fits_available().err());
@@ -1579,6 +1602,7 @@ impl eframe::App for PipeWireAoApp {
                 .finish_frame(ui.ctx().cumulative_frame_nr());
         });
         export::process(ui.ctx(), self.client_model.snapshot());
+        self.schedule_poll(ui.ctx());
         // Read-only paint evidence compiled only for browser acceptance: coordinates are actual rendered glyph
         // bounds. Playwright still uses real pointer/keyboard events on the canvas.
         // No test hook changes panel state or substitutes for rendered output.
@@ -1760,8 +1784,12 @@ impl PipeWireAoApp {
                 .as_ref()
                 .is_some_and(OperatorViewDocument::requires_instrument)
             || self.pending_instrument.is_some()
-            || now < self.next_instrument_fetch
         {
+            return;
+        }
+        if now < self.next_instrument_fetch {
+            context
+                .request_repaint_after(Duration::from_secs_f64(self.next_instrument_fetch - now));
             return;
         }
         self.next_instrument_fetch = now + 1.0;
@@ -1784,7 +1812,10 @@ impl PipeWireAoApp {
             },
         ) {
             Ok(load) => self.pending_instrument = Some(load),
-            Err(error) => self.diagnostic = Some(error),
+            Err(error) => {
+                self.diagnostic = Some(error);
+                context.request_repaint_after(Duration::from_secs(1));
+            }
         }
     }
 

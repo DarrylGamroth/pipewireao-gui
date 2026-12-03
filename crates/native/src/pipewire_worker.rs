@@ -1130,6 +1130,7 @@ fn attach_connection<'l>(
                     request_results_for_timer
                         .try_send(NativeRequestResult { request, result })
                         .expect("each result-bearing request reserves one result queue slot");
+                    notifier_for_timer();
                 }
                 Ok(Request::ObserveVideo {
                     generation: request_generation,

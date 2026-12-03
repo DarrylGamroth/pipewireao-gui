@@ -175,7 +175,6 @@ function source_properties(path::AbstractString, node_name::AbstractString, rate
         "factory.name" => FITS_FACTORY,
         "library.name" => "fits/libspa-fits",
         "node.name" => String(node_name),
-        "node.loop.name" => "rtc",
         "node.virtual" => "true",
         "object.linger" => "false",
         "api.fits.path" => String(path),
@@ -183,7 +182,7 @@ function source_properties(path::AbstractString, node_name::AbstractString, rate
         "api.fits.rate" => String(rate),
         "api.fits.schema" => OBSERVATION_SCHEMA,
         "api.fits.loop" => "true",
-        "api.fits.readiness" => "poll",
+        "api.fits.readiness" => "timerfd",
         "api.fits.output-mode" => "frame",
     )
 end

@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from browser_fixture import Fixture, PIXELS, fields, install_browser_clock, response
-from live_review import state, wait_state, open_connection, connect, disconnect
+from live_review import state, wait_state, open_connection, open_event_log, connect, disconnect
 from review import click, click_at, painted
 
 
@@ -92,6 +92,7 @@ def prepare(page, url):
     })()""")
     page.goto(url)
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
+    open_event_log(page)
 
 
 def trace(page, path, check, index=0):

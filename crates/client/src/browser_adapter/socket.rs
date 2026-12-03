@@ -23,6 +23,7 @@ use web_sys::{BinaryType, Event, MessageEvent, WebSocket};
 const INBOX_BYTES: usize = 12 * 1024 * 1024;
 const INBOX_MESSAGES: usize = 300;
 const OUTBOX_BYTES: u32 = 64 * 1024;
+const SAMPLE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Default)]
 struct Inbox {
@@ -283,6 +284,24 @@ pub struct BrowserAdapter {
     engineering_diagnostic: Option<String>,
 }
 impl BrowserAdapter {
+    /// Sample sockets wake the GUI on arrival. Only verification and retry need a timer.
+    pub fn next_poll_delay(&self) -> Option<std::time::Duration> {
+        if !self.pending.is_empty() {
+            return Some(std::time::Duration::ZERO);
+        }
+        let now = web_time::Instant::now();
+        self.recoveries
+            .iter()
+            .map(|retry| retry.next_attempt.saturating_duration_since(now))
+            .chain(
+                self.streams
+                    .iter()
+                    .filter(|stream| !stream.subscribed && stream.socket.registry.is_some())
+                    .map(|stream| SAMPLE_VERIFICATION_TIMEOUT.saturating_sub(now - stream.started)),
+            )
+            .min()
+    }
+
     pub fn connect(
         base_url: &str,
         token: &str,
@@ -1240,7 +1259,7 @@ impl BrowserAdapter {
                     .verify_source_for(source, kind, self.full_profile)
                     .is_err()
             {
-                if stream.started.elapsed().as_secs() >= 5 {
+                if stream.started.elapsed() >= SAMPLE_VERIFICATION_TIMEOUT {
                     return Err("sample socket did not freshly verify the selected source".into());
                 }
                 return Ok(());

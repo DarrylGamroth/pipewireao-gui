@@ -58,8 +58,14 @@ pub(super) struct SimulatorClient {
     reconnect: Option<PendingReconnect>,
 }
 
+impl SimulatorClient {
+    pub(super) fn busy(&self) -> bool {
+        self.pending_view.is_some() || self.reconnect.is_some()
+    }
+}
+
 impl PipeWireAoApp {
-    pub(super) fn poll_simulator(&mut self, now: f64) {
+    pub(super) fn poll_simulator(&mut self, context: &super::egui::Context, now: f64) {
         let rtc = self.rtc_model.snapshot();
         let verified = self.native_shape_session_matches();
         let mut reconnect = None;
@@ -133,6 +139,9 @@ impl PipeWireAoApp {
                 continue;
             };
             let Some(request) = settings.next_request(now) else {
+                if let Some(delay) = settings.job_poll_delay(now) {
+                    context.request_repaint_after(delay);
+                }
                 continue;
             };
             if self.simulator_client.service.is_none() {

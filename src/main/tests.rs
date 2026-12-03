@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_ui::HeadlessContext as _;
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroUsize};
 
 use pipewireao_gui::{
     array_display::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport},
@@ -8,7 +8,21 @@ use pipewireao_gui::{
     rtc::RtcCommand,
     view_panel::{RtcPanelAction, ViewPresentation},
 };
-use std::num::NonZeroUsize;
+
+#[test]
+fn idle_workspace_only_polls_for_scheduled_discovery_or_pending_work() {
+    let mut app = PipeWireAoApp::new(example_config(), None, false);
+    let now = Instant::now();
+    app.rtc_auto_select = false;
+    assert_eq!(app.next_poll_delay(now), None);
+
+    app.rtc_auto_select = true;
+    app.rtc_discovery_after = now + Duration::from_secs(2);
+    assert_eq!(app.next_poll_delay(now), Some(Duration::from_secs(2)));
+
+    app.rtc_discovery = Some(rtc_adapter::RtcDiscovery::pending_test_discovery());
+    assert_eq!(app.next_poll_delay(now), Some(Duration::from_millis(50)));
+}
 
 #[test]
 fn wayland_wheel_zoom_does_not_leave_tooltips_suppressed() {

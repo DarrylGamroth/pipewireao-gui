@@ -260,9 +260,14 @@ def main():
                 current = state(page)
                 assert len(current['selected_frames']) == 1 and not current['frames'], current
                 assert struct.unpack('<f', bytes(current['selected_frames'][0]['first_bytes']))[0] == 95
+                fixture.sample_routes[0].close(code=1001, reason='Fixture sample socket closed')
+                wait_state(page, 'state.selected_frames?.[0]?.sequence === 90')
+                assert len(fixture.sample_routes) == 2, fixture.selections
+                fixture.sample(fixture.sample_routes[1], 96)
+                wait_state(page, 'state.selected_frames?.[0]?.sequence === 96')
                 disconnect(page)
                 wait_state(page, 'state.status === "Disconnected" && !state.frames.length && !state.selected_frames.length')
-                report['full_selection' if full else 'restricted_selection'] = dict(selections=fixture.selections, sequences=[90,95], raw_retained=False)
+                report['full_selection' if full else 'restricted_selection'] = dict(selections=fixture.selections, sequences=[90,95,90,96], raw_retained=False)
                 context.close()
         if args.case in ('all', 'persistence'):
             context, page = new()

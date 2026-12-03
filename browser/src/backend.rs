@@ -87,6 +87,10 @@ fn simulator_failure(app: &mut PipeWireAoApp, purpose: Purpose, error: ResponseE
 }
 
 impl ManagementState {
+    pub(super) fn waiting_for_reply(&self) -> bool {
+        self.client.as_ref().is_some_and(ManagementClient::busy)
+    }
+
     #[cfg(feature = "review")]
     pub(super) fn evidence(&self) -> serde_json::Value {
         serde_json::json!({
@@ -575,18 +579,23 @@ impl ManagementState {
         {
             for view in &mut app.views {
                 let id = view.id().to_owned();
-                if let Some(settings) = view.simulator_settings_mut()
-                    && let Some(request) = settings.next_request(now)
-                {
-                    if self.simulator_available {
-                        let _ = self.enqueue(Action::Simulator { request }, Purpose::Simulator(id));
-                    } else {
-                        settings.receive(Err(ResponseError::Unavailable(
-                            "Simulator management is unavailable".into(),
-                        )));
+                let Some(settings) = view.simulator_settings_mut() else {
+                    continue;
+                };
+                let Some(request) = settings.next_request(now) else {
+                    if let Some(delay) = settings.job_poll_delay(now) {
+                        context.request_repaint_after(delay);
                     }
-                    break;
+                    continue;
+                };
+                if self.simulator_available {
+                    let _ = self.enqueue(Action::Simulator { request }, Purpose::Simulator(id));
+                } else {
+                    settings.receive(Err(ResponseError::Unavailable(
+                        "Simulator management is unavailable".into(),
+                    )));
                 }
+                break;
             }
         }
         let waiting_for_binding = self.queue.front().is_some_and(|work| match &work.action {

@@ -187,6 +187,13 @@ impl SimulatorSettings {
         Some(request)
     }
 
+    pub fn job_poll_delay(&self, now: f64) -> Option<std::time::Duration> {
+        let queued = matches!(self.queued, Some(Request::Job(_)));
+        let active = self.job.as_ref().is_some_and(|job| job.state.active());
+        (self.pending.is_none() && (queued || active))
+            .then(|| std::time::Duration::from_secs_f64((self.next_poll - now).max(0.0)))
+    }
+
     /// Settle a queued user action while retaining the last validated receipt.
     pub fn reject_unsent_request(&mut self, detail: &str) {
         if let Some(request) = self.queued.take() {

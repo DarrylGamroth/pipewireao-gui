@@ -33,8 +33,12 @@ impl PipeWireAoApp {
     }
 
     fn visibility_changed(&mut self) {
-        self.page_visible = page_visible();
-        if !self.page_visible {
+        let visible = page_visible();
+        if self.page_visible == visible {
+            return;
+        }
+        self.page_visible = visible;
+        if !visible {
             // This runs in the visibility event, before browsers suspend RAF.
             self.release_background_observations();
         }

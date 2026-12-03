@@ -136,7 +136,7 @@ end
     @test properties["library.name"] == "fits/libspa-fits"
     @test properties["api.fits.sample-rank"] == "2"
     @test properties["api.fits.schema"] == "pipewireao/raw-detector-pixels-u16/1"
-    @test properties["api.fits.readiness"] == "poll"
+    @test properties["api.fits.readiness"] == "timerfd"
 
     video_queue = Observation.video_queue_arguments()
     ndarray_queue = Observation.ndarray_queue_arguments()

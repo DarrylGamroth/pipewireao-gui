@@ -250,6 +250,17 @@ def connection_workflow(page, url):
     original = fixture.session['session_id']
     page.goto(url)
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent")
+    page.wait_for_timeout(500)
+    idle_paints = page.evaluate("""() => new Promise(resolve => {
+        let paints = 0;
+        const observer = new MutationObserver(() => paints++);
+        observer.observe(document.getElementById('paint-evidence'), { childList: true });
+        setTimeout(() => {
+            observer.disconnect();
+            resolve(paints);
+        }, 500);
+    })""")
+    assert idle_paints <= 2, f'Disconnected workspace repainted {idle_paints} times in 500 ms'
     open_event_log(page)
     text_at(page, 'No events recorded')
     connect(page)

@@ -215,6 +215,7 @@ fn explicit_apply_uses_complete_draft_and_polls_durable_job_at_most_once_a_secon
     );
     start(&mut model);
     assert!(model.next_request(0.0).is_none(), "one request in flight");
+    assert_eq!(model.job_poll_delay(0.0), None);
     model.receive(Ok(json!({"id":"job-a","state":"queued"})));
     let disconnected = RtcSnapshot {
         generation: 1,
@@ -223,9 +224,14 @@ fn explicit_apply_uses_complete_draft_and_polls_durable_job_at_most_once_a_secon
     model.update(&disconnected, false);
     assert!(matches!(model.next_request(1.0),Some(Request::Job(id)) if id == "job-a"));
     model.receive(Ok(json!({"id":"job-a","state":"preparing"})));
+    assert_eq!(
+        model.job_poll_delay(1.5),
+        Some(std::time::Duration::from_millis(500))
+    );
     assert!(model.next_request(1.999).is_none());
     assert!(model.next_request(2.0).is_some());
     model.receive(Ok(json!({"id":"job-a","state":"complete","locator":"/tmp/new.pod","session_id":"replacement"})));
+    assert_eq!(model.job_poll_delay(2.0), None);
     assert!(
         model.reconnect_allowed,
         "endpoint loss must not strand explicit reconnect"

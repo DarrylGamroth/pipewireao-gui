@@ -179,6 +179,27 @@ struct PipeWireAoApp {
 }
 
 impl PipeWireAoApp {
+    fn next_poll_delay(&self, now: Instant) -> Option<Duration> {
+        // PipeWire observations and FITS I/O wake the GUI when data arrives.
+        // The RTC and configuration workers still deliver through polled channels.
+        if self.rtc_discovery.is_some()
+            || self.rtc_attach_pending
+            || self.rtc_model.snapshot_ref().pending.is_some()
+            || self.update_batch.is_some()
+            || self.artifact_import.busy()
+            || self.simulator_client.busy()
+        {
+            return Some(Duration::from_millis(50));
+        }
+        let rtc = self
+            .rtc_adapter
+            .as_ref()
+            .map(|_| Duration::from_millis(250));
+        let discovery = (self.rtc_auto_select && !self.panel_preview)
+            .then(|| self.rtc_discovery_after.saturating_duration_since(now));
+        rtc.into_iter().chain(discovery).min()
+    }
+
     fn new(
         config: view_config::ViewConfig,
         storage: Option<&dyn eframe::Storage>,
@@ -712,8 +733,6 @@ impl eframe::App for PipeWireAoApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         pipewireao_gui::export::set_available(ui.ctx());
-        ui.ctx()
-            .request_repaint_after(self.update_rate + Duration::from_millis(20));
         self.poll_adapter();
         self.poll_rtc(ui.ctx());
         let now = ui.input(|input| input.time);
@@ -721,7 +740,7 @@ impl eframe::App for PipeWireAoApp {
         for view in &mut self.views {
             view.update_dm_control_at(&rtc, now);
         }
-        self.poll_simulator(now);
+        self.poll_simulator(ui.ctx(), now);
         self.poll_artifact();
         self.poll_fits(ui.ctx());
         self.connect_pending_session_graph(ui.ctx());
@@ -730,6 +749,9 @@ impl eframe::App for PipeWireAoApp {
         self.show_connection_dialog(ui);
         self.process_inspection_actions(ui.ctx());
         self.process_exports(ui.ctx());
+        if let Some(delay) = self.next_poll_delay(Instant::now()) {
+            ui.ctx().request_repaint_after(delay);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

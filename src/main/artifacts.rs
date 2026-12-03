@@ -53,6 +53,10 @@ fn identity(snapshot: &RtcSnapshot) -> Option<(u64, String)> {
 }
 
 impl ArtifactImport {
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some() || self.pending.is_some()
+    }
+
     pub(super) fn new(declared: Vec<ParameterBinding>) -> Self {
         Self {
             declared,
