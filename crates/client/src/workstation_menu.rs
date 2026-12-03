@@ -119,7 +119,7 @@ pub fn show_status_bar(
     notice: Option<&str>,
     errors: [Option<&str>; 3],
     summary: impl FnOnce(&mut egui::Ui),
-) {
+) -> bool {
     let mut messages = [notice, errors[0], errors[1], errors[2]];
     for index in 1..messages.len() {
         if messages[..index].contains(&messages[index]) {
@@ -142,43 +142,23 @@ pub fn show_status_bar(
             } else {
                 label
             };
-            let button = ui
-                .add_enabled_ui(present > 0, |ui| {
-                    ui.add_sized(
-                        [size.x.min(100.0), size.y],
-                        egui::Button::new(label).truncate(),
-                    )
-                })
-                .inner;
-            egui::Popup::menu(&button)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    let viewport = ui.ctx().content_rect();
-                    ui.set_width((viewport.width() - 24.0).clamp(1.0, 480.0));
-                    egui::ScrollArea::vertical()
-                        .max_height((viewport.height() * 0.5).min(240.0))
-                        .show(ui, |ui| {
-                            for (index, message) in messages.into_iter().enumerate() {
-                                if let Some(message) = message {
-                                    let text = egui::RichText::new(message);
-                                    let text = if index == 0 {
-                                        text
-                                    } else {
-                                        text.color(ui.visuals().error_fg_color)
-                                    };
-                                    ui.add(egui::Label::new(text).wrap().selectable(true));
-                                }
-                            }
-                        });
-                });
+            let clicked = ui
+                .add_sized(
+                    [size.x.min(100.0), size.y],
+                    egui::Button::new(label).truncate(),
+                )
+                .on_hover_text("Open Event log")
+                .clicked();
             if ui.available_width() > 0.0 {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                     summary(ui);
                 });
             }
+            clicked
         },
-    );
+    )
+    .inner
 }
 
 /// Name the action independently of the session shown in the status row.

@@ -252,6 +252,11 @@ status before switching, and **Disconnect** leaves the RTC running. **PipeWire
 only** accepts a named remote for read-only observation. **Reconnect** is
 available after a connection is lost. Direct engineering access starts disabled.
 
+**Messages** opens the dockable **Event log**. It shows connection changes, RTC
+state transitions, and errors with UTC timestamps. Each GUI keeps its latest
+256 events in memory for the current app instance, including across reconnects.
+Choose **Export log…** to save the retained events as a UTF-8 text file.
+
 Use **File → Open FITS…** for local inspection. **Settings → Display rate** controls
 the display rate. Changes pace GUI observation and repainting. The acquisition
 rate stays at the value set by its owner. The default display rate is about

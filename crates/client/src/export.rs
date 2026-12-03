@@ -2,6 +2,8 @@
 
 use crate::fits_export::FitsExportRequest;
 
+pub const EVENT_LOG_FILENAME: &str = "event-log.txt";
+
 #[derive(Clone)]
 pub struct PendingExport {
     pub filename: String,
@@ -79,13 +81,16 @@ pub fn set_available(context: &egui::Context) {
     context.data_mut(|data| data.insert_temp(key().with("available"), true));
 }
 
-pub fn button(ui: &mut egui::Ui, has_sample: bool) -> egui::Response {
-    let enabled = ui.ctx().data(|data| {
+pub(crate) fn available(context: &egui::Context) -> bool {
+    context.data(|data| {
         data.get_temp::<bool>(key().with("available"))
             .unwrap_or(false)
             && !data.get_temp::<bool>(key().with("busy")).unwrap_or(false)
-    });
-    ui.add_enabled(enabled && has_sample, egui::Button::new("Export FITS…"))
+    })
+}
+
+pub fn button(ui: &mut egui::Ui, has_sample: bool) -> egui::Response {
+    ui.add_enabled(available(ui.ctx()) && has_sample, egui::Button::new("Export FITS…"))
         .on_hover_text("Save the current owned sample and its available metadata; colour mapping and smoothing do not change source values.")
 }
 
@@ -130,6 +135,20 @@ pub fn take(context: &egui::Context) -> Option<PendingExport> {
     context.data_mut(|data| data.remove_temp::<Option<PendingExport>>(key()).flatten())
 }
 
+pub(crate) fn queue_event_log(context: &egui::Context, text: String) {
+    context.data_mut(|data| {
+        if !data.get_temp::<bool>(key().with("busy")).unwrap_or(false) {
+            data.insert_temp(key().with("event-log"), text);
+            data.insert_temp(key().with("busy"), true);
+            data.remove::<String>(key().with("status"));
+        }
+    });
+}
+
+pub fn take_event_log(context: &egui::Context) -> Option<String> {
+    context.data_mut(|data| data.remove_temp(key().with("event-log")))
+}
+
 pub fn finish(context: &egui::Context, status: String) {
     context.data_mut(|data| {
         data.insert_temp(key().with("busy"), false);
@@ -154,6 +173,19 @@ mod tests {
         ClientSnapshot, ConnectionGeneration, ConnectionStatus, NdArrayElementType, NdArrayLayout,
         NodeIdentity, NodeSnapshot, SampleBytes,
     };
+
+    #[test]
+    fn pending_log_export_keeps_the_snapshot_from_the_first_click() {
+        let context = egui::Context::default();
+        set_available(&context);
+        assert!(available(&context));
+        queue_event_log(&context, "original\n".into());
+        assert!(!available(&context));
+        queue_event_log(&context, "later\n".into());
+        assert_eq!(take_event_log(&context).as_deref(), Some("original\n"));
+        finish(&context, "Saved event log".into());
+        assert!(available(&context));
+    }
     #[test]
     fn source_descriptions_require_exact_current_identity_and_never_rebind() {
         let source =

@@ -1,11 +1,11 @@
-//! Native destination selection for the shared owned FITS export.
+//! Native destination selection and atomic saves for workstation exports.
 
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 
-fn save_fits(path: &Path, encode: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+fn save_file(path: &Path, encode: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     // Follow an existing symbolic link, as a direct write would.
     let target = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_symlink() => Some(fs::canonicalize(path)?),
@@ -62,22 +62,23 @@ fn save_fits(path: &Path, encode: impl FnOnce(&mut fs::File) -> io::Result<()>) 
 pub(super) struct ExportJob(Receiver<Result<Option<String>, String>>);
 
 impl ExportJob {
-    fn start(export: pipewireao_gui::export::PendingExport, context: egui::Context) -> Self {
+    fn start(
+        filename: String,
+        filter: (&'static str, &'static [&'static str]),
+        write: impl FnOnce(&mut fs::File) -> io::Result<()> + Send + 'static,
+        context: egui::Context,
+    ) -> Self {
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let result = (|| {
                 let Some(path) = rfd::FileDialog::new()
-                    .add_filter("FITS", &["fits", "fit", "fts"])
-                    .set_file_name(&export.filename)
+                    .add_filter(filter.0, filter.1)
+                    .set_file_name(filename)
                     .save_file()
                 else {
                     return Ok(None);
                 };
-                save_fits(&path, |file| {
-                    pipewireao_gui::fits_export::write_fits(&export.request, file)
-                        .map_err(io::Error::other)
-                })
-                .map_err(|error| error.to_string())?;
+                save_file(&path, write).map_err(|error| error.to_string())?;
                 Ok(Some(path.display().to_string()))
             })();
             let _ = send.send(result);
@@ -89,6 +90,7 @@ impl ExportJob {
 
 impl super::PipeWireAoApp {
     pub(super) fn process_exports(&mut self, context: &egui::Context) {
+        use pipewireao_gui::export::{self, EVENT_LOG_FILENAME};
         if let Some(result) = self
             .export_job
             .as_ref()
@@ -104,13 +106,29 @@ impl super::PipeWireAoApp {
                 Ok(None) => "Export cancelled".into(),
                 Err(error) => format!("Export failed: {error}"),
             };
-            pipewireao_gui::export::finish(context, status);
+            export::finish(context, status);
         }
-        if self.export_job.is_none()
-            && let Some(mut export) = pipewireao_gui::export::take(context)
-        {
+        if self.export_job.is_some() {
+            return;
+        }
+        if let Some(text) = export::take_event_log(context) {
+            self.export_job = Some(ExportJob::start(
+                EVENT_LOG_FILENAME.into(),
+                ("Text", &["txt"]),
+                move |file| file.write_all(text.as_bytes()),
+                context.clone(),
+            ));
+        } else if let Some(mut export) = export::take(context) {
             export.attach_source_info(self.client_model.snapshot());
-            self.export_job = Some(ExportJob::start(export, context.clone()));
+            self.export_job = Some(ExportJob::start(
+                export.filename,
+                ("FITS", &["fits", "fit", "fts"]),
+                move |file| {
+                    pipewireao_gui::fits_export::write_fits(&export.request, file)
+                        .map_err(io::Error::other)
+                },
+                context.clone(),
+            ));
         }
     }
 }
@@ -118,7 +136,6 @@ impl super::PipeWireAoApp {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
@@ -127,11 +144,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("target.fits");
         let link = directory.path().join("link.fits");
-        save_fits(&target, |file| file.write_all(b"old FITS")).unwrap();
+        save_file(&target, |file| file.write_all(b"old FITS")).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
         symlink(&target, &link).unwrap();
 
-        save_fits(&link, |file| file.write_all(b"new FITS")).unwrap();
+        save_file(&link, |file| file.write_all(b"new FITS")).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"new FITS");
         assert_eq!(
@@ -160,7 +177,7 @@ mod tests {
                 };
                 assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
             }
-            let result = save_fits(Path::new(&path), |file| file.write_all(&[0; 8192]));
+            let result = save_file(Path::new(&path), |file| file.write_all(&[0; 8192]));
             // SAFETY: restore the soft limit before the coverage runtime
             // writes its profile on process exit.
             unsafe {

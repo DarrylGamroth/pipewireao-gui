@@ -48,6 +48,7 @@ fn restored_split_tab_names_visible_panels_without_changing_layout() {
                     &mut navigation,
                     &mut None,
                     PanelRenderer {
+                        event_log: &Default::default(),
                         fits_inspection: &mut fits_inspection,
                         inspection_actions: &mut Vec::new(),
                         graph_panel: &mut graph_panel,
@@ -550,7 +551,7 @@ fn pre_upgrade_tiles_015_layout_restores_exact_ids_geometry_and_detached_state()
     // Exercise the old-format geometry without adding newly registered panels.
     let choices: Vec<_> = crate::workspace::panel_choices(&specs)
         .into_iter()
-        .filter(|(tab, _)| *tab != PanelTab::RtcTransaction)
+        .filter(|(tab, _)| !matches!(tab, PanelTab::RtcTransaction | PanelTab::EventLog))
         .collect();
     // The second record uses the same pre-upgrade serialization with its existing
     // detached-window fields populated; no new egui_tiles data is generated here.

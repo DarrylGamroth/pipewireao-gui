@@ -110,6 +110,7 @@ impl PipeWireAoApp {
         let now = ui.input(|input| input.time);
         super::panel_lifecycle::reconcile_controls(&mut self.views, &rtc_snapshot, now);
         let mut renderer = PanelRenderer {
+            event_log: &self.event_log,
             fits_inspection: &mut self.fits_inspection,
             inspection_actions: &mut self.inspection_actions,
             graph_panel: &mut self.graph_panel,

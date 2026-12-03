@@ -716,7 +716,7 @@ impl ManagementState {
                                         )
                                     });
                                 if let Err(detail) = result {
-                                    app.rtc_model.apply(RtcEvent::NotSent {
+                                    app.apply_rtc_event(RtcEvent::NotSent {
                                         generation: request.generation,
                                         id: request.id,
                                         detail,

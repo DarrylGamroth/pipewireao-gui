@@ -1,0 +1,340 @@
+//! Recent operator events observed by this GUI.
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+
+use crate::{
+    client::{ClientSnapshot, ConnectionGeneration, ConnectionStatus},
+    rtc::{RtcEvent, RtcLastOutcome, RtcModel, RtcSelectedSession, RtcSnapshot, RtcState},
+};
+
+const MAX_ENTRIES: usize = 256;
+
+struct Entry {
+    timestamp: String,
+    source: &'static str,
+    message: String,
+    error: bool,
+}
+
+pub struct EventLog {
+    entries: VecDeque<Entry>,
+    pipewire: (ConnectionStatus, Option<ConnectionGeneration>),
+    pipewire_error: Option<String>,
+    rtc_connection: Option<(u64, String)>,
+    rtc_state: Option<RtcState>,
+    rtc_error_request: Option<String>,
+    messages: [Option<String>; 3],
+}
+
+impl Default for EventLog {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            pipewire: (ConnectionStatus::Disconnected, None),
+            pipewire_error: None,
+            rtc_connection: None,
+            rtc_state: None,
+            rtc_error_request: None,
+            messages: Default::default(),
+        }
+    }
+}
+
+impl EventLog {
+    pub fn observe_pipewire(&mut self, snapshot: &ClientSnapshot) {
+        let status = snapshot.connection_status;
+        let connection = (status, snapshot.connection_generation);
+        if self.pipewire != connection {
+            if status != ConnectionStatus::Disconnected || self.pipewire.0 != status {
+                let message = match status {
+                    ConnectionStatus::Connecting => "Connecting",
+                    ConnectionStatus::Connected => "Connected",
+                    ConnectionStatus::Disconnected => "Disconnected",
+                };
+                self.push("PipeWire", message, false);
+            }
+            self.pipewire = connection;
+        }
+        if self.pipewire_error.as_deref() != snapshot.diagnostic.as_deref() {
+            self.pipewire_error.clone_from(&snapshot.diagnostic);
+            if let Some(message) = snapshot.diagnostic.as_deref() {
+                self.push("PipeWire", message, true);
+            }
+        }
+    }
+
+    pub fn apply_rtc(
+        &mut self,
+        model: &mut RtcModel,
+        event: RtcEvent,
+        selected: Option<&RtcSelectedSession>,
+    ) {
+        let lost = match &event {
+            RtcEvent::ConnectionLost { generation, detail }
+                if model.snapshot_ref().connected
+                    && model.snapshot_ref().generation == *generation =>
+            {
+                Some(detail.clone())
+            }
+            _ => None,
+        };
+        model.apply(event);
+        self.observe_rtc(model.snapshot_ref(), selected);
+        if let Some(detail) = lost {
+            self.error("RTC", &detail);
+        }
+    }
+
+    pub fn observe_rtc(&mut self, snapshot: &RtcSnapshot, selected: Option<&RtcSelectedSession>) {
+        if snapshot.connected {
+            let name = selected.map_or("Session", |selection| selection.record.label.as_str());
+            if self
+                .rtc_connection
+                .as_ref()
+                .map(|(generation, _)| *generation)
+                != Some(snapshot.generation)
+            {
+                self.push("RTC", format!("{name} connected"), false);
+                self.rtc_connection = Some((snapshot.generation, name.to_owned()));
+                self.rtc_state = None;
+            }
+            if snapshot.fresh_status
+                && let Some(state) = snapshot.state
+                && self.rtc_state != Some(state)
+            {
+                let message = match self.rtc_state {
+                    Some(previous) => format!("{name} · {previous:?} → {state:?}"),
+                    None => format!("{name} · {state:?}"),
+                };
+                self.push("RTC", message, state == RtcState::Fault);
+                self.rtc_state = Some(state);
+            }
+        } else if let Some((_, name)) = self.rtc_connection.take() {
+            self.push("RTC", format!("{name} disconnected"), false);
+            self.rtc_state = None;
+        }
+        let issue = match &snapshot.last {
+            Some(RtcLastOutcome::Rejected {
+                request, rejection, ..
+            }) => Some((&request.id, rejection.message.as_str())),
+            Some(RtcLastOutcome::Unknown { request, detail }) => {
+                Some((&request.id, detail.as_str()))
+            }
+            _ => None,
+        };
+        if let Some((id, detail)) = issue
+            && self.rtc_error_request.as_ref() != Some(id)
+        {
+            self.rtc_error_request = Some(id.clone());
+            self.push("RTC", detail, true);
+        }
+    }
+
+    pub fn observe_messages(&mut self, notice: Option<&str>, errors: [Option<&str>; 2]) {
+        let incoming = [notice, errors[0], errors[1]];
+        for (index, message) in incoming.into_iter().enumerate() {
+            if self.messages[index].as_deref() == message {
+                continue;
+            }
+            if let Some(message) = message
+                && !self
+                    .messages
+                    .iter()
+                    .any(|previous| previous.as_deref() == Some(message))
+            {
+                if index == 0 {
+                    self.push("Workspace", message, false);
+                } else {
+                    self.push("GUI", message, true);
+                }
+            }
+            self.messages[index] = message.map(str::to_owned);
+        }
+    }
+
+    pub fn error(&mut self, source: &'static str, message: &str) {
+        if !self
+            .entries
+            .back()
+            .is_some_and(|last| last.error && last.message == message)
+        {
+            self.push(source, message, true);
+        }
+    }
+
+    fn push(&mut self, source: &'static str, message: impl Into<String>, error: bool) {
+        let timestamp = web_time::SystemTime::now()
+            .duration_since(web_time::SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| {
+                time::OffsetDateTime::from_unix_timestamp_nanos(
+                    elapsed.as_millis() as i128 * 1_000_000,
+                )
+                .ok()
+            })
+            .and_then(|time| {
+                time.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .unwrap_or_default();
+        if self.entries.len() == MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(Entry {
+            timestamp,
+            source,
+            message: message.into(),
+            error,
+        });
+    }
+
+    pub fn show(&self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    crate::export::available(ui.ctx()) && !self.entries.is_empty(),
+                    egui::Button::new("Export log…"),
+                )
+                .clicked()
+            {
+                crate::export::queue_event_log(ui.ctx(), self.text());
+            }
+            crate::export::show_status(ui);
+        });
+        if self.entries.is_empty() {
+            ui.weak("No events recorded");
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for entry in &self.entries {
+                    ui.horizontal(|ui| {
+                        ui.weak(&entry.timestamp);
+                        ui.strong(entry.source);
+                    });
+                    let mut text = egui::RichText::new(&entry.message);
+                    if entry.error {
+                        text = text.color(ui.visuals().error_fg_color);
+                    }
+                    ui.add(egui::Label::new(text).wrap().selectable(true));
+                    ui.separator();
+                }
+            });
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for entry in &self.entries {
+            let level = if entry.error { "ERROR" } else { "INFO" };
+            let _ = writeln!(
+                text,
+                "{} {level} [{}] {}",
+                entry.timestamp,
+                entry.source,
+                entry.message.escape_debug(),
+            );
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rtc::{RtcCommand, RtcOutcome, RtcReply, RtcResult};
+
+    #[test]
+    fn retains_rtc_fault_and_disconnect_in_event_order() {
+        let mut log = EventLog::default();
+        let mut rtc = RtcModel::new();
+        let generation = rtc.connect();
+        log.observe_rtc(rtc.snapshot_ref(), None);
+        for state in [RtcState::Running, RtcState::Running, RtcState::Fault] {
+            let request = rtc.request(RtcCommand::Status).unwrap();
+            log.apply_rtc(
+                &mut rtc,
+                RtcEvent::Reply {
+                    generation,
+                    reply: RtcReply {
+                        id: request.id,
+                        accepted: None,
+                        session_id: Some("fixture-session".into()),
+                        state: Some(state),
+                        response: Ok((
+                            RtcOutcome::Observed,
+                            RtcResult::Status {
+                                lifecycle_state: state,
+                                running: state == RtcState::Running,
+                                owned_nodes: 1,
+                                owned_links: 0,
+                                discarded_buffers: 0,
+                            },
+                        )),
+                    },
+                },
+                None,
+            );
+        }
+        log.apply_rtc(
+            &mut rtc,
+            RtcEvent::ConnectionLost {
+                generation,
+                detail: "Owner unavailable".into(),
+            },
+            None,
+        );
+        assert_eq!(
+            log.entries
+                .iter()
+                .map(|entry| entry.message.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Session connected",
+                "Session · Running",
+                "Session · Running → Fault",
+                "Session disconnected",
+                "Owner unavailable",
+            ]
+        );
+        assert!(log.entries[2].error);
+        assert!(
+            log.entries
+                .iter()
+                .all(|entry| entry.timestamp.ends_with('Z'))
+        );
+    }
+
+    #[test]
+    fn deduplicates_active_errors_and_keeps_the_latest_entries() {
+        let mut log = EventLog::default();
+        log.observe_messages(None, [Some("Request failed"), Some("Request failed")]);
+        log.observe_messages(None, [Some("Request failed"), Some("Request failed")]);
+        assert_eq!(log.entries.len(), 1);
+        log.observe_messages(None, [None, None]);
+        log.observe_messages(None, [Some("Request failed"), None]);
+        assert_eq!(log.entries.len(), 2);
+        for index in 0..=MAX_ENTRIES {
+            log.error("RTC", &format!("Error {index}"));
+        }
+        assert_eq!(log.entries.len(), MAX_ENTRIES);
+        assert_eq!(log.entries.front().unwrap().message, "Error 1");
+        assert_eq!(
+            log.entries.back().unwrap().message,
+            format!("Error {MAX_ENTRIES}")
+        );
+    }
+
+    #[test]
+    fn exports_utf8_history_with_levels_and_one_line_per_event() {
+        let mut log = EventLog::default();
+        log.push("PipeWire", "Connected", false);
+        log.error("RTC", "Running → Fault\nRetry unavailable");
+        let export = log.text();
+        let lines: Vec<_> = export.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("Z INFO [PipeWire] Connected"));
+        assert!(lines[1].ends_with(r"Z ERROR [RTC] Running → Fault\nRetry unavailable"));
+    }
+}

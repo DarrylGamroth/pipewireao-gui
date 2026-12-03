@@ -150,6 +150,7 @@ struct PipeWireAoApp {
     rtc_graph_controls_panel: RtcGraphControlsPanel,
     workspace_open: bool,
     client_model: ClientModel,
+    event_log: pipewireao_gui::event_log::EventLog,
     fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel,
     inspection_actions: Vec<pipewireao_gui::fits_inspection::InspectionAction>,
     fits_job: Option<fits_loader::FitsInspectionJob>,
@@ -239,6 +240,7 @@ impl PipeWireAoApp {
             rtc_graph_controls_panel: RtcGraphControlsPanel::default(),
             workspace_open: false,
             client_model: ClientModel::default(),
+            event_log: Default::default(),
             fits_inspection,
             inspection_actions: Vec::new(),
             fits_job: None,
@@ -313,6 +315,8 @@ impl PipeWireAoApp {
                 true,
                 &mut self.views,
             ));
+            self.event_log
+                .observe_pipewire(self.client_model.snapshot());
         }
         requests.extend(self.client_model.reconcile_observations());
         self.submit_requests(requests);
@@ -494,7 +498,9 @@ impl PipeWireAoApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let action = self.show_workspace_menu(ui);
             self.apply_menu_action(ui.ctx(), action);
-            self.show_workspace_status(ui);
+            if self.show_workspace_status(ui) {
+                self.open_event_log();
+            }
             ui.separator();
             if !self.workspace_layout.is_open() {
                 let groups = self.navigation_groups();
@@ -650,6 +656,7 @@ impl PipeWireAoApp {
             &mut self.navigation,
             &mut self.settings_popup,
             panel_routing::PanelRenderer {
+                event_log: &self.event_log,
                 fits_inspection: &mut self.fits_inspection,
                 inspection_actions: &mut self.inspection_actions,
                 graph_panel: &mut self.graph_panel,
@@ -723,8 +730,10 @@ impl eframe::App for PipeWireAoApp {
         self.poll_artifact();
         self.poll_fits(ui.ctx());
         self.connect_pending_session_graph(ui.ctx());
+        self.update_event_log();
         if self.workspace_open
             || self.panel_visible(&PanelTab::FitsInspection)
+            || self.panel_visible(&PanelTab::EventLog)
             || self.panel_preview
             || self.client_model.snapshot().connection_status == ConnectionStatus::Connected
         {
@@ -733,7 +742,9 @@ impl eframe::App for PipeWireAoApp {
             egui::CentralPanel::default().show(ui, |ui| {
                 let action = self.show_workspace_menu(ui);
                 self.apply_menu_action(ui.ctx(), action);
-                self.show_workspace_status(ui);
+                if self.show_workspace_status(ui) {
+                    self.open_event_log();
+                }
             });
         }
         self.show_connection_dialog(ui);

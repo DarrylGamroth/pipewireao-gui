@@ -43,6 +43,7 @@ fn render_native_value(
     let context = egui::Context::default();
     let _ = context.run_test_ui(egui::RawInput::default(), |ui| {
         PanelRenderer {
+            event_log: &Default::default(),
             fits_inspection: &mut crate::fits_inspection::FitsInspectionPanel::default(),
             inspection_actions: &mut Vec::new(),
             graph_panel: &mut graph_panel,

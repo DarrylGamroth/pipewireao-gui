@@ -35,6 +35,7 @@ pub enum PanelTab {
     /// Read old workspace files; controls now belong to RTC session Settings.
     RtcGraphControls,
     FitsInspection,
+    EventLog,
     /// Read old workspace files; removed from the registry and pruned on restore.
     ActuatorLayoutStudy,
     View(String),
@@ -55,6 +56,7 @@ impl PanelTab {
             PanelRoute::RtcSession => "RTC session".into(),
             PanelRoute::RtcTransaction => "RTC transaction".into(),
             PanelRoute::FitsInspection => "File inspection".into(),
+            PanelRoute::EventLog => "Event log".into(),
             PanelRoute::View(id, role) => {
                 let view = views.iter().find(|view| view.id() == id);
                 match role {
@@ -490,6 +492,7 @@ pub fn panel_choices(views: &[ViewPanel]) -> Vec<(PanelTab, String)> {
         PanelTab::RtcSession,
         PanelTab::RtcTransaction,
         PanelTab::FitsInspection,
+        PanelTab::EventLog,
     ];
     tabs.extend(views.iter().flat_map(view_tabs));
     tabs.into_iter()

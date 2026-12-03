@@ -30,6 +30,7 @@ pub(crate) mod colormap;
 pub mod configuration;
 pub mod dm_control;
 pub mod engineering;
+pub mod event_log;
 pub mod export;
 pub mod file_transfer;
 pub mod fits_export;

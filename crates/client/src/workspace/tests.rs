@@ -544,6 +544,7 @@ fn startup_opens_the_shared_tools_and_selects_the_first_open_image() {
         assert!(empty.visible(&tab));
     }
     assert!(!empty.visible(&PanelTab::RtcTransaction));
+    assert!(!empty.visible(&PanelTab::EventLog));
 
     let config = crate::operator_view::parse_and_validate(
         "schema_version: 11\nview:\n- id: camera\n  kind: video_source\n  title: Camera\n  source: {node_name: camera, media_name: pixels}\n  egui: {open_on_start: true}\n",

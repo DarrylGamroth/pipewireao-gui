@@ -105,6 +105,7 @@ struct PipeWireAoApp {
     workspace_layout: ShelfLayout,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
+    event_log: pipewireao_gui::event_log::EventLog,
     fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel,
     inspection_actions: Vec<pipewireao_gui::fits_inspection::InspectionAction>,
     graph_panel: GraphPanel,
@@ -180,6 +181,7 @@ impl PipeWireAoApp {
             workspace_layout: ShelfLayout::new(220.0),
             settings_layout: SettingsLayout::default(),
             settings_popup: None,
+            event_log: Default::default(),
             fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel::default(),
             inspection_actions: Vec::new(),
             graph_panel: GraphPanel::default(),
@@ -254,7 +256,16 @@ impl PipeWireAoApp {
                 .map_or_else(Default::default, |document| document.colormaps().clone()),
         );
         self.view_document = document;
-        let tiles = workspace::default_workspace(&self.views);
+        let previous = self.tiles_workspace.as_ref();
+        let log_visible = previous.is_some_and(|tiles| tiles.visible(&PanelTab::EventLog));
+        let log_selected =
+            previous.and_then(|tiles| tiles.selected_target()) == Some(PanelTab::EventLog);
+        let mut tiles = workspace::default_workspace(&self.views);
+        if log_selected {
+            tiles.reveal(&PanelTab::EventLog);
+        } else if log_visible {
+            tiles.set_visible(PanelTab::EventLog, true);
+        }
         self.navigation = Navigation::default();
         if let Some(target) = tiles.selected_target() {
             self.navigation.select(target);
@@ -356,8 +367,16 @@ impl PipeWireAoApp {
     }
 
     fn restore_workspace(&mut self) {
+        let log_selected = self
+            .tiles_workspace
+            .as_ref()
+            .and_then(|tiles| tiles.selected_target())
+            == Some(PanelTab::EventLog);
         if let Some(pending) = self.pending_workspace.take() {
             self.pending_workspace = persistence::apply(self, pending);
+            if log_selected {
+                self.open_event_log();
+            }
         }
     }
 
@@ -389,6 +408,8 @@ impl PipeWireAoApp {
             generation: ConnectionGeneration(self.generation),
             diagnostic: Some("Browser observer disconnected".into()),
         });
+        self.event_log
+            .observe_pipewire(self.client_model.snapshot());
         self.retire_stale_port_inspectors();
         self.reconcile_instrument_views();
         for view in &mut self.views {
@@ -462,6 +483,8 @@ impl PipeWireAoApp {
                 self.page_visible,
                 &mut self.views,
             );
+            self.event_log
+                .observe_pipewire(self.client_model.snapshot());
             self.submit_requests(requests);
         }
         if topology_changed {
@@ -530,6 +553,23 @@ impl PipeWireAoApp {
         self.poll_sessions(context);
         self.poll_management(context, now);
         self.poll_rtc(context, now);
+        self.update_event_log();
+    }
+
+    fn update_event_log(&mut self) {
+        self.event_log
+            .observe_pipewire(self.client_model.snapshot());
+        self.event_log
+            .observe_rtc(self.rtc_model.snapshot_ref(), self.rtc_selected.as_ref());
+        self.event_log.observe_messages(
+            self.workspace_notice.as_deref(),
+            [self.diagnostic.as_deref(), self.rtc_diagnostic.as_deref()],
+        );
+    }
+
+    fn apply_rtc_event(&mut self, event: RtcEvent) {
+        self.event_log
+            .apply_rtc(&mut self.rtc_model, event, self.rtc_selected.as_ref());
     }
 
     fn panel_choices(&self) -> Vec<(PanelTab, String)> {
@@ -683,7 +723,7 @@ impl PipeWireAoApp {
         {
             for event in events {
                 match event {
-                    RtcAdapterEvent::Rtc(event) => self.rtc_model.apply(event),
+                    RtcAdapterEvent::Rtc(event) => self.apply_rtc_event(event),
                     RtcAdapterEvent::Rejected(detail) => self.apply_bridge_rejection(&detail),
                     _ => {}
                 }
@@ -695,7 +735,7 @@ impl PipeWireAoApp {
     fn apply_bridge_rejection(&mut self, detail: &str) {
         let snapshot = self.rtc_model.snapshot();
         if let Some(request) = snapshot.pending {
-            self.rtc_model.apply(RtcEvent::Reply {
+            self.apply_rtc_event(RtcEvent::Reply {
                 generation: request.generation,
                 reply: pipewireao_gui::rtc::RtcReply {
                     accepted: Some(false),
@@ -721,6 +761,8 @@ impl PipeWireAoApp {
         self.rtc_queries.clear();
         self.rtc_refresh = RtcRefresh::default();
         self.rtc_model.disconnect();
+        self.event_log
+            .observe_rtc(self.rtc_model.snapshot_ref(), None);
         self.rtc_panel.reset_access();
         if let Some(adapter) = &mut self.adapter {
             let _ = adapter.configure(AdapterConfiguration::default());
@@ -780,7 +822,7 @@ impl PipeWireAoApp {
             .ok_or_else(|| "RTC controls are disconnected".to_owned())
             .and_then(|adapter| adapter.submit(RtcAdapterRequest::Command(request.clone()), None));
         if let Err(detail) = result {
-            self.rtc_model.apply(RtcEvent::NotSent {
+            self.apply_rtc_event(RtcEvent::NotSent {
                 generation: request.generation,
                 id: request.id,
                 detail: detail.clone(),
@@ -829,12 +871,17 @@ impl PipeWireAoApp {
                         } => {
                             self.rtc_model.connect_generation(generation);
                             self.rtc_selected = Some(session);
+                            self.event_log.observe_rtc(
+                                self.rtc_model.snapshot_ref(),
+                                self.rtc_selected.as_ref(),
+                            );
                             self.rtc_enabled = false;
                             self.rtc_diagnostic = None;
                             self.rtc_queries.push_back(RtcCommand::Status);
                         }
                         RtcAdapterEvent::SelectionFailed { entry, .. } => {
                             self.reset_rtc_connection();
+                            self.event_log.error("RTC", &entry.detail);
                             self.rtc_diagnostic = Some(entry.detail);
                         }
                         RtcAdapterEvent::Enabled(enabled) => {
@@ -866,7 +913,7 @@ impl PipeWireAoApp {
                             } else {
                                 detail.clone()
                             };
-                            self.rtc_model.apply(RtcEvent::ConnectionLost {
+                            self.apply_rtc_event(RtcEvent::ConnectionLost {
                                 generation,
                                 detail: detail.clone(),
                             });
@@ -880,7 +927,7 @@ impl PipeWireAoApp {
                                 self.rtc_enabled = false;
                             }
                             let previous = self.rtc_model.snapshot().last;
-                            self.rtc_model.apply(event);
+                            self.apply_rtc_event(event);
                             let snapshot = self.rtc_model.snapshot();
                             for command in RtcRefresh::after_update(previous.as_ref(), &snapshot) {
                                 if !self.rtc_queries.contains(&command) {
@@ -1200,7 +1247,7 @@ impl PipeWireAoApp {
                 match self.rtc_model.request(choice.command) {
                     Ok(request) => {
                         if let Err(detail) = self.rtc_adapter.as_mut().ok_or_else(|| "RTC controls disconnected".to_owned()).and_then(|adapter| adapter.submit_loop(request.clone(), loop_id, choice.intent, choice.graph_serial.ok_or_else(|| "Loop graph identity is unavailable".to_owned())?)) {
-                            self.rtc_model.apply(RtcEvent::NotSent { generation, id: request.id, detail: detail.clone() });
+                            self.apply_rtc_event(RtcEvent::NotSent { generation, id: request.id, detail: detail.clone() });
                             self.rtc_diagnostic = Some(detail);
                         }
                     }
@@ -1226,7 +1273,7 @@ impl PipeWireAoApp {
                                 if let Some(view) = self.views.iter_mut().find(|view| view.id() == view_id) { view.set_dm_control_request(request); }
                             },
                             Err(detail) => {
-                                self.rtc_model.apply(RtcEvent::NotSent { generation, id: request.id, detail: detail.clone() });
+                                self.apply_rtc_event(RtcEvent::NotSent { generation, id: request.id, detail: detail.clone() });
                                 if let Some(view) = self.views.iter_mut().find(|view| view.id() == view_id) { view.set_dm_control_error(detail); }
                             }
                         }
@@ -1364,6 +1411,7 @@ impl PipeWireAoApp {
             &mut self.navigation,
             &mut self.settings_popup,
             panel_routing::PanelRenderer {
+                event_log: &self.event_log,
                 fits_inspection: &mut self.fits_inspection,
                 inspection_actions: &mut self.inspection_actions,
                 graph_panel: &mut self.graph_panel,
@@ -1444,9 +1492,10 @@ impl eframe::App for PipeWireAoApp {
                 .set_open_unavailable(self.management_state.fits_available().err());
             self.show_workstation_menu(ui);
             self.show_connection_dialog(ui.ctx());
+            self.update_event_log();
             let observation = self.client_model.snapshot();
             let rtc = self.rtc_model.snapshot_ref();
-            pipewireao_gui::workstation_menu::show_status_bar(
+            if pipewireao_gui::workstation_menu::show_status_bar(
                 ui,
                 self.workspace_notice.as_deref(),
                 [
@@ -1466,7 +1515,9 @@ impl eframe::App for PipeWireAoApp {
                         ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
                     }
                 },
-            );
+            ) {
+                self.open_event_log();
+            }
             if !self.view_config.required_companions().is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(

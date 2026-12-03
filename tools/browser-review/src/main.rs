@@ -41,6 +41,7 @@ struct PipeWireAoApp {
     workspace_layout: ShelfLayout,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
+    event_log: pipewireao_gui::event_log::EventLog,
     fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel,
     inspection_actions: Vec<pipewireao_gui::fits_inspection::InspectionAction>,
     graph_panel: GraphPanel,
@@ -66,6 +67,7 @@ impl PipeWireAoApp {
             workspace_layout: ShelfLayout::new(220.0),
             settings_layout: SettingsLayout::default(),
             settings_popup: None,
+            event_log: Default::default(),
             fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel::default(),
             inspection_actions: Vec::new(),
             graph_panel: GraphPanel::default(),
@@ -200,6 +202,7 @@ impl PipeWireAoApp {
             &mut self.navigation,
             &mut self.settings_popup,
             panel_routing::PanelRenderer {
+                event_log: &self.event_log,
                 fits_inspection: &mut self.fits_inspection,
                 inspection_actions: &mut self.inspection_actions,
                 graph_panel: &mut self.graph_panel,

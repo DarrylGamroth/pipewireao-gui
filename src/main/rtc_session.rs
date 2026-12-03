@@ -54,7 +54,10 @@ impl PipeWireAoApp {
                         }
                     }
                 }
-                Err(error) => self.rtc_discovery_error = Some(error),
+                Err(error) => {
+                    self.event_log.error("RTC", &error);
+                    self.rtc_discovery_error = Some(error);
+                }
             }
         }
 
@@ -78,13 +81,14 @@ impl PipeWireAoApp {
                 }
                 RtcAdapterEvent::Rtc(event) => event,
                 RtcAdapterEvent::Rejected(detail) => {
+                    self.event_log.error("RTC", &detail);
                     self.rtc_panel.set_error(detail);
                     continue;
                 }
                 RtcAdapterEvent::Enabled(_) => continue,
             };
             let previous = self.rtc_model.snapshot().last;
-            self.rtc_model.apply(event);
+            self.apply_rtc_event(event);
             let snapshot = self.rtc_model.snapshot();
             if snapshot.last != previous
                 && let Some(pipewireao_gui::rtc::RtcLastOutcome::Accepted { request, .. }) =
@@ -235,7 +239,7 @@ impl PipeWireAoApp {
             // Record queued outcomes without dispatching work on the old session.
             for event in events {
                 if let RtcAdapterEvent::Rtc(event) = event {
-                    self.rtc_model.apply(event);
+                    self.apply_rtc_event(event);
                 }
             }
         }
@@ -274,6 +278,8 @@ impl PipeWireAoApp {
         }
         self.rtc_selected_session = None;
         self.rtc_model.disconnect();
+        self.event_log
+            .observe_rtc(self.rtc_model.snapshot_ref(), None);
         if let Some(batch) = self.update_batch.take() {
             let status = batch.disconnected_status(self.rtc_model.snapshot_ref());
             self.rtc_graph_controls_panel
@@ -629,6 +635,10 @@ impl PipeWireAoApp {
                 self.rtc_selected_status_fresh = true;
                 self.rtc_adapter = adapter;
                 self.rtc_model.connect_generation(generation);
+                self.event_log.observe_rtc(
+                    self.rtc_model.snapshot_ref(),
+                    self.rtc_selected_session.as_ref(),
+                );
                 self.connection_dialog = None;
                 self.submit_rtc_command(RtcCommand::Status);
                 self.rtc_graph_pending = Some(false);
@@ -645,6 +655,7 @@ impl PipeWireAoApp {
             entry.detail.clone()
         };
         self.record_selection_failure(entry);
+        self.event_log.error("RTC", &detail);
         self.rtc_discovery_error = Some(detail.clone());
         self.rtc_panel.set_error(detail);
         self.connection_dialog = Some(super::ConnectionDialog::Session);
@@ -754,7 +765,7 @@ impl PipeWireAoApp {
                     {
                         view.set_dm_control_error(detail.clone());
                     }
-                    self.rtc_model.apply(RtcEvent::NotSent {
+                    self.apply_rtc_event(RtcEvent::NotSent {
                         generation: request.generation,
                         id: request.id,
                         detail,

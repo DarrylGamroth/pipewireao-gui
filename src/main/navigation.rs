@@ -40,6 +40,11 @@ impl PipeWireAoApp {
         }
     }
 
+    pub(super) fn open_event_log(&mut self) {
+        self.reveal_panel(PanelTab::EventLog);
+        self.navigation.select(PanelTab::EventLog);
+    }
+
     pub(super) fn discard_hidden_shape_edits(
         &mut self,
         actions: &mut Vec<pipewireao_gui::view_panel::RtcPanelAction>,
@@ -164,6 +169,11 @@ impl PipeWireAoApp {
         groups.extend(defaults);
         groups.push(group("graph", "PipeWire", vec![panel(PanelTab::Graph)]));
         groups.push(group(
+            "diagnostics",
+            "Diagnostics",
+            vec![panel(PanelTab::EventLog)],
+        ));
+        groups.push(group(
             "local-files",
             "Local files",
             vec![panel(PanelTab::FitsInspection)],
@@ -231,6 +241,7 @@ impl PipeWireAoApp {
 
     fn panel_status(&self, tab: &PanelTab) -> &'static str {
         match tab {
+            PanelTab::EventLog => "Recent GUI events",
             PanelTab::FitsInspection => "Local file",
             PanelTab::Graph if self.panel_preview => "unavailable in preview",
             PanelTab::Graph

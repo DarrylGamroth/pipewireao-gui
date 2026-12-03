@@ -8,7 +8,7 @@ from playwright.sync_api import TimeoutError
 
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, response, text
 from dm_deadline_case import DmFixture
-from live_review import state, wait_state, open_connection, connect
+from live_review import state, wait_state, open_connection, connect, open_event_log, wait_connection_closed
 from review import click, text_at
 from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
 from rtc_ui_review import submit_transaction
@@ -34,6 +34,7 @@ class BatchFixture(DmFixture):
         self.writes = []
         self.prepared = []
         self.selection_error = None
+        self.lifecycle = 4
         self.observers = {}
         self.replacement = dict(self.session, session_id=REPLACEMENT, owner_pid=124, incarnation=6)
         self.hint = {key: self.replacement[key] for key in (
@@ -115,7 +116,7 @@ class BatchFixture(DmFixture):
             return record(generation, correlation, pod_id(opcode), *body)
 
         def reply(correlation, request_id, result, accepted=True):
-            body = record(boolean(accepted), request_id, text(session_id), pod_id(4), result)
+            body = record(boolean(accepted), request_id, text(session_id), pod_id(self.lifecycle), result)
             return event(correlation, 3, record(pod_id(1), generation, body))
 
         identity = record(text(session['label']), text(session_id), pod_id(session['owner_pid']),
@@ -151,7 +152,7 @@ class BatchFixture(DmFixture):
                 return
             assert opcode == 2, (opcode, body)
             if command_id == 1:
-                result = record(pod_id(1), pod_id(4), boolean(True), long(1), long(0), long(0))
+                result = record(pod_id(1), pod_id(self.lifecycle), boolean(self.lifecycle == 4), long(1), long(0), long(0))
             elif command_id == 2:
                 result = record(pod_id(2), record())
             else:
@@ -249,6 +250,8 @@ def connection_workflow(page, url):
     original = fixture.session['session_id']
     page.goto(url)
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent")
+    open_event_log(page)
+    text_at(page, 'No events recorded')
     connect(page)
     before = wait_state(page, "state.status === 'Connected' && state.rtc.fresh_status && state")
     fixture.selection_error = 'Fixture session disappeared'
@@ -259,7 +262,25 @@ def connection_workflow(page, url):
     assert current['generation'] == before['generation']
     assert current['rtc']['selected_uuid'] == original and current['rtc']['fresh_status']
 
+    page.keyboard.press('Escape')
+    wait_connection_closed(page)
+    open_event_log(page)
+    text_at(page, 'fixture · Running')
+    text_at(page, fixture.selection_error)
+    viewport = page.viewport_size
+    page.set_viewport_size(dict(width=470, height=850))
+    click(page, '...')
+    click(page, 'Undock')
+    text_at(page, fixture.selection_error)
+    page.set_viewport_size(viewport)
+    title = text_at(page, 'Event log')
+    page.mouse.move(title['x'], title['y'])
+    page.mouse.down()
+    page.mouse.move(title['x'] + 250, title['y'] + 160, steps=10)
+    page.mouse.up()
+
     fixture.selection_error = None
+    open_connection(page)
     click(page, 'Connect', settled=True)
     replacement = wait_state(page, f"state.generation > {before['generation']}"
                              f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
@@ -267,9 +288,25 @@ def connection_workflow(page, url):
     fixture.observers['attachment=' + 'c' * 48].close(code=1001, reason='Fixture observer stopped')
     wait_state(page, "state.status === 'Disconnected'")
     text_at(page, 'Reconnect…')
+    fixture.lifecycle = 5
     open_connection(page)
     click(page, 'Reconnect', settled=True)
     recovered = wait_state(page, f"state.generation > {replacement['generation']}"
                                  f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
                                  " && state.rtc.fresh_status && state.status === 'Connected' && state")
-    return dict(retained=original, recovered=recovered['rtc']['selected_uuid'])
+    open_event_log(page)
+    latest = text_at(page, 'fixture · Fault')
+    text_at(page, 'fixture disconnected')
+    page.mouse.move(latest['x'], latest['y'])
+    page.mouse.wheel(0, -1200)
+    text_at(page, 'Fixture session disappeared')
+    page.wait_for_function("""JSON.parse(document.getElementById('paint-evidence').textContent)
+        .some(entry => /^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z$/.test(entry.text))""")
+    with page.expect_download() as pending:
+        click(page, 'Export log…')
+    download = pending.value
+    assert download.suggested_filename == 'event-log.txt'
+    history = download.path().read_text(encoding='utf-8')
+    assert history.index('Fixture session disappeared') < history.index('ERROR [RTC] fixture · Fault')
+    assert 'INFO [RTC] fixture disconnected' in history
+    return dict(retained=original, recovered=recovered['rtc']['selected_uuid'], log_history=True)

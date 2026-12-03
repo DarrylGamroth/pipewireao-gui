@@ -40,7 +40,14 @@ async function encode(description, size, read) {
 }
 
 export async function downloadFits(description, size, read, filename) {
-    const blob = await encode(description, size, read);
+    return downloadBlob(await encode(description, size, read), filename);
+}
+
+export async function downloadText(text, filename) {
+    return downloadBlob(new Blob([text], {type: "text/plain;charset=utf-8"}), filename);
+}
+
+async function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     try {
         const link = document.createElement("a");

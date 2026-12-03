@@ -36,6 +36,7 @@ pub enum PanelRoute<'a> {
     RtcSession,
     RtcTransaction,
     FitsInspection,
+    EventLog,
     View(&'a str, ViewRole),
     Removed,
 }
@@ -44,7 +45,7 @@ impl PanelTab {
     pub fn has_settings(&self) -> bool {
         !matches!(
             self.route(),
-            PanelRoute::Removed | PanelRoute::RtcTransaction
+            PanelRoute::Removed | PanelRoute::RtcTransaction | PanelRoute::EventLog
         )
     }
 
@@ -55,6 +56,7 @@ impl PanelTab {
             Self::RtcTransaction => PanelRoute::RtcTransaction,
             Self::RtcGraphControls => PanelRoute::Removed,
             Self::FitsInspection => PanelRoute::FitsInspection,
+            Self::EventLog => PanelRoute::EventLog,
             Self::View(id) => PanelRoute::View(id, ViewRole::Primary),
             Self::DmControl(id) => PanelRoute::View(id, ViewRole::ShapeControl),
             Self::DmApplied(id) => {
@@ -77,6 +79,7 @@ impl PanelTab {
 /// Short host borrows shared by docked, detached and Settings presentation.
 /// This is private application wiring, not an extension API or lifecycle owner.
 pub struct PanelRenderer<'a> {
+    pub event_log: &'a crate::event_log::EventLog,
     pub fits_inspection: &'a mut crate::fits_inspection::FitsInspectionPanel,
     pub inspection_actions: &'a mut Vec<crate::fits_inspection::InspectionAction>,
     pub graph_panel: &'a mut GraphPanel,
@@ -99,6 +102,7 @@ impl PanelRenderer<'_> {
     pub fn show(&mut self, ui: &mut egui::Ui, tab: &PanelTab, content: PanelContent) {
         let settings = content == PanelContent::Settings;
         match tab.route() {
+            PanelRoute::EventLog if !settings => self.event_log.show(ui),
             PanelRoute::FitsInspection => {
                 self.inspection_actions
                     .extend(self.fits_inspection.show_content(ui, content));
@@ -183,7 +187,7 @@ impl PanelRenderer<'_> {
                     }
                 }
             }
-            PanelRoute::Removed => {}
+            PanelRoute::Removed | PanelRoute::EventLog => {}
         }
     }
 
@@ -199,6 +203,9 @@ impl PanelRenderer<'_> {
                 }
             }
             PanelRoute::FitsInspection => self.fits_inspection.show_help(ui),
+            PanelRoute::EventLog => {
+                ui.label("Recent connection changes, RTC transitions and errors from this GUI.");
+            }
             PanelRoute::Graph => {
                 ui.label("Observed nodes and links");
             }
