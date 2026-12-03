@@ -40,11 +40,6 @@ impl PipeWireAoApp {
         }
     }
 
-    pub(super) fn open_event_log(&mut self) {
-        self.reveal_panel(PanelTab::EventLog);
-        self.navigation.select(PanelTab::EventLog);
-    }
-
     pub(super) fn discard_hidden_shape_edits(
         &mut self,
         actions: &mut Vec<pipewireao_gui::view_panel::RtcPanelAction>,

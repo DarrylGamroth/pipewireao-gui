@@ -375,7 +375,8 @@ impl PipeWireAoApp {
         if let Some(pending) = self.pending_workspace.take() {
             self.pending_workspace = persistence::apply(self, pending);
             if log_selected {
-                self.open_event_log();
+                self.reveal_panel(PanelTab::EventLog);
+                self.navigation.select(PanelTab::EventLog);
             }
         }
     }
@@ -1495,29 +1496,18 @@ impl eframe::App for PipeWireAoApp {
             self.update_event_log();
             let observation = self.client_model.snapshot();
             let rtc = self.rtc_model.snapshot_ref();
-            if pipewireao_gui::workstation_menu::show_status_bar(
-                ui,
-                self.workspace_notice.as_deref(),
-                [
-                    self.diagnostic.as_deref(),
-                    observation.diagnostic.as_deref(),
-                    self.rtc_diagnostic.as_deref(),
-                ],
-                |ui| {
-                    pipewireao_gui::view_panel::show_connection_status(
-                        ui,
-                        rtc,
-                        self.rtc_selected.as_ref(),
-                        observation,
-                        self.rtc_adapter.is_some() && !rtc.connected,
-                    );
-                    if self.direct_engineering_access {
-                        ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
-                    }
-                },
-            ) {
-                self.open_event_log();
-            }
+            pipewireao_gui::workstation_menu::show_status_bar(ui, |ui| {
+                pipewireao_gui::view_panel::show_connection_status(
+                    ui,
+                    rtc,
+                    self.rtc_selected.as_ref(),
+                    observation,
+                    self.rtc_adapter.is_some() && !rtc.connected,
+                );
+                if self.direct_engineering_access {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
+                }
+            });
             if !self.view_config.required_companions().is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(

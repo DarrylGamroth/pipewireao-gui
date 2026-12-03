@@ -26,35 +26,25 @@ impl PipeWireAoApp {
         );
     }
 
-    pub(super) fn show_workspace_status(&self, ui: &mut egui::Ui) -> bool {
-        let errors = [
-            self.config_error.as_deref(),
-            self.connection_error.as_deref(),
-            self.client_model.snapshot().diagnostic.as_deref(),
-        ];
-        pipewireao_gui::workstation_menu::show_status_bar(
-            ui,
-            self.workspace_notice.as_deref(),
-            errors,
-            |ui| {
-                if self.panel_preview {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Renderer study · disconnected");
-                } else {
-                    self.show_connection_status(ui);
-                }
-                ui.separator();
-                ui.weak("Views");
-                let source = std::path::Path::new(&self.config_source)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(&self.config_source);
-                ui.add(egui::Label::new(source).truncate())
-                    .on_hover_text(&self.config_source);
-                if self.direct_engineering_access {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
-                }
-            },
-        )
+    pub(super) fn show_workspace_status(&self, ui: &mut egui::Ui) {
+        pipewireao_gui::workstation_menu::show_status_bar(ui, |ui| {
+            if self.panel_preview {
+                ui.colored_label(ui.visuals().warn_fg_color, "Renderer study · disconnected");
+            } else {
+                self.show_connection_status(ui);
+            }
+            ui.separator();
+            ui.weak("Views");
+            let source = std::path::Path::new(&self.config_source)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&self.config_source);
+            ui.add(egui::Label::new(source).truncate())
+                .on_hover_text(&self.config_source);
+            if self.direct_engineering_access {
+                ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
+            }
+        });
     }
 }
 
@@ -77,10 +67,9 @@ mod tests {
 
     fn render(
         context: &egui::Context,
-        app: &mut PipeWireAoApp,
+        app: &PipeWireAoApp,
         width: f32,
         time: f64,
-        events: Vec<egui::Event>,
     ) -> (egui::Pos2, egui::FullOutput) {
         let mut workspace_origin = egui::Pos2::ZERO;
         let output = context.run_test_ui(
@@ -90,13 +79,10 @@ mod tests {
                     egui::vec2(width, 600.0),
                 )),
                 time: Some(time),
-                events,
                 ..Default::default()
             },
             |ui| {
-                if app.show_workspace_status(ui) {
-                    app.open_event_log();
-                }
+                app.show_workspace_status(ui);
                 ui.separator();
                 workspace_origin = ui.next_widget_position();
                 ui.label("Workspace origin");
@@ -124,7 +110,7 @@ mod tests {
         for width in [1000.0, 240.0, 80.0] {
             let context = egui::Context::default();
             let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
-            let (origin, _) = render(&context, &mut app, width, 0.0, vec![]);
+            let (origin, _) = render(&context, &app, width, 0.0);
             assert!(origin.y < 80.0, "status row displaced workspace at {width}");
             for (index, message) in [
                 "ndarray panel requires a fixed native ndarray format".to_owned(),
@@ -134,7 +120,7 @@ mod tests {
             .enumerate()
             {
                 set_diagnostic(&mut app, Some(message), index as u64 + 1);
-                let (with_error, _) = render(&context, &mut app, width, 1.0, vec![]);
+                let (with_error, _) = render(&context, &app, width, 1.0);
                 assert_eq!(
                     with_error, origin,
                     "diagnostic changed workspace at {width}"
@@ -143,20 +129,20 @@ mod tests {
             app.workspace_notice = Some("Restored compatible display preferences".into());
             app.config_error = Some("Configuration error".into());
             app.connection_error = Some("Connection error".into());
-            let (with_all, _) = render(&context, &mut app, width, 2.0, vec![]);
+            let (with_all, _) = render(&context, &app, width, 2.0);
             assert_eq!(with_all, origin, "concurrent notices changed workspace");
             app.workspace_notice = None;
             app.config_error = None;
             app.connection_error = None;
             set_diagnostic(&mut app, None, 3);
-            let (cleared, _) = render(&context, &mut app, width, 3.0, vec![]);
+            let (cleared, _) = render(&context, &app, width, 3.0);
             assert_eq!(cleared, origin, "clearing notices changed workspace");
             assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
         }
     }
 
     #[test]
-    fn messages_opens_a_docked_log_and_retains_cleared_errors() {
+    fn workspace_opens_a_docked_log_and_retains_cleared_errors() {
         let context = egui::Context::default();
         pipewireao_gui::export::set_available(&context);
         let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
@@ -169,42 +155,26 @@ mod tests {
             1,
         );
         app.update_event_log();
-        let (origin, output) = render(&context, &mut app, 1000.0, 0.0, vec![]);
+        let (_, output) = render(&context, &app, 1000.0, 0.0);
         let expected = [
             "Restore notice",
             "Configuration error\nwith its second line",
             "Connection error with full endpoint detail",
             "ndarray panel requires a fixed native ndarray format",
         ];
-        let position = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Messages (4)" => {
-                    Some(text.pos + text.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .expect("messages button");
+        assert!(!output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with("Messages"))
+        }));
         for message in expected {
             assert!(!output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == message)
             }));
         }
-        let (with_log, _) = render(&context, &mut app, 1000.0, 1.0, click(position));
-        assert_eq!(with_log, origin);
-        assert!(app.panel_visible(&PanelTab::EventLog));
-        assert_eq!(
-            app.tiles_workspace.as_ref().unwrap().selected_target(),
-            Some(PanelTab::EventLog)
-        );
         app.config_error = None;
         app.connection_error = None;
         set_diagnostic(&mut app, None, 2);
         app.update_event_log();
-        app.set_panel_visibility(PanelTab::EventLog, false);
         assert!(!app.panel_visible(&PanelTab::EventLog));
-        app.open_event_log();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -213,7 +183,37 @@ mod tests {
             time: Some(2.0),
             ..Default::default()
         };
-        let output = context.run_test_ui(input.clone(), |ui| app.show_dock_area(ui));
+        let navigation = context.run_test_ui(input.clone(), |ui| app.show_panel_navigation(ui));
+        let event_log = navigation
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Event log" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("event log in the workspace tree");
+        let _ = context.run_test_ui(
+            egui::RawInput {
+                events: click(event_log),
+                time: Some(3.0),
+                ..input.clone()
+            },
+            |ui| app.show_panel_navigation(ui),
+        );
+        assert!(app.panel_visible(&PanelTab::EventLog));
+        assert_eq!(
+            app.tiles_workspace.as_ref().unwrap().selected_target(),
+            Some(PanelTab::EventLog)
+        );
+        let output = context.run_test_ui(
+            egui::RawInput {
+                time: Some(4.0),
+                ..input.clone()
+            },
+            |ui| app.show_dock_area(ui),
+        );
         for message in expected {
             assert!(
                 output.shapes.iter().any(|shape| {
@@ -235,7 +235,7 @@ mod tests {
         let _ = context.run_test_ui(
             egui::RawInput {
                 events: click(export),
-                time: Some(3.0),
+                time: Some(5.0),
                 ..input
             },
             |ui| app.show_dock_area(ui),

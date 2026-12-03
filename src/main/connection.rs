@@ -18,8 +18,6 @@ impl PipeWireAoApp {
         self.rtc_auto_select = false;
         self.connection_dialog = Some(dialog);
         self.connection_remote.clone_from(&self.remote);
-        // Keep the workspace available if this was opened from the startup prompt.
-        self.workspace_open = true;
         if dialog == ConnectionDialog::Session && self.rtc_session_entries.is_empty() {
             self.refresh_rtc_sessions();
         }
@@ -158,7 +156,6 @@ impl PipeWireAoApp {
         // This is the explicit operator transition out of preview. Ordinary panel
         // actions remain blocked by process_rtc_actions while preview is enabled.
         self.set_panel_preview(false);
-        self.workspace_open = true;
         self.direct_engineering_access = false;
         self.process_rtc_actions(vec![RtcPanelAction::Connect(path.trim().to_owned())]);
     }

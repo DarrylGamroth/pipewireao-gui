@@ -597,7 +597,6 @@ impl PipeWireAoApp {
         record: Option<RtcSessionRecord>,
     ) {
         self.rtc_auto_select = false;
-        self.workspace_open = true;
         match candidate {
             Ok(adapter) => {
                 self.rtc_discovery_error = None;

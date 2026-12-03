@@ -1,7 +1,7 @@
 """Check RTC deadlines using real WebSocket callbacks and deferred UI polling."""
 
 from dm_deadline_case import DmFixture
-from live_review import state, wait_state, connect, disconnect
+from live_review import state, wait_state, connect, disconnect, open_event_log
 from review import click, text_at
 from rtc_ui_review import edit_numeric
 
@@ -85,11 +85,11 @@ def silent_selection(page, url):
     open_clocked_browser(page, url)
     connect(page)
     text_at(page, 'Verifying…')
-    text_at(page, 'Messages')
     assert state(page)['rtc']['diagnostic'] is None
     advance_clock(page, 45001)
     expired = wait_state(page, "state.rtc.diagnostic?.includes('before verified selection') && state.rtc")
-    text_at(page, 'Messages (1)')
+    open_event_log(page)
+    text_at(page, expired['diagnostic'])
     assert not expired['connected'] and not expired['pending'] and not fixture.offsets
     assert fixture.sockets.count('/rtc') == 1
     return dict(closed=True, offset_messages=0)

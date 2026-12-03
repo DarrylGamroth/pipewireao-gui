@@ -252,7 +252,7 @@ status before switching, and **Disconnect** leaves the RTC running. **PipeWire
 only** accepts a named remote for read-only observation. **Reconnect** is
 available after a connection is lost. Direct engineering access starts disabled.
 
-**Messages** opens the dockable **Event log**. It shows connection changes, RTC
+Open **Diagnostics → Event log** in the workspace to see connection changes, RTC
 state transitions, and errors with UTC timestamps. Each GUI keeps its latest
 256 events in memory for the current app instance, including across reconnects.
 Choose **Export log…** to save the retained events as a UTF-8 text file.

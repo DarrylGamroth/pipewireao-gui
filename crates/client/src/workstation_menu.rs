@@ -114,51 +114,16 @@ pub fn show_settings(ui: &mut egui::Ui, settings: Settings<'_>) {
     .on_disabled_hover_text("Reconnect to change the display rate.");
 }
 
-pub fn show_status_bar(
-    ui: &mut egui::Ui,
-    notice: Option<&str>,
-    errors: [Option<&str>; 3],
-    summary: impl FnOnce(&mut egui::Ui),
-) -> bool {
-    let mut messages = [notice, errors[0], errors[1], errors[2]];
-    for index in 1..messages.len() {
-        if messages[..index].contains(&messages[index]) {
-            messages[index] = None;
-        }
-    }
-    let present = messages.iter().flatten().count();
+pub fn show_status_bar(ui: &mut egui::Ui, summary: impl FnOnce(&mut egui::Ui)) {
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(
         size,
-        egui::Layout::right_to_left(egui::Align::Center),
+        egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let label = if present == 0 {
-                egui::RichText::new("Messages")
-            } else {
-                egui::RichText::new(format!("Messages ({present})"))
-            };
-            let label = if errors.iter().any(Option::is_some) {
-                label.color(ui.visuals().error_fg_color)
-            } else {
-                label
-            };
-            let clicked = ui
-                .add_sized(
-                    [size.x.min(100.0), size.y],
-                    egui::Button::new(label).truncate(),
-                )
-                .on_hover_text("Open Event log")
-                .clicked();
-            if ui.available_width() > 0.0 {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    summary(ui);
-                });
-            }
-            clicked
+            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+            summary(ui);
         },
-    )
-    .inner
+    );
 }
 
 /// Name the action independently of the session shown in the status row.

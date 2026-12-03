@@ -13,7 +13,6 @@ fn native_graph_renders_without_connecting_or_preview_data() {
         .with_size(egui::vec2(1500.0, 900.0))
         .build_eframe(|_| {
             let mut app = PipeWireAoApp::new(example_config(), None, false);
-            app.workspace_open = true;
             app.rtc_auto_select = false;
             app.reveal_panel(PanelTab::Graph);
             app

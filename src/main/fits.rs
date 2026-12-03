@@ -11,7 +11,6 @@ impl PipeWireAoApp {
         if self.fits_job.is_some() {
             return;
         }
-        self.workspace_open = true;
         self.reveal_panel(PanelTab::FitsInspection);
         self.fits_inspection.set_busy(true);
         match FitsInspectionJob::choose(context.clone()) {
@@ -106,7 +105,6 @@ mod tests {
         drop(file);
         let mut app = PipeWireAoApp::new(super::super::tests::example_config(), None, false);
         app.rtc_auto_select = false;
-        app.workspace_open = true;
         app.fits_path = Some(path.clone());
         app.fits_inspection.set_datasets(
             path.display().to_string(),

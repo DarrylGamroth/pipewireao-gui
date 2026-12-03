@@ -50,8 +50,6 @@ def disconnect(page):
 
 
 def open_event_log(page):
-    from review import click_at
+    from review import click
 
-    button = page.wait_for_function("""JSON.parse(document.getElementById('paint-evidence').textContent)
-        .find(entry => entry.y < 65 && /^Messages(?: [(][0-9]+[)])?$/.test(entry.text))""").json_value()
-    click_at(page, button)
+    click(page, 'Event log', side='tree')

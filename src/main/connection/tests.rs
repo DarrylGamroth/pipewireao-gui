@@ -199,7 +199,6 @@ fn explicit_connection_leaves_preview_but_waits_for_fresh_verification() {
     let selected = app.navigation.selected().cloned();
     app.connect_session("\0".into());
     assert!(!app.panel_preview);
-    assert!(app.workspace_open);
     assert!(app.adapter.is_none());
     assert!(!app.direct_engineering_access);
     let snapshot = app.rtc_model.snapshot();
