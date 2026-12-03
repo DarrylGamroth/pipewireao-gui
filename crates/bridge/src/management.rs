@@ -838,5 +838,4 @@ impl ManagementSession {
     }
 }
 #[cfg(test)]
-#[path = "management/tests.rs"]
 mod tests;

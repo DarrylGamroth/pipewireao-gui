@@ -31,27 +31,6 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_io_timeout::TimeoutStream;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-#[cfg(test)]
-use {
-    super::wire::{self, id, long},
-    crate::service::{POLL, PROTOCOL, check_invalidation},
-    crate::transport::Transport,
-    crate::{
-        observation::SharedObservations,
-        pipewire_worker::{PipeWireWorker, SampleInvalidation},
-    },
-    pipewire::spa::{self, pod::Value},
-    pipewireao_gui::{
-        bridge_protocol::{self, Kind},
-        client::{ConnectionGeneration, NodeIdentity, ObservationKind},
-    },
-    std::{
-        io::{Cursor, Write},
-        net::TcpStream,
-        time::Instant,
-    },
-    tungstenite::{Message, WebSocket, handshake::server::Request as WsRequest},
-};
 const STALL: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 128;
 const MAX_SAMPLE_CONNECTIONS: usize = 64;
@@ -234,7 +213,7 @@ impl Config {
 
 fn authority(origin: &str) -> Result<String, String> {
     let uri = origin
-        .parse::<tungstenite::http::Uri>()
+        .parse::<axum::http::Uri>()
         .map_err(|_| "invalid browser origin")?;
     if !matches!(uri.scheme_str(), Some("http" | "https"))
         || uri.path() != "/"
@@ -771,56 +750,6 @@ fn constant_token(value: &[u8], expected: &[u8]) -> bool {
             == 0
 }
 
-#[cfg(test)]
-fn authorized_config(bytes: &[u8], config: &Config) -> bool {
-    let mut headers = [httparse::EMPTY_HEADER; 32];
-    let mut request = httparse::Request::new(&mut headers);
-    if !matches!(request.parse(bytes), Ok(httparse::Status::Complete(_))) {
-        return false;
-    }
-    let one = |name: &str| -> Option<&[u8]> {
-        let mut matches = request
-            .headers
-            .iter()
-            .filter(|h| h.name.eq_ignore_ascii_case(name));
-        let value = matches.next()?.value;
-        matches.next().is_none().then_some(value)
-    };
-    let Some(origin) = &config.origin else {
-        return false;
-    };
-    let Ok(host) = authority(origin) else {
-        return false;
-    };
-    if one("Host") != Some(host.as_bytes()) {
-        return false;
-    }
-    if request
-        .headers
-        .iter()
-        .any(|h| h.name.eq_ignore_ascii_case("Origin"))
-        && one("Origin") != Some(origin.as_bytes())
-    {
-        return false;
-    }
-    let Some(token) = &config.token else {
-        return true;
-    };
-    let expected = format!("Bearer {token}");
-    one("Authorization").is_some_and(|v| {
-        v.len() == expected.len()
-            && v.iter()
-                .zip(expected.as_bytes())
-                .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-                == 0
-    })
-}
-
-#[cfg(test)]
-fn authorized(request: &WsRequest, config: &Config) -> bool {
-    authorized_protocol(request, config, PROTOCOL)
-}
-
 fn authorized_protocol<B>(
     request: &axum::http::Request<B>,
     config: &Config,
@@ -842,10 +771,5 @@ fn authorized_protocol<B>(
         .any(|value| constant_token(value.as_bytes(), expected.as_bytes()))
 }
 
-// Compatibility exports for the native observation owner and regression fixtures.
 #[cfg(test)]
-use crate::service::{Window, connection, connection_for, handle, registry, sample, send_sample};
-
-#[cfg(test)]
-#[path = "tests.rs"]
 mod tests;

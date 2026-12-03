@@ -615,14 +615,31 @@ mod tests {
                 Ok::<_, axum::Error>(wire::CHUNK_BYTES)
             }
         }));
-        let sent = Cell::new(0);
+        let received = std::cell::RefCell::new(Vec::new());
         let mut healthy = unfold((), |(), message| {
             let Message::Binary(bytes) = message else {
                 panic!("expected a sample chunk");
             };
             let message = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
             assert_eq!(message.header.kind, Kind::Sample);
-            sent.set(sent.get() + 1);
+            assert_eq!(message.header.request_id, 3);
+            assert_eq!(message.header.generation, 7);
+            let fields = wire::fields(message.payload).unwrap();
+            let [
+                Value::Long(offset),
+                Value::Long(size),
+                Value::Bytes(metadata),
+                Value::Bytes(chunk),
+            ] = fields.as_slice()
+            else {
+                panic!("invalid sample chunk");
+            };
+            let mut received = received.borrow_mut();
+            assert_eq!(*offset as usize, received.len());
+            assert_eq!(*size as usize, total);
+            assert_eq!(metadata, &sample.metadata);
+            assert!(!chunk.is_empty() && chunk.len() <= wire::CHUNK_BYTES);
+            received.extend_from_slice(chunk);
             ready(Ok::<_, axum::Error>(()))
         });
         let stop = CancellationToken::new();
@@ -633,7 +650,7 @@ mod tests {
         },);
         assert_eq!(result.unwrap_err(), "Binary delivery timed out");
         assert!(stalled_on_final_chunk.get());
-        assert_eq!(sent.get(), 2);
+        assert_eq!(*received.borrow(), vec![19; total]);
         assert_eq!(Instant::now(), deadline);
         assert!(send_sample(&mut healthy, &stop, &sample).await.is_err());
         assert!(
@@ -641,7 +658,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(sent.get(), 2);
+        assert_eq!(received.borrow().len(), total);
     }
 
     #[test]

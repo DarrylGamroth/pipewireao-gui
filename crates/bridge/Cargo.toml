@@ -17,8 +17,6 @@ serde_yaml_ng = "=0.10.0"
 pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
 libc = "0.2"
 rustix = { version = "1", features = ["net", "event", "process"] }
-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
-httparse = "1.10"
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt", "io"] }
@@ -30,6 +28,7 @@ tokio-io-timeout = "1.2"
 tempfile = "3.20"
 
 [dev-dependencies]
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 pipewireao-gui-native = { path = "../native", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 

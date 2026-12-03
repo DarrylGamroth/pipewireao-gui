@@ -1,7 +1,13 @@
 //! Opt-in socket/native-worker failure acceptance on a daemon owned by this test.
 use super::*;
-use crate::pipewire_worker::{ConnectionStatus, NodeSnapshot};
+use crate::{
+    observation::SharedObservations,
+    pipewire_worker::{ConnectionStatus, NodeSnapshot, PipeWireWorker},
+    service::{BinaryTransport, POLL, Receive, connection_for},
+};
+use pipewire::spa;
 use pipewireao_gui::{
+    bridge_protocol::Header,
     client::{LocalRequestId, PropertyKey, PropertyValue, RequestStage},
     engineering::{Event, Request as EngineeringRequest},
 };
@@ -10,6 +16,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::Mutex,
 };
+use tungstenite::WebSocket;
 
 static ENGINEERING_TEST: Mutex<()> = Mutex::new(());
 
@@ -181,11 +188,7 @@ impl EventsClient {
             stream
                 .set_write_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
-            let mut socket = tungstenite::accept(Transport {
-                prefix: Cursor::new(vec![]),
-                stream,
-            })
-            .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
             // Returning from connection_for drops and joins this exact worker
             // before this thread can complete.
             connection_for(
@@ -432,5 +435,37 @@ fn source_removal_and_metadata_change_retire_engineering_before_readback() {
         println!(
             "{scenario}: {outcome:?}; original write counted once and second client read back"
         );
+    }
+}
+
+impl BinaryTransport for WebSocket<TcpStream> {
+    fn receive(&mut self, max_bytes: usize) -> Result<Receive, String> {
+        match self.read() {
+            Ok(Message::Binary(bytes)) if bytes.len() <= max_bytes => {
+                Ok(Receive::Binary(bytes.to_vec()))
+            }
+            Ok(Message::Binary(_)) => Err("binary request exceeds transport byte budget".into()),
+            Ok(Message::Close(_)) => Ok(Receive::Closed),
+            Ok(Message::Ping(_) | Message::Pong(_)) => {
+                self.flush().map_err(|error| error.to_string())?;
+                Ok(Receive::Control)
+            }
+            Ok(_) => Err("only binary application messages are supported".into()),
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(Receive::Idle)
+            }
+            Err(_) => Ok(Receive::Closed),
+        }
+    }
+    fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        WebSocket::send(self, Message::Binary(bytes.into())).map_err(|error| error.to_string())
+    }
+    fn close(&mut self) -> Result<(), String> {
+        WebSocket::close(self, None).map_err(|error| error.to_string())
     }
 }

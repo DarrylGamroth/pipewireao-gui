@@ -3333,7 +3333,6 @@ dependencies = [
  "axum",
  "fitsio",
  "futures-util",
- "httparse",
  "hyper",
  "hyper-util",
  "libc",

@@ -457,5 +457,4 @@ fn dto(record: &SessionRecord) -> RtcSessionRecord {
 }
 
 #[cfg(test)]
-#[path = "sessions/tests.rs"]
 mod tests;

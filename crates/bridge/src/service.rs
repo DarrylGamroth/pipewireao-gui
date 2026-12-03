@@ -1,11 +1,7 @@
 //! Transport-neutral bounded native protocol service and per-client state.
 use super::wire::{self, id, long};
 use crate::backend::observation::{ObservationSession, Profile, SampleSubscription};
-#[cfg(test)]
-use crate::observation::{Observation, SharedObservations};
 use crate::pipewire_worker::GraphSnapshot;
-#[cfg(test)]
-use crate::pipewire_worker::PipeWireWorker;
 use pipewire::spa::{self, pod::Value};
 use pipewireao_gui::{
     bridge_protocol::{self, Kind},
@@ -14,14 +10,10 @@ use pipewireao_gui::{
         SampleSnapshot, SampleTiming,
     },
 };
-#[cfg(test)]
-use std::time::Instant;
 use std::{sync::Arc, thread, time::Duration};
 /// Protocol identifier for the restricted read-only observation endpoints.
 pub const PROTOCOL: &str = "pipewireao-bridge.v5";
 pub(crate) const POLL: Duration = Duration::from_millis(5);
-#[cfg(test)]
-const STALL: Duration = Duration::from_secs(2);
 /// Compatibility name for native backend configuration.
 pub use crate::backend::Config as ServiceConfig;
 
@@ -201,40 +193,6 @@ pub(crate) fn receive(
     }
     Ok(message)
 }
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct Window {
-    next: u64,
-    pub(crate) outstanding: Option<(u64, Instant)>,
-}
-#[cfg(test)]
-impl Window {
-    pub(crate) fn sent(&mut self, now: Instant) -> Result<u64, String> {
-        if self.outstanding.is_some() {
-            return Err("sample credit is occupied".into());
-        }
-        self.next = self.next.checked_add(1).ok_or("sample ID exhausted")?;
-        self.outstanding = Some((self.next, now));
-        Ok(self.next)
-    }
-    pub(crate) fn ack(&mut self, id: u64) -> Result<(), String> {
-        if self.outstanding.map(|(pending, _)| pending) != Some(id) {
-            return Err("unexpected sample acknowledgement".into());
-        }
-        self.outstanding = None;
-        Ok(())
-    }
-    pub(crate) fn expired(&self, now: Instant) -> bool {
-        self.outstanding
-            .is_some_and(|(_, at)| now.duration_since(at) >= STALL)
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct Subscription {
-    observation: Observation,
-}
-
 fn send(
     socket: &mut dyn BinaryTransport,
     kind: Kind,
@@ -250,9 +208,9 @@ fn send(
 #[cfg(test)]
 pub(crate) fn connection(
     socket: &mut dyn BinaryTransport,
-    worker: PipeWireWorker,
+    worker: crate::pipewire_worker::PipeWireWorker,
     sample_path: bool,
-    shared: &SharedObservations,
+    shared: &crate::observation::SharedObservations,
 ) -> Result<(), String> {
     connection_for(socket, worker, sample_path, shared, false)
 }
@@ -260,9 +218,9 @@ pub(crate) fn connection(
 #[cfg(test)]
 pub(crate) fn connection_for(
     socket: &mut dyn BinaryTransport,
-    worker: PipeWireWorker,
+    worker: crate::pipewire_worker::PipeWireWorker,
     sample_path: bool,
-    shared: &SharedObservations,
+    shared: &crate::observation::SharedObservations,
     full: bool,
 ) -> Result<(), String> {
     observation_connection(
@@ -490,104 +448,6 @@ pub(crate) fn registry(snapshot: &GraphSnapshot, sample_path: bool) -> Result<Va
     )
 }
 
-#[cfg(test)]
-pub(crate) fn handle(
-    snapshot: &GraphSnapshot,
-    sample_path: bool,
-    shared: &SharedObservations,
-    subscription: &mut Option<Subscription>,
-    window: &mut Window,
-    request: bridge_protocol::Message<'_>,
-) -> Result<Option<Value>, String> {
-    handle_for(
-        snapshot,
-        sample_path,
-        shared,
-        subscription,
-        window,
-        request,
-        false,
-    )
-}
-#[cfg(test)]
-fn handle_for(
-    snapshot: &GraphSnapshot,
-    sample_path: bool,
-    shared: &SharedObservations,
-    subscription: &mut Option<Subscription>,
-    window: &mut Window,
-    request: bridge_protocol::Message<'_>,
-    full: bool,
-) -> Result<Option<Value>, String> {
-    let fields = wire::fields(request.payload)?;
-    if request.header.generation != snapshot.generation {
-        return Err("stale native connection generation".into());
-    }
-    match request.header.kind {
-        Kind::Registry if fields.is_empty() => Ok(Some(registry(snapshot, sample_path)?)),
-        Kind::Parameters => Ok(Some(wire::parameters(
-            wire::source(snapshot, request.header.generation, &fields)?,
-            &fields,
-        )?)),
-        Kind::Subscribe if sample_path => {
-            if subscription.is_some() || window.outstanding.is_some() {
-                return Err("unsubscribe and acknowledge before changing source".into());
-            }
-            let desired = wire::subscription(snapshot, request.header.generation, &fields, full)?;
-            let observation = shared.subscribe_selected(snapshot, &desired, full)?;
-            *subscription = Some(Subscription { observation });
-            Ok(Some(Value::Struct(vec![]))) // requested; not established
-        }
-        Kind::UpdateRate if full && sample_path => {
-            let [Value::Int(millis)] = fields.as_slice() else {
-                return Err("UpdateRate requires one period Int".into());
-            };
-            if !(20..=10000).contains(millis) {
-                return Err("Observation period must be20..10000ms".into());
-            }
-            let sub = subscription
-                .as_mut()
-                .ok_or("No active sample subscription")?;
-            let period = Duration::from_millis(*millis as u64);
-            sub.observation.set_period(period)?;
-            Ok(Some(Value::Struct(vec![])))
-        }
-        Kind::Unsubscribe if fields.is_empty() => {
-            if window.outstanding.is_some() {
-                return Err("acknowledge outstanding sample before unsubscribing".into());
-            }
-            *subscription = None;
-            Ok(Some(Value::Struct(vec![])))
-        }
-        Kind::Ack if fields.is_empty() => {
-            window.ack(request.header.request_id)?;
-            Ok(None)
-        }
-        _ => Err("unsupported operation on this read-only endpoint".into()),
-    }
-}
-
-#[cfg(test)]
-pub(crate) type OwnedSample = (u64, Vec<u8>, Vec<u8>);
-#[cfg(test)]
-pub(crate) use crate::backend::observation::check_invalidation;
-
-#[cfg(test)]
-pub(crate) fn send_sample(
-    socket: &mut dyn BinaryTransport,
-    window: &mut Window,
-    generation: u64,
-    metadata: &[u8],
-    bytes: &[u8],
-) -> Result<(), String> {
-    if bytes.is_empty() || bytes.len() > wire::MAX_SAMPLE {
-        return Err("invalid network sample size".into());
-    }
-    let frame = window.sent(Instant::now())?;
-    send_sample_chunks(socket, generation, frame, metadata, bytes, || {
-        window.expired(Instant::now())
-    })
-}
 fn send_sample_chunks(
     socket: &mut dyn BinaryTransport,
     generation: u64,
@@ -614,39 +474,6 @@ fn send_sample_chunks(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn sample(
-    samples: crate::pipewire_worker::SamplePollSnapshot,
-    source: NodeIdentity,
-    kind: ObservationKind,
-    previous_revision: Option<u64>,
-) -> Result<Option<OwnedSample>, String> {
-    sample_for_limit(samples, source, kind, previous_revision, wire::MAX_SAMPLE)
-}
-#[cfg(test)]
-pub(crate) fn sample_for_limit(
-    samples: crate::pipewire_worker::SamplePollSnapshot,
-    source: NodeIdentity,
-    kind: ObservationKind,
-    previous_revision: Option<u64>,
-    max_sample: usize,
-) -> Result<Option<OwnedSample>, String> {
-    crate::backend::observation::copy_sample_for_limit(
-        samples,
-        source,
-        kind,
-        previous_revision,
-        max_sample,
-    )?
-    .map(|sample| {
-        Ok((
-            sample.sample_revision(),
-            sample_metadata(&sample)?,
-            sample_bytes(&sample).to_vec(),
-        ))
-    })
-    .transpose()
-}
 pub(crate) fn sample_bytes(sample: &SampleSnapshot) -> &[u8] {
     match sample {
         SampleSnapshot::Video(frame) => &frame.pixels,
@@ -851,91 +678,6 @@ fn layout_id(layout: NdArrayLayout) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::VecDeque;
-
-    #[derive(Default)]
-    struct MemoryTransport {
-        incoming: VecDeque<Receive>,
-        outgoing: Vec<Vec<u8>>,
-        limits: Vec<usize>,
-    }
-    impl BinaryTransport for MemoryTransport {
-        fn receive(&mut self, max_bytes: usize) -> Result<Receive, String> {
-            self.limits.push(max_bytes);
-            Ok(self.incoming.pop_front().unwrap_or(Receive::Closed))
-        }
-        fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-            self.outgoing.push(bytes);
-            Ok(())
-        }
-        fn close(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn registry_roundtrip_uses_only_an_owned_binary_transport() {
-        let request = wire::message(Kind::Registry, 44, 0, Value::Struct(vec![])).unwrap();
-        let mut transport = MemoryTransport {
-            incoming: [
-                Receive::Control,
-                Receive::Idle,
-                Receive::Binary(request),
-                Receive::Closed,
-            ]
-            .into_iter()
-            .collect(),
-            ..MemoryTransport::default()
-        };
-        connection(
-            &mut transport,
-            PipeWireWorker::for_test(),
-            false,
-            &SharedObservations::new("absent-test".into()),
-        )
-        .unwrap();
-        assert_eq!(transport.outgoing.len(), 3);
-        let hello = bridge_protocol::decode(&transport.outgoing[0], wire::MAX_REPLY).unwrap();
-        assert_eq!(hello.header.kind, Kind::Hello);
-        let fields = wire::fields(hello.payload).unwrap();
-        assert!(matches!(fields[1], Value::Bool(true)));
-        let initial = bridge_protocol::decode(&transport.outgoing[1], wire::MAX_REPLY).unwrap();
-        let response = bridge_protocol::decode(&transport.outgoing[2], wire::MAX_REPLY).unwrap();
-        assert_eq!(initial.header.kind, Kind::Registry);
-        assert_eq!(response.header.kind, Kind::Registry);
-        assert_eq!(response.header.request_id, 44);
-        assert_eq!(response.payload, initial.payload);
-        assert_eq!(
-            transport.limits,
-            vec![Endpoint::Events { full: false }.max_request(); 4]
-        );
-    }
-
-    #[test]
-    fn service_rejects_oversized_input_even_if_an_adapter_violates_its_bound() {
-        let mut transport = MemoryTransport {
-            incoming: [Receive::Binary(vec![
-                0;
-                Endpoint::Events { full: false }
-                    .max_request()
-                    + 1
-            ])]
-            .into_iter()
-            .collect(),
-            ..MemoryTransport::default()
-        };
-        let result = connection(
-            &mut transport,
-            PipeWireWorker::for_test(),
-            false,
-            &SharedObservations::new("absent-test".into()),
-        );
-        assert_eq!(
-            result.unwrap_err(),
-            "binary request exceeds service byte budget"
-        );
-        assert_eq!(transport.outgoing.len(), 2);
-    }
-}
+mod sample_tests;
+#[cfg(test)]
+mod tests;

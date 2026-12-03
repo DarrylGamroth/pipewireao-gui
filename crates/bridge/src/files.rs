@@ -379,5 +379,4 @@ impl FileService {
 }
 
 #[cfg(test)]
-#[path = "files/tests.rs"]
 mod tests;

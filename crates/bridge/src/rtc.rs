@@ -871,7 +871,6 @@ fn limits() -> ConfigLimits {
 }
 
 #[cfg(test)]
-#[path = "rtc/tests.rs"]
 mod tests;
 
 /// Same host epoch as owner recovery evidence; remote clocks never authorize it.
