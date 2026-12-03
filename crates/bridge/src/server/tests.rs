@@ -450,23 +450,67 @@ fn binary_registry_roundtrip_over_websocket() {
     let fields = wire::fields(hello.payload).unwrap();
     assert!(matches!(fields[1], Value::Bool(true)));
     assert!(matches!(fields[4], Value::Bool(true)));
-    assert!(matches!(socket.read().unwrap(), Message::Binary(_)));
+    let Message::Binary(initial) = socket.read().unwrap() else {
+        panic!("missing initial registry");
+    };
+    let initial = bridge_protocol::decode(&initial, wire::MAX_REPLY).unwrap();
+    assert_eq!(initial.header.kind, Kind::Registry);
+    assert_eq!(initial.header.request_id, 0);
+
+    // Connecting and disconnected registry snapshots can arrive between replies.
+    let next_reply = |socket: &mut tungstenite::WebSocket<TcpStream>| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < deadline, "WebSocket reply timed out");
+            let message = socket.read();
+            if let Ok(Message::Binary(bytes)) = &message {
+                let frame = bridge_protocol::decode(bytes, wire::MAX_REPLY).unwrap();
+                if frame.header.kind == Kind::Registry && frame.header.request_id == 0 {
+                    continue;
+                }
+            }
+            return message;
+        }
+    };
+    let payload = b"bridge test".as_slice();
+    socket.send(Message::Ping(payload.into())).unwrap();
+    assert_eq!(
+        next_reply(&mut socket).unwrap(),
+        Message::Pong(payload.into())
+    );
+
     let request = wire::message(
         Kind::Registry,
         u64::MAX,
-        hello.header.generation,
+        initial.header.generation,
         Value::Struct(vec![]),
     )
     .unwrap();
     socket.send(Message::Binary(request.into())).unwrap();
-    let Message::Binary(reply) = socket.read().unwrap() else {
+    let Message::Binary(reply) = next_reply(&mut socket).unwrap() else {
         panic!("missing registry")
     };
     let reply = bridge_protocol::decode(&reply, wire::MAX_REPLY).unwrap();
     assert_eq!(reply.header.request_id, u64::MAX);
     assert_eq!(reply.header.kind, Kind::Registry);
+    assert_eq!(reply.header.generation, initial.header.generation);
     assert_eq!(wire::fields(reply.payload).unwrap().len(), 6);
-    socket.close(None).unwrap();
+
+    socket
+        .send(Message::Binary(vec![0; wire::MAX_REQUEST + 1].into()))
+        .unwrap();
+    let rejected = next_reply(&mut socket);
+    assert!(
+        matches!(
+            rejected,
+            Ok(Message::Close(_))
+                | Err(tungstenite::Error::ConnectionClosed)
+                | Err(tungstenite::Error::Protocol(
+                    tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+                ))
+        ),
+        "oversized request left the connection open: {rejected:?}"
+    );
 }
 
 fn get_view_config(address: SocketAddr, host: &str, headers: &str) -> String {

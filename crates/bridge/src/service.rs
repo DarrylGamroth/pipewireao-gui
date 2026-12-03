@@ -1,4 +1,4 @@
-//! Transport-neutral bounded native protocol service and per-client state.
+//! POD endpoint configuration, observation requests and sample metadata.
 use super::wire::{self, id, long};
 use crate::backend::observation::{ObservationSession, Profile, SampleSubscription};
 use crate::pipewire_worker::GraphSnapshot;
@@ -10,54 +10,12 @@ use pipewireao_gui::{
         SampleSnapshot, SampleTiming,
     },
 };
-use std::{sync::Arc, thread, time::Duration};
+use std::{sync::Arc, time::Duration};
 /// Protocol identifier for the restricted read-only observation endpoints.
 pub const PROTOCOL: &str = "pipewireao-bridge.v5";
 pub(crate) const POLL: Duration = Duration::from_millis(5);
 /// Compatibility name for native backend configuration.
 pub use crate::backend::Config as ServiceConfig;
-
-/// One bounded transport receive result, independent of its framing protocol.
-pub enum Receive {
-    /// One complete owned binary application message, within the requested limit.
-    Binary(Vec<u8>),
-    /// The bounded receive interval elapsed without an application message.
-    /// The service can poll native state and sample deadlines before trying again.
-    Idle,
-    /// The adapter handled transport control traffic, including any required reply.
-    /// No application message is delivered by this result.
-    Control,
-    /// The peer closed the connection or the transport became unusable.
-    /// This is terminal; the service must not resume or replay this connection.
-    Closed,
-}
-
-/// Adapter for one authenticated connection with reliable, ordered messages.
-///
-/// Deliver each application message once, complete and in order. Bound receive
-/// memory and read/write waits, and handle transport control traffic separately
-/// from binary messages. The host owns authentication, protocol negotiation, and
-/// global connection limits; the service owns native validation and per-client
-/// sample credit. A closed or failed connection must never be rebound or replayed:
-/// delivery failure can leave a submitted native mutation's outcome unknown.
-pub trait BinaryTransport {
-    /// Receive at most one complete application message after a bounded wait.
-    ///
-    /// Enforce `max_bytes` before delivering a binary message and bound input
-    /// allocation as well as returned bytes. Report idle intervals and handled
-    /// control traffic explicitly. Return `Closed` or an error on terminal
-    /// transport failure; neither permits reconnecting or replaying requests.
-    fn receive(&mut self, max_bytes: usize) -> Result<Receive, String>;
-    /// Send one complete binary application message with bounded buffering and wait.
-    ///
-    /// Preserve ordering with earlier sends. An error terminates the connection;
-    /// it does not establish whether the peer received the message and must not
-    /// trigger an automatic retry.
-    fn send(&mut self, bytes: Vec<u8>) -> Result<(), String>;
-    /// Initiate transport closure with bounded work, reporting any failure.
-    /// Closure does not resolve unknown native outcomes or permit request replay.
-    fn close(&mut self) -> Result<(), String>;
-}
 
 /// Native application protocol and capability profile for a single connection.
 /// Availability is checked by [`Service::supports`]; selecting an endpoint does
@@ -149,233 +107,13 @@ impl Service {
             _ => true,
         }
     }
-    /// Run one authenticated bounded POD connection; failures never permit replay.
-    pub fn serve(
-        &self,
-        endpoint: Endpoint,
-        transport: &mut dyn BinaryTransport,
-    ) -> Result<(), String> {
-        if !self.supports(endpoint) {
-            return Err("Service endpoint unavailable".into());
-        }
-        match endpoint {
-            Endpoint::Sessions => {
-                crate::pod_controls::sessions_connection(transport, &self.backend)
-            }
-            Endpoint::Management => {
-                crate::pod_controls::management_connection(transport, &self.backend)
-            }
-            Endpoint::Rtc { full } => {
-                crate::pod_controls::rtc_connection(transport, &self.backend, full)
-            }
-            Endpoint::Events { full } | Endpoint::Samples { full } => {
-                let session = self.backend.observation_session(profile(full))?;
-                observation_connection(
-                    transport,
-                    session,
-                    matches!(endpoint, Endpoint::Samples { .. }),
-                    full,
-                )
-            }
-        }
-    }
 }
 
-pub(crate) fn receive(
-    transport: &mut dyn BinaryTransport,
-    max_bytes: usize,
-) -> Result<Receive, String> {
-    let message = transport.receive(max_bytes)?;
-    if let Receive::Binary(bytes) = &message
-        && bytes.len() > max_bytes
-    {
-        return Err("binary request exceeds service byte budget".into());
-    }
-    Ok(message)
-}
-fn send(
-    socket: &mut dyn BinaryTransport,
-    kind: Kind,
-    request: u64,
-    generation: u64,
-    value: Value,
-) -> Result<(), String> {
-    socket
-        .send(wire::message(kind, request, generation, value)?)
-        .map_err(|_| "Binary delivery stopped".to_owned())
-}
-
-#[cfg(test)]
-pub(crate) fn connection(
-    socket: &mut dyn BinaryTransport,
-    worker: crate::pipewire_worker::PipeWireWorker,
-    sample_path: bool,
-    shared: &crate::observation::SharedObservations,
-) -> Result<(), String> {
-    connection_for(socket, worker, sample_path, shared, false)
-}
-
-#[cfg(test)]
-pub(crate) fn connection_for(
-    socket: &mut dyn BinaryTransport,
-    worker: crate::pipewire_worker::PipeWireWorker,
-    sample_path: bool,
-    shared: &crate::observation::SharedObservations,
-    full: bool,
-) -> Result<(), String> {
-    observation_connection(
-        socket,
-        ObservationSession::from_worker(worker, Arc::new(shared.clone()), profile(full)),
-        sample_path,
-        full,
-    )
-}
 pub(crate) fn profile(full: bool) -> Profile {
     if full {
         Profile::Full
     } else {
         Profile::Restricted
-    }
-}
-fn observation_connection(
-    socket: &mut dyn BinaryTransport,
-    mut session: ObservationSession,
-    sample_path: bool,
-    full: bool,
-) -> Result<(), String> {
-    let initial = session.raw_snapshot()?;
-    send(
-        socket,
-        Kind::Hello,
-        0,
-        initial.generation,
-        Value::Struct(vec![
-            Value::String(
-                if full {
-                    pipewireao_gui::engineering::FULL_PROTOCOL
-                } else {
-                    PROTOCOL
-                }
-                .into(),
-            ),
-            Value::Bool(true),
-            Value::Int(profile(full).max_sample_bytes() as i32),
-            Value::Int(wire::CHUNK_BYTES as i32),
-            Value::Bool(true),
-        ]),
-    )?;
-    let mut subscription: Option<SampleSubscription> = None;
-    let mut published = None;
-    loop {
-        let snapshot = session.wire_snapshot(sample_path)?;
-        for (id, event) in session.poll_engineering() {
-            socket.send(wire::engineering_message(id, snapshot.generation, &event)?)?;
-        }
-        if session.needs_teardown() {
-            return Err(
-                "Native engineering outcome is unknown; connection retired without replay".into(),
-            );
-        }
-        if let Some(sub) = &mut subscription
-            && let Err(error) = sub.validate()
-        {
-            send(
-                socket,
-                Kind::Error,
-                0,
-                snapshot.generation,
-                Value::Struct(vec![Value::String(error.clone())]),
-            )?;
-            let _ = socket.close();
-            return Err(error);
-        }
-        if published != Some((snapshot.generation, snapshot.revision)) {
-            send(
-                socket,
-                Kind::Registry,
-                0,
-                snapshot.generation,
-                registry(&snapshot, sample_path)?,
-            )?;
-            published = Some((snapshot.generation, snapshot.revision));
-        }
-        if session.expired() {
-            return Err("sample acknowledgement timed out".into());
-        }
-        match receive(socket, wire::MAX_REQUEST + bridge_protocol::HEADER_LEN)? {
-            Receive::Binary(bytes) => {
-                let request = bridge_protocol::decode(&bytes, wire::MAX_REQUEST)?;
-                if request.header.kind == Kind::Engineering && full && !sample_path {
-                    let typed = pipewireao_gui::engineering::decode_request(request.payload)?;
-                    let local = typed.request_id();
-                    let event = match session.engineering_request(
-                        request.header.generation,
-                        request.header.request_id,
-                        typed,
-                    ) {
-                        Ok(event) => event,
-                        Err(reason) => Some(pipewireao_gui::engineering::Event::Rejected {
-                            request: local,
-                            reason,
-                        }),
-                    };
-                    if let Some(event) = event {
-                        socket.send(wire::engineering_message(
-                            request.header.request_id,
-                            snapshot.generation,
-                            &event,
-                        )?)?;
-                    }
-                    thread::sleep(POLL);
-                    continue;
-                }
-                match handle_session(
-                    &session,
-                    &snapshot,
-                    sample_path,
-                    &mut subscription,
-                    request,
-                    full,
-                ) {
-                    Ok(Some(value)) => send(
-                        socket,
-                        request.header.kind,
-                        request.header.request_id,
-                        snapshot.generation,
-                        value,
-                    )?,
-                    Ok(None) => {}
-                    Err(error) => send(
-                        socket,
-                        Kind::Error,
-                        request.header.request_id,
-                        snapshot.generation,
-                        Value::Struct(vec![Value::String(error)]),
-                    )?,
-                }
-                thread::sleep(POLL);
-            }
-            Receive::Closed => return Ok(()),
-            Receive::Control => thread::sleep(POLL),
-            Receive::Idle => {}
-        }
-        if let Some(sub) = &mut subscription
-            && let Some(delivery) = sub.poll()?
-        {
-            let metadata = sample_metadata(&delivery.sample)?;
-            let bytes = sample_bytes(&delivery.sample);
-            if bytes.is_empty() || bytes.len() > profile(full).max_sample_bytes() {
-                return Err("invalid network sample size".into());
-            }
-            send_sample_chunks(
-                socket,
-                snapshot.generation,
-                delivery.id,
-                &metadata,
-                bytes,
-                || session.expired(),
-            )?;
-        }
     }
 }
 pub(crate) fn handle_session(
@@ -446,32 +184,6 @@ pub(crate) fn registry(snapshot: &GraphSnapshot, sample_path: bool) -> Result<Va
             wire::RegistryProjection::Full
         },
     )
-}
-
-fn send_sample_chunks(
-    socket: &mut dyn BinaryTransport,
-    generation: u64,
-    frame: u64,
-    metadata: &[u8],
-    bytes: &[u8],
-    expired: impl Fn() -> bool,
-) -> Result<(), String> {
-    for (index, chunk) in bytes.chunks(wire::CHUNK_BYTES).enumerate() {
-        if expired() {
-            return Err("sample transfer timed out".into());
-        }
-        socket
-            .send(wire::sample_message(
-                frame,
-                generation,
-                index * wire::CHUNK_BYTES,
-                bytes.len(),
-                metadata,
-                chunk,
-            )?)
-            .map_err(|_| "Binary delivery stopped".to_owned())?;
-    }
-    Ok(())
 }
 
 pub(crate) fn sample_bytes(sample: &SampleSnapshot) -> &[u8] {

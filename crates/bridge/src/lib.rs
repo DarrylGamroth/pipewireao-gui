@@ -10,7 +10,6 @@ mod instrument;
 mod management;
 pub mod module_args;
 mod observation;
-mod pod_controls;
 mod rtc;
 pub mod server;
 pub mod service;

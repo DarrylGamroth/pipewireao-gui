@@ -1,14 +1,14 @@
 # Shared typed native backend and POD adapter
 
 Independent protocol modules use `backend::Backend`. Its public API accepts
-existing typed requests and returns owned graph/property/sample DTOs and typed
-results. It requires no `BinaryTransport`, POD packet, HTTP request or WebSocket.
+existing typed requests and returns owned graph/property/sample DTOs. The browser
+uses the WebSocket driver to access those same operations.
 
 | Boundary | Owns |
 | --- | --- |
 | `backend` | Native resources and immutable selections; typed observation, RTC, management and discovery sessions; identity, payload and capability admission |
 | `backend::ObservationSession` | Exact metadata/engineering connection, source/rate/port validation, monotonic sample credit and terminal deadlines |
-| `service` / `async_service` / `pod_controls` / `wire` | POD decoding/encoding, endpoint negotiation, chunk framing and projection of native parameter records |
+| `service` / `async_service` / `wire` | POD decoding/encoding, endpoint negotiation, chunk framing and projection of native parameter records |
 | `server` / WebSocket adapter | TCP/HTTP, authentication and Origin checks, global connection budgets, framing and IO deadlines |
 | PipeWire module / standalone host | Typed startup options, server/module lifetime, failure propagation and signals |
 
@@ -57,11 +57,6 @@ concurrency budgets; the web host keeps its 128 total / 64 sample connection
 limits. Native readiness, operator intent and request fencing remain backend
 checks. Delivery failure never authorizes replay or rebinding unknown requests.
 
-`BinaryTransport` is only an IO interface used by the existing POD protocol
-consumer. Another POD transport may reuse it. A different protocol module calls
-the typed backend directly and uses its own methods/properties/serialization.
-There is no universal command language or new transport implementation here.
-
 The web host starts with `server::Options` → `Config::from_options` →
 `Bridge::configured`. `service::ServiceConfig` remains a compatibility alias for
 `backend::Config`. Listener failure is observed on the loading context loop;
@@ -100,8 +95,8 @@ Native operation/destructor jobs finish before the runtime thread joins.
 Selected backend destruction also runs off the network loop, including failed
 HTTP/upgrade and canceled-selection paths; its connection admission stays held
 until cleanup finishes. Runtime shutdown never uses a timeout that detaches
-blocking work. The synchronous `Service::serve`/`BinaryTransport` entry remains
-available for existing POD consumers and regression fixtures.
+blocking work. The WebSocket driver owns connection polling, reply order,
+and retirement for all web endpoints.
 
 Portable schemas/DTOs remain in `pipewireao-gui`; shared native adapter source
 also serves the direct native GUI. This package owns no egui application/window.

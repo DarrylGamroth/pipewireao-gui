@@ -1,7 +1,6 @@
 use super::*;
 use crate::{observation::SharedObservations, pipewire_worker::PipeWireWorker};
 use pipewireao_gui::bridge_protocol::Header;
-use std::collections::VecDeque;
 
 fn test_session(worker: PipeWireWorker) -> ObservationSession {
     ObservationSession::from_worker(
@@ -131,88 +130,4 @@ fn rejects_unsupported_requests_and_stale_generations() {
         "stale native connection generation"
     );
     assert!(subscription.is_none());
-}
-
-#[derive(Default)]
-struct MemoryTransport {
-    incoming: VecDeque<Receive>,
-    outgoing: Vec<Vec<u8>>,
-    limits: Vec<usize>,
-}
-impl BinaryTransport for MemoryTransport {
-    fn receive(&mut self, max_bytes: usize) -> Result<Receive, String> {
-        self.limits.push(max_bytes);
-        Ok(self.incoming.pop_front().unwrap_or(Receive::Closed))
-    }
-    fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.outgoing.push(bytes);
-        Ok(())
-    }
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[test]
-fn registry_roundtrip_uses_only_an_owned_binary_transport() {
-    let request = wire::message(Kind::Registry, 44, 0, Value::Struct(vec![])).unwrap();
-    let mut transport = MemoryTransport {
-        incoming: [
-            Receive::Control,
-            Receive::Idle,
-            Receive::Binary(request),
-            Receive::Closed,
-        ]
-        .into_iter()
-        .collect(),
-        ..MemoryTransport::default()
-    };
-    connection(
-        &mut transport,
-        PipeWireWorker::for_test(),
-        false,
-        &SharedObservations::new("absent-test".into()),
-    )
-    .unwrap();
-    assert_eq!(transport.outgoing.len(), 3);
-    let hello = bridge_protocol::decode(&transport.outgoing[0], wire::MAX_REPLY).unwrap();
-    assert_eq!(hello.header.kind, Kind::Hello);
-    let fields = wire::fields(hello.payload).unwrap();
-    assert!(matches!(fields[1], Value::Bool(true)));
-    let initial = bridge_protocol::decode(&transport.outgoing[1], wire::MAX_REPLY).unwrap();
-    let response = bridge_protocol::decode(&transport.outgoing[2], wire::MAX_REPLY).unwrap();
-    assert_eq!(initial.header.kind, Kind::Registry);
-    assert_eq!(response.header.kind, Kind::Registry);
-    assert_eq!(response.header.request_id, 44);
-    assert_eq!(response.payload, initial.payload);
-    assert_eq!(
-        transport.limits,
-        vec![Endpoint::Events { full: false }.max_request(); 4]
-    );
-}
-
-#[test]
-fn service_rejects_oversized_input_even_if_an_adapter_violates_its_bound() {
-    let mut transport = MemoryTransport {
-        incoming: [Receive::Binary(vec![
-            0;
-            Endpoint::Events { full: false }
-                .max_request()
-                + 1
-        ])]
-        .into_iter()
-        .collect(),
-        ..MemoryTransport::default()
-    };
-    let result = connection(
-        &mut transport,
-        PipeWireWorker::for_test(),
-        false,
-        &SharedObservations::new("absent-test".into()),
-    );
-    assert_eq!(
-        result.unwrap_err(),
-        "binary request exceeds service byte budget"
-    );
-    assert_eq!(transport.outgoing.len(), 2);
 }

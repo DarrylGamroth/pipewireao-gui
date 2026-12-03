@@ -1,15 +1,11 @@
 //! Opt-in socket/native-worker failure acceptance on a daemon owned by this test.
 use super::*;
-use crate::{
-    observation::SharedObservations,
-    pipewire_worker::{ConnectionStatus, NodeSnapshot, PipeWireWorker},
-    service::{BinaryTransport, POLL, Receive, connection_for},
-};
+use crate::service::POLL;
 use pipewire::spa;
 use pipewireao_gui::{
     bridge_protocol::Header,
     client::{LocalRequestId, PropertyKey, PropertyValue, RequestStage},
-    engineering::{Event, Request as EngineeringRequest},
+    engineering::{Event, FULL_PROTOCOL, Request as EngineeringRequest},
 };
 use std::{
     path::Path,
@@ -145,74 +141,138 @@ impl Drop for PrivateDaemon {
     }
 }
 
+fn engineering_bridge(daemon: &PrivateDaemon) -> Bridge {
+    let mut config = test_config("127.0.0.1:0".parse().unwrap());
+    config.origin = None;
+    config.token = None;
+    config.service.remote.clone_from(&daemon.remote);
+    config.service.allow_engineering_controls = true;
+    Bridge::configured(config).unwrap()
+}
+
 struct EventsClient {
-    socket: Option<WebSocket<TcpStream>>,
-    server: Option<thread::JoinHandle<Result<(), String>>>,
+    socket: WebSocket<TcpStream>,
     generation: u64,
-    node: NodeSnapshot,
+    node: u32,
+    serial: u64,
+    info_revision: u64,
+    props_revision: u64,
 }
 
 impl EventsClient {
-    fn connect(remote: &str, name: &str) -> Self {
-        let worker = PipeWireWorker::start(Arc::new(|| {}), remote.into()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let (generation, node) = loop {
-            let snapshot = worker.snapshot();
-            if snapshot.connection_status == ConnectionStatus::Connected
-                && let Some(node) = snapshot.nodes.iter().find(|node| {
-                    node.name == name
-                        && node.prop_info_revision > 0
-                        && node.props_revision > 0
-                        && node.property_error.is_none()
-                })
-                && node.prop_info.iter().any(|(_, bytes)| {
-                    crate::native_property::parse_prop_info(bytes).is_ok_and(|info| {
-                        info.writable && info.key == PropertyKey::Id(spa::sys::SPA_PROP_clockId)
-                    })
-                })
-            {
-                break (snapshot.generation, node.clone());
-            }
-            assert!(
-                Instant::now() < deadline,
-                "native metadata not ready: {snapshot:?}"
-            );
-            thread::sleep(POLL);
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let remote = remote.to_owned();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(POLL)).unwrap();
-            stream
-                .set_write_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
-            let mut socket = tungstenite::accept(stream).unwrap();
-            // Returning from connection_for drops and joins this exact worker
-            // before this thread can complete.
-            connection_for(
-                &mut socket,
-                worker,
-                false,
-                &SharedObservations::new(remote),
-                true,
-            )
-        });
+    fn connect(bridge: &Bridge, name: &str) -> Self {
+        let address = bridge.address();
+        let mut request = format!("ws://{address}/events")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", FULL_PROTOCOL.parse().unwrap());
         let stream = TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(35)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         stream
             .set_write_timeout(Some(Duration::from_secs(1)))
             .unwrap();
-        let (socket, _) =
-            tungstenite::client::client(format!("ws://{address}/events"), stream).unwrap();
+        let (mut socket, response) = tungstenite::client::client(request, stream).unwrap();
+        assert_eq!(response.headers()["Sec-WebSocket-Protocol"], FULL_PROTOCOL);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // Registry revisions can advance before the first writable PropInfo
+        // arrives. Confirm the advertisement on the socket that will write.
+        let (generation, node, serial, info_revision, props_revision) = loop {
+            assert!(Instant::now() < deadline, "metadata for {name} not ready");
+            let Message::Binary(bytes) = socket.read().unwrap() else {
+                panic!("expected observation data before socket close");
+            };
+            let message = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
+            match message.header.kind {
+                Kind::Registry => {
+                    let fields = wire::fields(message.payload).unwrap();
+                    let [_, _, _, Value::Struct(nodes), ..] = fields.as_slice() else {
+                        panic!("expected a registry snapshot");
+                    };
+                    for row in nodes {
+                        let Value::Struct(row) = row else { continue };
+                        let [
+                            Value::Id(node),
+                            Value::Long(serial),
+                            Value::String(node_name),
+                            ..,
+                        ] = row.as_slice()
+                        else {
+                            continue;
+                        };
+                        if node_name == name {
+                            let request = wire::message(
+                                Kind::Parameters,
+                                1,
+                                message.header.generation,
+                                Value::Struct(vec![
+                                    Value::Id(*node),
+                                    Value::Long(*serial),
+                                    wire::id(spa::sys::SPA_PARAM_PropInfo),
+                                ]),
+                            )
+                            .unwrap();
+                            socket.send(Message::Binary(request.into())).unwrap();
+                            break;
+                        }
+                    }
+                }
+                Kind::Parameters => {
+                    assert_eq!(message.header.request_id, 1);
+                    let fields = wire::fields(message.payload).unwrap();
+                    let [
+                        Value::Id(node),
+                        Value::Long(serial),
+                        Value::Long(info),
+                        Value::Long(props),
+                        _,
+                        Value::Struct(records),
+                    ] = fields.as_slice()
+                    else {
+                        panic!("expected an observed parameter catalog");
+                    };
+                    let writable = records.iter().any(|record| {
+                        let Value::Struct(fields) = record else {
+                            return false;
+                        };
+                        let [_, Value::Bytes(bytes)] = fields.as_slice() else {
+                            return false;
+                        };
+                        crate::native_property::parse_prop_info(bytes).is_ok_and(|info| {
+                            info.writable && info.key == PropertyKey::Id(spa::sys::SPA_PROP_clockId)
+                        })
+                    });
+                    if writable && *props != 0 {
+                        break (
+                            message.header.generation,
+                            node.0,
+                            *serial as u64,
+                            *info as u64,
+                            *props as u64,
+                        );
+                    }
+                }
+                Kind::Hello => {}
+                _ => panic!(
+                    "unexpected reply during engineering setup: {:?}",
+                    message.header
+                ),
+            }
+        };
+        socket
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(35)))
+            .unwrap();
         let mut client = Self {
-            socket: Some(socket),
-            server: Some(server),
+            socket,
             generation,
             node,
+            serial,
+            info_revision,
+            props_revision,
         };
         client.send(1, EngineeringRequest::Enable(true));
         assert_eq!(client.event(1), Event::Enabled(true));
@@ -230,20 +290,16 @@ impl EventsClient {
             wire::MAX_REQUEST,
         )
         .unwrap();
-        self.socket
-            .as_mut()
-            .unwrap()
-            .send(Message::Binary(bytes.into()))
-            .unwrap();
+        self.socket.send(Message::Binary(bytes.into())).unwrap();
     }
 
     fn property(&self, request: u64) -> EngineeringRequest {
         EngineeringRequest::SetProperty {
             request: LocalRequestId(request),
-            node: self.node.id,
-            serial: self.node.object_serial.unwrap(),
-            info_revision: self.node.prop_info_revision,
-            props_revision: self.node.props_revision,
+            node: self.node,
+            serial: self.serial,
+            info_revision: self.info_revision,
+            props_revision: self.props_revision,
             key: PropertyKey::Id(spa::sys::SPA_PROP_clockId),
             value: PropertyValue::String("monotonic".into()),
         }
@@ -251,7 +307,7 @@ impl EventsClient {
 
     fn event(&mut self, id: u64) -> Event {
         loop {
-            let Message::Binary(bytes) = self.socket.as_mut().unwrap().read().unwrap() else {
+            let Message::Binary(bytes) = self.socket.read().unwrap() else {
                 panic!("expected engineering event before socket close")
             };
             let reply = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
@@ -262,27 +318,42 @@ impl EventsClient {
         }
     }
 
-    fn expect_retired(&mut self) {
-        let retirement_deadline = Instant::now() + Duration::from_secs(5);
-        while !self.server.as_ref().unwrap().is_finished() {
-            assert!(
-                Instant::now() < retirement_deadline,
-                "native worker did not retire"
-            );
-            thread::sleep(POLL);
-        }
-        let result = self.server.take().unwrap().join().unwrap().unwrap_err();
-        assert!(result.contains("connection retired without replay"));
-        // The retired socket cannot carry another request or a replay receipt.
-        assert!(self.socket.as_mut().unwrap().read().is_err());
+    fn expect_submitted(&mut self, id: u64, request: u64) {
+        let event = self.event(id);
+        assert_eq!(
+            event,
+            Event::Stage {
+                request: LocalRequestId(request),
+                stage: RequestStage::Submitted,
+            }
+        );
     }
-}
 
-impl Drop for EventsClient {
-    fn drop(&mut self) {
-        drop(self.socket.take());
-        if let Some(server) = self.server.take() {
-            let _ = server.join();
+    fn expect_retired(&mut self) {
+        self.socket
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "native worker did not retire");
+            // The web driver sends its close only after awaiting native cleanup.
+            match self
+                .socket
+                .read()
+                .expect("WebSocket closed before retirement")
+            {
+                Message::Close(_) => return,
+                Message::Binary(bytes) => {
+                    let message = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
+                    assert_eq!(
+                        message.header.kind,
+                        Kind::Registry,
+                        "unexpected message after unknown outcome"
+                    );
+                }
+                message => panic!("unexpected message after unknown outcome: {message:?}"),
+            }
         }
     }
 }
@@ -295,20 +366,15 @@ fn stalled_native_readback_retires_socket_worker_before_second_client_admission(
         .expect("explicit native SDK required; no existing daemon is used");
     assert!(Path::new(&sdk).is_absolute(), "SDK path must be absolute");
     let mut daemon = PrivateDaemon::start(Path::new(&sdk), None);
-    let mut first = EventsClient::connect(&daemon.remote, "engineering-test-node");
-    let mut second = EventsClient::connect(&daemon.remote, "engineering-test-node");
+    let bridge = engineering_bridge(&daemon);
+    let mut first = EventsClient::connect(&bridge, "engineering-test-node");
+    let mut second = EventsClient::connect(&bridge, "engineering-test-node");
     // This guard resumes the daemon before clients unwind, even if a worker
     // teardown assertion fails while the daemon is stopped.
     let paused = daemon.pause();
 
     first.send(2, first.property(101));
-    assert!(matches!(
-        first.event(2),
-        Event::Stage {
-            request: LocalRequestId(101),
-            stage: RequestStage::Submitted
-        }
-    ));
+    first.expect_submitted(2, 101);
     second.send(2, second.property(201));
     assert!(matches!(second.event(2), Event::Rejected {
         request: Some(LocalRequestId(201)), reason
@@ -322,13 +388,7 @@ fn stalled_native_readback_retires_socket_worker_before_second_client_admission(
     // A's exact native worker has joined. B's existing native identity and its
     // own deliberate new correlation can now acquire process-wide admission.
     second.send(3, second.property(202));
-    assert!(matches!(
-        second.event(3),
-        Event::Stage {
-            request: LocalRequestId(202),
-            stage: RequestStage::Submitted
-        }
-    ));
+    second.expect_submitted(3, 202);
     drop(paused);
     assert!(matches!(
         second.event(3),
@@ -384,17 +444,12 @@ fn source_removal_and_metadata_change_retire_engineering_before_readback() {
     ] {
         let writes = directory.path().join(scenario);
         let daemon = PrivateDaemon::start(sdk, Some((&fixture, scenario, &writes)));
-        let mut client = EventsClient::connect(&daemon.remote, "engineering-fault-node");
-        let mut survivor = EventsClient::connect(&daemon.remote, "engineering-test-node");
+        let bridge = engineering_bridge(&daemon);
+        let mut client = EventsClient::connect(&bridge, "engineering-fault-node");
+        let mut survivor = EventsClient::connect(&bridge, "engineering-test-node");
 
         client.send(2, client.property(101));
-        assert!(matches!(
-            client.event(2),
-            Event::Stage {
-                request: LocalRequestId(101),
-                stage: RequestStage::Submitted
-            }
-        ));
+        client.expect_submitted(2, 101);
         let outcome = client.event(2);
         assert!(
             matches!(
@@ -410,13 +465,7 @@ fn source_removal_and_metadata_change_retire_engineering_before_readback() {
         client.expect_retired();
 
         survivor.send(2, survivor.property(201));
-        assert!(matches!(
-            survivor.event(2),
-            Event::Stage {
-                request: LocalRequestId(201),
-                stage: RequestStage::Submitted
-            }
-        ));
+        survivor.expect_submitted(2, 201);
         assert!(matches!(
             survivor.event(2),
             Event::Stage {
@@ -435,37 +484,5 @@ fn source_removal_and_metadata_change_retire_engineering_before_readback() {
         println!(
             "{scenario}: {outcome:?}; original write counted once and second client read back"
         );
-    }
-}
-
-impl BinaryTransport for WebSocket<TcpStream> {
-    fn receive(&mut self, max_bytes: usize) -> Result<Receive, String> {
-        match self.read() {
-            Ok(Message::Binary(bytes)) if bytes.len() <= max_bytes => {
-                Ok(Receive::Binary(bytes.to_vec()))
-            }
-            Ok(Message::Binary(_)) => Err("binary request exceeds transport byte budget".into()),
-            Ok(Message::Close(_)) => Ok(Receive::Closed),
-            Ok(Message::Ping(_) | Message::Pong(_)) => {
-                self.flush().map_err(|error| error.to_string())?;
-                Ok(Receive::Control)
-            }
-            Ok(_) => Err("only binary application messages are supported".into()),
-            Err(tungstenite::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                Ok(Receive::Idle)
-            }
-            Err(_) => Ok(Receive::Closed),
-        }
-    }
-    fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        WebSocket::send(self, Message::Binary(bytes.into())).map_err(|error| error.to_string())
-    }
-    fn close(&mut self) -> Result<(), String> {
-        WebSocket::close(self, None).map_err(|error| error.to_string())
     }
 }
