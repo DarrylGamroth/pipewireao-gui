@@ -3,7 +3,7 @@
 use super::{Batch, Endpoint, Service, profile, sample_bytes, sample_metadata};
 use crate::{
     backend::{ObservationSession, SampleDelivery, SampleSubscription},
-    pipewire_worker::GraphSnapshot,
+    pipewire_worker::{GraphSnapshot, NativeNotifier},
     wire,
 };
 use pipewire::spa::pod::Value;
@@ -28,9 +28,12 @@ impl Observation {
         endpoint: Endpoint,
         service: &Service,
         full: bool,
+        notify: NativeNotifier,
     ) -> Result<(Self, Vec<u8>), String> {
         let profile = profile(full);
-        let session = service.backend.observation_session(profile)?;
+        let session = service
+            .backend
+            .observation_session_with_notifier(profile, notify)?;
         let snapshot = session.raw_snapshot()?;
         let hello = wire::message(
             Kind::Hello,
@@ -94,6 +97,9 @@ impl Observation {
         if self.session.expired() {
             batch.terminal = Some("sample acknowledgement timed out".into());
         }
+        // Active samples can change on a shared reader. Engineering readback
+        // has its own deadline even when the native connection is quiet.
+        batch.poll_on_timer = self.subscription.is_some() || self.session.engineering_pending();
         Ok(batch)
     }
 

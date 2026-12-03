@@ -13,7 +13,7 @@ use crate::{
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::{Sink, SinkExt, StreamExt};
 use std::{sync::Arc, time::Duration};
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -27,8 +27,10 @@ pub(crate) async fn serve(
 ) -> Result<(), String> {
     // Startup may wait for native initialization. Do not cancel this await:
     // ownership of the resulting session must reach the destructor below.
+    let native_changed = Arc::new(Notify::new());
+    let notify = Arc::clone(&native_changed);
     let (service, opened) = tokio::task::spawn_blocking(move || {
-        let opened = Native::open(endpoint, &service);
+        let opened = Native::open(endpoint, &service, notify);
         (service, opened)
     })
     .await
@@ -37,7 +39,16 @@ pub(crate) async fn serve(
     let (result, mut socket) = match opened {
         Ok((opened, hello)) => {
             native = Some(opened);
-            match run(endpoint, &mut native, &mut socket, &stop, hello).await {
+            match run(
+                endpoint,
+                &mut native,
+                &mut socket,
+                &stop,
+                &native_changed,
+                hello,
+            )
+            .await
+            {
                 Ok(()) => (Ok(()), Some(socket)),
                 Err(ConnectionError::Other(error)) => (Err(error), Some(socket)),
                 // A canceled sample send may have queued a partial frame. Closing
@@ -147,6 +158,7 @@ async fn run(
     native: &mut Option<Native>,
     socket: &mut WebSocket,
     stop: &CancellationToken,
+    native_changed: &Notify,
     hello: Option<Vec<u8>>,
 ) -> Result<(), ConnectionError> {
     if let Some(hello) = hello {
@@ -167,7 +179,8 @@ async fn run(
             biased;
             _ = stop.cancelled() => return Ok(()),
             message = socket.next() => Some(message),
-            _ = tokio::time::sleep(service::POLL) => None,
+            _ = tokio::time::sleep(service::POLL), if batch.poll_on_timer => None,
+            _ = native_changed.notified(), if !batch.poll_on_timer => None,
         };
         if let Some(incoming) = incoming {
             match incoming {
@@ -252,7 +265,11 @@ enum Native {
 }
 
 impl Native {
-    fn open(endpoint: Endpoint, service: &Service) -> Result<(Self, Option<Vec<u8>>), String> {
+    fn open(
+        endpoint: Endpoint,
+        service: &Service,
+        native_changed: Arc<Notify>,
+    ) -> Result<(Self, Option<Vec<u8>>), String> {
         if !service.supports(endpoint) {
             return Err("Service endpoint unavailable".into());
         }
@@ -272,14 +289,20 @@ impl Native {
                 None,
             )),
             Endpoint::Events { full } | Endpoint::Samples { full } => {
-                let (observation, hello) = Observation::open(endpoint, service, full)?;
+                // One retained permit covers publications between taking the
+                // snapshot and starting the next wait.
+                let notify = Arc::new(move || native_changed.notify_one());
+                let (observation, hello) = Observation::open(endpoint, service, full, notify)?;
                 Ok((Self::Observation(Box::new(observation)), Some(hello)))
             }
         }
     }
 
     fn poll(&mut self) -> Result<Batch, String> {
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            poll_on_timer: true,
+            ..Batch::default()
+        };
         match self {
             Self::Sessions(_) => {}
             Self::Management(session) => {

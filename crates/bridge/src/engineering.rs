@@ -50,6 +50,10 @@ impl EngineeringSession {
             needs_teardown: false,
         }
     }
+    pub(crate) fn has_pending_request(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The server must deliver final outcomes, then drop/join the exact native
     /// worker. Uncertain admission is never released while that worker is alive.
     pub fn needs_teardown(&self) -> bool {

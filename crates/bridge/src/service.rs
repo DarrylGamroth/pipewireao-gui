@@ -14,6 +14,7 @@ pub(crate) mod observation;
 pub(crate) struct Batch {
     pub(crate) messages: Vec<Vec<u8>>,
     pub(crate) terminal: Option<String>,
+    pub(crate) poll_on_timer: bool,
 }
 
 /// Protocol identifier for the restricted read-only observation endpoints.

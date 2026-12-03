@@ -95,7 +95,15 @@ impl super::Backend {
     /// Open one native connection for discovery, observation admission, and engineering.
     /// Engineering requires host permission and an explicit Enable request.
     pub fn observation_session(&self, profile: Profile) -> Result<ObservationSession, String> {
-        let worker = PipeWireWorker::start(Arc::new(|| {}), self.config.remote.clone())?;
+        self.observation_session_with_notifier(profile, Arc::new(|| {}))
+    }
+
+    pub(crate) fn observation_session_with_notifier(
+        &self,
+        profile: Profile,
+        notify: pipewire_worker::NativeNotifier,
+    ) -> Result<ObservationSession, String> {
+        let worker = PipeWireWorker::start(notify, self.config.remote.clone())?;
         Ok(ObservationSession::with_engineering(
             worker,
             Arc::clone(&self.observations),
@@ -254,6 +262,10 @@ impl ObservationSession {
         }
         events
     }
+    pub(crate) fn engineering_pending(&self) -> bool {
+        self.engineering.has_pending_request()
+    }
+
     /// Whether native uncertainty has retired this session without replay.
     pub fn needs_teardown(&self) -> bool {
         self.worker.is_none() || self.engineering.needs_teardown()
