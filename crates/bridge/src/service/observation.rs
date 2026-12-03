@@ -131,7 +131,25 @@ impl Observation {
     }
 
     pub(crate) fn request(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        let request = bridge_protocol::decode(bytes, wire::MAX_REQUEST)?;
+        self.request_message(bridge_protocol::decode(bytes, wire::MAX_REQUEST)?)
+    }
+
+    pub(crate) fn try_acknowledge(&mut self, bytes: &[u8]) -> Option<Result<Vec<Vec<u8>>, String>> {
+        // An acknowledgement contains only the envelope and an empty POD Struct.
+        // Keep variable-sized decoding and native requests on the blocking pool.
+        if !self.sample_path
+            || bytes.len() != bridge_protocol::HEADER_LEN + size_of::<pipewire::spa::sys::spa_pod>()
+        {
+            return None;
+        }
+        let request = bridge_protocol::decode(bytes, wire::MAX_REQUEST).ok()?;
+        (request.header.kind == Kind::Ack).then(|| self.request_message(request))
+    }
+
+    fn request_message(
+        &mut self,
+        request: bridge_protocol::Message<'_>,
+    ) -> Result<Vec<Vec<u8>>, String> {
         let generation = self.generation;
         let id = request.header.request_id;
         let reply = if request.header.kind == Kind::Engineering && self.full && !self.sample_path {
@@ -306,4 +324,64 @@ fn error_message(id: u64, generation: u64, detail: String) -> Result<Vec<u8>, St
         generation,
         Value::Struct(vec![Value::String(detail)]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{observation::SharedObservations, pipewire_worker::PipeWireWorker};
+
+    #[test]
+    fn inline_acknowledgements_keep_request_validation() {
+        let session = ObservationSession::from_worker(
+            PipeWireWorker::for_test(),
+            Arc::new(SharedObservations::new("test".into())),
+            profile(true),
+        );
+        let generation = 11;
+        let mut observation = Observation {
+            registry_changes: session.registry_changes().unwrap(),
+            session,
+            subscription: None,
+            generation,
+            published: None,
+            sample_path: true,
+            full: true,
+        };
+
+        for (epoch, expected) in [
+            (generation, "Unexpected sample acknowledgement"),
+            (generation + 1, "stale native connection generation"),
+        ] {
+            let request = wire::message(Kind::Ack, 1, epoch, Value::Struct(vec![])).unwrap();
+            let reply = observation.try_acknowledge(&request).unwrap().unwrap();
+            assert_eq!(
+                reply,
+                vec![error_message(1, generation, expected.into()).unwrap()]
+            );
+        }
+
+        let mut malformed = wire::message(Kind::Ack, 2, generation, Value::Struct(vec![])).unwrap();
+        malformed[bridge_protocol::HEADER_LEN..].fill(0);
+        assert_eq!(
+            observation.try_acknowledge(&malformed).unwrap().unwrap(),
+            observation.request(&malformed).unwrap()
+        );
+        assert!(
+            observation
+                .try_acknowledge(&malformed[..bridge_protocol::HEADER_LEN - 1])
+                .is_none()
+        );
+        malformed[0] = 0;
+        assert!(observation.try_acknowledge(&malformed).is_none());
+        assert!(observation.request(&malformed).is_err());
+
+        for (kind, fields) in [(Kind::Registry, vec![]), (Kind::Ack, vec![Value::Int(1)])] {
+            let request = wire::message(kind, 3, generation, Value::Struct(fields)).unwrap();
+            assert!(observation.try_acknowledge(&request).is_none());
+        }
+        observation.sample_path = false;
+        let request = wire::message(Kind::Ack, 4, generation, Value::Struct(vec![])).unwrap();
+        assert!(observation.try_acknowledge(&request).is_none());
+    }
 }

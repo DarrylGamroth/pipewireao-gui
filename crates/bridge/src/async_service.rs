@@ -195,8 +195,19 @@ async fn run(
                             .to_owned()
                             .into());
                     }
-                    let bytes = bytes.to_vec();
-                    let messages = operation(native, move |native| native.request(&bytes)).await?;
+                    let acknowledgement = match native {
+                        Some(Native::Observation(observation)) => {
+                            observation.try_acknowledge(&bytes)
+                        }
+                        _ => None,
+                    };
+                    let messages = match acknowledgement {
+                        Some(result) => result?,
+                        None => {
+                            let bytes = bytes.to_vec();
+                            operation(native, move |native| native.request(&bytes)).await?
+                        }
+                    };
                     for message in messages {
                         send(socket, stop, message, None).await?;
                     }
