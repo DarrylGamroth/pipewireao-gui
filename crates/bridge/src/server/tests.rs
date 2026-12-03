@@ -697,7 +697,10 @@ fn selected_session_uses_websocket_credentials() {
         };
         sessions::decode_response(&bytes).unwrap()
     };
-    let generation = read(&mut socket).generation;
+    let hello = read(&mut socket);
+    assert_eq!(hello.id, 0);
+    assert_eq!(hello.event, sessions::Event::Ready);
+    let generation = hello.generation;
     let submit = |socket: &mut tungstenite::WebSocket<TcpStream>, id, action| {
         let bytes = sessions::encode_request(&sessions::Request {
             generation,
@@ -706,7 +709,10 @@ fn selected_session_uses_websocket_credentials() {
         })
         .unwrap();
         socket.send(Message::Binary(bytes.into())).unwrap();
-        read(socket).event
+        let reply = read(socket);
+        assert_eq!(reply.generation, generation);
+        assert_eq!(reply.id, id);
+        reply.event
     };
     let sessions::Event::Choices { choices, .. } =
         submit(&mut socket, 1, sessions::Action::Refresh)
@@ -726,7 +732,46 @@ fn selected_session_uses_websocket_credentials() {
     ) else {
         panic!("Expected a selected attachment");
     };
-    let endpoint = sessions::endpoint("/events", Some(&selection.attachment)).unwrap();
+    socket
+        .send(Message::Ping(b"session picker".as_slice().into()))
+        .unwrap();
+    assert!(
+        matches!(socket.read().unwrap(), Message::Pong(bytes) if bytes.as_ref() == b"session picker")
+    );
+    let sessions::Event::Choices {
+        choices: refreshed, ..
+    } = submit(&mut socket, 3, sessions::Action::Refresh)
+    else {
+        panic!("Expected refreshed session choices");
+    };
+    assert_eq!(refreshed, choices);
+    let sessions::Event::Selected {
+        selection: replacement,
+    } = submit(
+        &mut socket,
+        4,
+        sessions::Action::Select {
+            choice_id: *id,
+            current_attachment: Some(selection.attachment.clone()),
+        },
+    )
+    else {
+        panic!("Expected a replacement attachment");
+    };
+    assert_ne!(replacement.attachment, selection.attachment);
+    assert_eq!(
+        submit(
+            &mut socket,
+            5,
+            sessions::Action::Release {
+                attachment: selection.attachment.clone()
+            },
+        ),
+        sessions::Event::Released {
+            attachment: selection.attachment
+        },
+    );
+    let endpoint = sessions::endpoint("/events", Some(&replacement.attachment)).unwrap();
     let protocol = pipewireao_gui::engineering::FULL_PROTOCOL;
     let (mut events, _) = connect(&endpoint, &format!("{protocol}, token.{token}")).unwrap();
     assert!(matches!(events.read().unwrap(), Message::Binary(_)));
@@ -737,7 +782,7 @@ fn selected_session_uses_websocket_credentials() {
 
     let mut http = TcpStream::connect(address).unwrap();
     http.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let resource = sessions::endpoint("/view-config.yaml", Some(&selection.attachment)).unwrap();
+    let resource = sessions::endpoint("/view-config.yaml", Some(&replacement.attachment)).unwrap();
     write!(
         http,
         "GET {resource} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n"

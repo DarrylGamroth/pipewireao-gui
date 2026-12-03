@@ -156,7 +156,12 @@ async fn run(
         if stop.is_cancelled() {
             return Ok(());
         }
-        let batch = operation(native, Native::poll).await?;
+        let batch = if endpoint == Endpoint::Sessions {
+            // Discovery and selection return their replies directly from request().
+            Batch::default()
+        } else {
+            operation(native, Native::poll).await?
+        };
         for message in batch.messages {
             send(socket, stop, message, None).await?;
         }
