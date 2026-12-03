@@ -586,6 +586,102 @@ mod tests {
     }
 
     #[test]
+    fn port_and_link_details_navigate_to_the_observed_objects() {
+        use crate::client::{LinkSnapshot, PortDirection, PortSnapshot};
+        let mut snapshot = ClientSnapshot {
+            connection_generation: Some(ConnectionGeneration(1)),
+            nodes: vec![node(1, 10, "Source"), node(1, 11, "Sink")],
+            ports: vec![
+                PortSnapshot {
+                    id: 20,
+                    node_id: 10,
+                    name: "samples".into(),
+                    direction: PortDirection::Output,
+                    object_serial: Some(120),
+                },
+                PortSnapshot {
+                    id: 21,
+                    node_id: 11,
+                    name: "input".into(),
+                    direction: PortDirection::Input,
+                    object_serial: None,
+                },
+            ],
+            links: vec![LinkSnapshot {
+                id: 30,
+                output_node_id: 10,
+                output_port_id: 20,
+                input_node_id: 11,
+                input_port_id: 21,
+                state: "active".into(),
+                object_serial: Some(130),
+            }],
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let render = |snapshot: &ClientSnapshot, selection: &mut Option<Selection>, events| {
+            context.run_test_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| details::show(ui, snapshot, selection));
+                },
+            )
+        };
+        let position = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, label))
+        };
+        let click = |pos| {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            events
+        };
+
+        let mut selection = Selection::port(&snapshot, 20);
+        render(&snapshot, &mut selection, vec![]);
+        let output = render(&snapshot, &mut selection, vec![]);
+        assert!(position(&output, "Port details").is_some());
+        assert!(position(&output, "120").is_some());
+        let link = position(&output, "30 · Source to Sink · active").unwrap();
+        render(&snapshot, &mut selection, click(link));
+        assert_eq!(selection, Selection::link(&snapshot, 30));
+        let output = render(&snapshot, &mut selection, vec![]);
+        assert!(position(&output, "Link details").is_some());
+        assert!(position(&output, "130").is_some());
+        let sink = position(&output, "input (21)").unwrap();
+        render(&snapshot, &mut selection, click(sink));
+        assert_eq!(selection, Selection::port(&snapshot, 21));
+
+        snapshot.links.clear();
+        let output = render(&snapshot, &mut selection, vec![]);
+        assert!(
+            position(
+                &output,
+                "No PipeWire links. Parameter data may be bound by the owner."
+            )
+            .is_some()
+        );
+        render(
+            &snapshot,
+            &mut selection,
+            click(position(&output, "Sink").unwrap()),
+        );
+        assert_eq!(selection, snapshot.nodes[1].identity.map(Selection::Node));
+    }
+
+    #[test]
     fn unused_ports_are_visible_in_both_views_until_compact_mode_is_selected() {
         use crate::client::{PortDirection, PortSnapshot};
         let snapshot = ClientSnapshot {

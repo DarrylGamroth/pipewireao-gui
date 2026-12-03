@@ -10,6 +10,8 @@
 #![allow(missing_docs)]
 
 #[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
 mod test_ui;
 
 pub mod actuator_layout;
