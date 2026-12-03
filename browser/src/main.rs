@@ -654,7 +654,7 @@ impl PipeWireAoApp {
         ) {
             Ok(adapter) => {
                 self.rtc_adapter = Some(adapter);
-                self.rtc_diagnostic = Some("Verifying the configured native RTC session…".into());
+                self.rtc_diagnostic = None;
             }
             Err(error) => self.rtc_diagnostic = Some(error),
         }
@@ -1445,6 +1445,7 @@ impl eframe::App for PipeWireAoApp {
             self.show_workstation_menu(ui);
             self.show_connection_dialog(ui.ctx());
             let observation = self.client_model.snapshot();
+            let rtc = self.rtc_model.snapshot_ref();
             pipewireao_gui::workstation_menu::show_status_bar(
                 ui,
                 self.workspace_notice.as_deref(),
@@ -1456,9 +1457,10 @@ impl eframe::App for PipeWireAoApp {
                 |ui| {
                     pipewireao_gui::view_panel::show_connection_status(
                         ui,
-                        self.rtc_model.snapshot_ref(),
+                        rtc,
                         self.rtc_selected.as_ref(),
                         observation,
+                        self.rtc_adapter.is_some() && !rtc.connected,
                     );
                     if self.direct_engineering_access {
                         ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");

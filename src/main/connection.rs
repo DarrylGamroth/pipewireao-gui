@@ -169,6 +169,7 @@ impl PipeWireAoApp {
             &self.rtc_model.snapshot(),
             self.rtc_selected_session.as_ref(),
             self.client_model.snapshot(),
+            self.rtc_attach_pending,
         );
     }
 }

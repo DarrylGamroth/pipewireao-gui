@@ -270,6 +270,9 @@ fn connection_status_uses_owner_evidence_independently_of_pipewire() {
     let mut app = app(false);
     let context = egui::Context::default();
     assert_connection_status(&app, &context, "Disconnected", "Disconnected");
+    app.rtc_attach_pending = true;
+    assert_connection_status(&app, &context, "Verifying…", "Disconnected");
+    app.rtc_attach_pending = false;
     let generation = app.rtc_model.connect();
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
     assert_connection_status(&app, &context, "Querying status…", "Disconnected");

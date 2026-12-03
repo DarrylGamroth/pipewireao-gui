@@ -61,6 +61,7 @@ pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option
             action = Some(Action::Connection);
         }
     });
+    ui.separator();
     action
 }
 

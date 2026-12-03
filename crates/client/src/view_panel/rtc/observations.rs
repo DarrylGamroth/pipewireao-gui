@@ -12,8 +12,11 @@ pub fn show_connection_status(
     rtc: &RtcSnapshot,
     selected: Option<&RtcSelectedSession>,
     observation: &ClientSnapshot,
+    verifying: bool,
 ) {
-    let status = if !rtc.connected {
+    let status = if verifying {
+        "Verifying…"
+    } else if !rtc.connected {
         "Disconnected"
     } else if rtc.fresh_status {
         rtc.state.map_or("State unknown", state_label)
@@ -28,11 +31,12 @@ pub fn show_connection_status(
     };
     ui.weak("RTC");
     let status = egui::RichText::new(status);
-    let status = if rtc.connected && rtc.fresh_status && rtc.state == Some(RtcState::Fault) {
-        status.color(ui.visuals().error_fg_color)
-    } else {
-        status
-    };
+    let status =
+        if !verifying && rtc.connected && rtc.fresh_status && rtc.state == Some(RtcState::Fault) {
+            status.color(ui.visuals().error_fg_color)
+        } else {
+            status
+        };
     ui.add(egui::Label::new(status).truncate())
         .on_hover_text(format!(
             "Last observed RTC session: {}\nConnection generation: {}",

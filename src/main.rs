@@ -494,7 +494,6 @@ impl PipeWireAoApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let action = self.show_workspace_menu(ui);
             self.apply_menu_action(ui.ctx(), action);
-            ui.separator();
             self.show_workspace_status(ui);
             ui.separator();
             if !self.workspace_layout.is_open() {
