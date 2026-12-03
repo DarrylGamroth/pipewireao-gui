@@ -419,21 +419,43 @@ impl SampleSubscription {
     }
     /// Check source retirement and occupied-credit deadlines without delivering a sample.
     pub fn validate(&mut self) -> Result<(), String> {
-        self.current_sample(Instant::now()).map(|_| ())
+        self.current_sample(Instant::now(), None).map(|_| ())
     }
-    fn current_sample(&mut self, now: Instant) -> Result<Option<Arc<SampleSnapshot>>, String> {
+    pub(crate) fn changes(&mut self) -> &mut tokio::sync::watch::Receiver<()> {
+        self.observation.changes()
+    }
+
+    pub(crate) fn next_wake(&self, now: Instant) -> Option<Instant> {
+        let credit = self.credit.0.lock().unwrap_or_else(|p| p.into_inner());
+        credit
+            .outstanding
+            .map(|(_, deadline)| deadline)
+            .or_else(|| (self.next_delivery > now).then_some(self.next_delivery))
+    }
+
+    fn current_sample(
+        &mut self,
+        now: Instant,
+        snapshot: Option<&pipewire_worker::GraphSnapshot>,
+    ) -> Result<Option<Arc<SampleSnapshot>>, String> {
         if self.retired {
             return Err("Sample subscription is retired".into());
         }
-        let validation = self
-            .worker
-            .upgrade()
-            .ok_or_else(|| "Native observation session is retired".to_owned())
-            .and_then(|worker| {
-                let snapshot = worker.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
-                admit_subscription(&snapshot, self.profile, &self.request)?;
-                self.observation.verify_context(&snapshot)
-            });
+        let validate = |snapshot: &pipewire_worker::GraphSnapshot| {
+            admit_subscription(snapshot, self.profile, &self.request)?;
+            self.observation.verify_context(snapshot)
+        };
+        let validation = match snapshot {
+            Some(snapshot) => validate(snapshot),
+            None => self
+                .worker
+                .upgrade()
+                .ok_or_else(|| "Native observation session is retired".to_owned())
+                .and_then(|worker| {
+                    let snapshot = worker.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
+                    validate(&snapshot)
+                }),
+        };
         if let Err(error) = validation {
             self.retired = true;
             return Err(error);
@@ -452,7 +474,18 @@ impl SampleSubscription {
         Ok(sample)
     }
     fn poll_at(&mut self, now: Instant) -> Result<Option<SampleDelivery>, String> {
-        let sample = self.current_sample(now)?;
+        self.poll_snapshot(now, None)
+    }
+
+    pub(crate) fn poll_snapshot(
+        &mut self,
+        now: Instant,
+        snapshot: Option<&pipewire_worker::GraphSnapshot>,
+    ) -> Result<Option<SampleDelivery>, String> {
+        // Mark only publications visible before reading the latest sample.
+        // A publication racing the read still leaves a wakeup for the socket.
+        self.changes().borrow_and_update();
+        let sample = self.current_sample(now, snapshot)?;
         if self
             .credit
             .0
@@ -854,8 +887,10 @@ mod tests {
             retired: false,
         };
         let now = Instant::now();
+        sub.next_delivery = now;
         let first = sub.poll_at(now).unwrap().unwrap();
         assert_eq!(first.deadline, now + STALL);
+        assert_eq!(sub.next_wake(now), Some(first.deadline));
         assert_eq!(first.sample.source(), source());
         assert!(
             sub.poll_at(now + Duration::from_millis(20))
@@ -864,6 +899,8 @@ mod tests {
         );
         assert!(sub.acknowledge(first.id + 1).is_err());
         sub.acknowledge(first.id).unwrap();
+        assert_eq!(sub.next_wake(now), Some(now + Duration::from_millis(20)));
+        assert_eq!(sub.next_wake(now + Duration::from_millis(20)), None);
         assert!(
             sub.poll_at(now + Duration::from_millis(20))
                 .unwrap()

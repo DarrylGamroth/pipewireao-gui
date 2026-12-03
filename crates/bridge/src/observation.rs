@@ -12,6 +12,8 @@ use pipewireao_gui::client::{
     ViewBinding,
 };
 
+use tokio::sync::watch;
+
 use crate::backend::observation::{
     MAX_FULL_SAMPLE_BYTES, MAX_ROUTE_BYTES, MAX_SAMPLE_BYTES, MAX_SOURCES, MAX_SUBSCRIBERS,
     copy_selected_sample_for_limit,
@@ -66,6 +68,7 @@ struct Entry {
     port: Option<pipewireao_gui::client::PortObservation>,
     state: Mutex<EntryState>,
     changed: Condvar,
+    samples_changed: watch::Sender<()>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -93,6 +96,8 @@ impl Entry {
         state.latest = None;
         state.selected.clear();
         state.error.get_or_insert(error);
+        drop(state);
+        self.samples_changed.send_replace(());
     }
 }
 
@@ -137,6 +142,7 @@ pub(super) struct Observation {
     entry: Arc<Entry>,
     lease: u64,
     selection: NdArraySelection,
+    changes: watch::Receiver<()>,
 }
 
 impl SharedObservations {
@@ -351,6 +357,7 @@ impl SharedObservations {
                         ..EntryState::default()
                     }),
                     changed: Condvar::new(),
+                    samples_changed: watch::Sender::new(()),
                     thread: Mutex::new(None),
                 });
                 // Only thread creation occurs under admission's lock. Native
@@ -364,6 +371,7 @@ impl SharedObservations {
             return Ok(Observation {
                 subscriber,
                 source,
+                changes: entry.samples_changed.subscribe(),
                 entry,
                 lease,
                 selection,
@@ -373,6 +381,10 @@ impl SharedObservations {
 }
 
 impl Observation {
+    pub(super) fn changes(&mut self) -> &mut watch::Receiver<()> {
+        &mut self.changes
+    }
+
     pub(super) fn verify_context(&self, snapshot: &GraphSnapshot) -> Result<(), String> {
         if !self.source.context.is_current(snapshot)? {
             return Err("The native observation context is no longer available".into());
@@ -656,6 +668,7 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
             let samples = worker.sample_poll_snapshot();
             // Reuse one client copy when several selectors match the same owned sample.
             let mut copied = BTreeMap::<u64, Arc<SampleSnapshot>>::new();
+            let mut published = false;
             for selection in &active {
                 let previous = revisions.get(selection).copied();
                 let shared = copy_for_selection(
@@ -685,10 +698,14 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
                         } else {
                             state.selected.insert(*selection, shared);
                         }
+                        published = true;
                     }
                 }
             }
             verify(&worker.snapshot(), &source, generation, true)?;
+            if published {
+                entry.samples_changed.send_replace(());
+            }
         }
         let state = entry.state.lock().unwrap_or_else(|p| p.into_inner());
         // Recheck the condition after work so teardown and rate notifications
@@ -1103,11 +1120,16 @@ mod tests {
     fn failure_is_latched_until_all_leases_release_and_discards_latest() {
         let hub = SharedObservations::new("test".into());
         let active = Arc::new(AtomicUsize::new(0));
-        let first = subscribe(&hub, source(1, 3, 9), ObservationKind::Video, 20, &active).unwrap();
-        let second =
+        let mut first =
+            subscribe(&hub, source(1, 3, 9), ObservationKind::Video, 20, &active).unwrap();
+        let mut second =
             subscribe(&hub, source(2, 3, 9), ObservationKind::Video, 100, &active).unwrap();
         first.entry.state.lock().unwrap().latest = Some(Arc::new(owned_sample(1)));
+        assert!(!first.changes().has_changed().unwrap());
+        assert!(!second.changes().has_changed().unwrap());
         first.entry.fail("source replaced".into());
+        assert!(first.changes().has_changed().unwrap());
+        assert!(second.changes().has_changed().unwrap());
         first.entry.fail("later error".into());
         assert_eq!(first.poll().unwrap_err(), "source replaced");
         assert!(first.entry.state.lock().unwrap().latest.is_none());

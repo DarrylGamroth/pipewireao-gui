@@ -12,7 +12,7 @@ use crate::{
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::{Sink, SinkExt, StreamExt};
-use std::{sync::Arc, time::Duration};
+use std::{future::pending, sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -175,12 +175,34 @@ async fn run(
         if let Some(error) = batch.terminal {
             return Err(error.into());
         }
+        if let Some(sample) = batch.sample {
+            send_sample(socket, stop, &sample)
+                .await
+                .map_err(ConnectionError::SampleWrite)?;
+        }
+        let sample_changes = match native {
+            Some(Native::Observation(observation)) => observation.sample_changes(),
+            _ => None,
+        };
         let incoming = tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
             message = socket.next() => Some(message),
-            _ = tokio::time::sleep(service::POLL), if batch.poll_on_timer => None,
-            _ = native_changed.notified(), if !batch.poll_on_timer => None,
+            _ = native_changed.notified() => None,
+            _ = async {
+                if let Some(changes) = sample_changes {
+                    let _ = changes.changed().await;
+                } else {
+                    pending::<()>().await;
+                }
+            } => None,
+            _ = async {
+                if let Some(deadline) = batch.wake_at {
+                    tokio::time::sleep_until(Instant::from_std(deadline)).await;
+                } else {
+                    pending::<()>().await;
+                }
+            } => None,
         };
         if let Some(incoming) = incoming {
             match incoming {
@@ -222,13 +244,6 @@ async fn run(
                 _ = stop.cancelled() => return Ok(()),
                 _ = tokio::time::sleep(service::POLL) => {}
             }
-        }
-        if matches!(endpoint, Endpoint::Samples { .. })
-            && let Some(sample) = operation(native, Native::sample).await?
-        {
-            send_sample(socket, stop, &sample)
-                .await
-                .map_err(ConnectionError::SampleWrite)?;
         }
     }
 }
@@ -300,7 +315,7 @@ impl Native {
 
     fn poll(&mut self) -> Result<Batch, String> {
         let mut batch = Batch {
-            poll_on_timer: true,
+            wake_at: Some((Instant::now() + service::POLL).into_std()),
             ..Batch::default()
         };
         match self {
@@ -381,13 +396,6 @@ impl Native {
             Self::Observation(observation) => return observation.request(bytes),
         }
         Ok(messages)
-    }
-
-    fn sample(&mut self) -> Result<Option<Sample>, String> {
-        let Self::Observation(observation) = self else {
-            return Ok(None);
-        };
-        observation.sample()
     }
 }
 

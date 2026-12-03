@@ -6,7 +6,10 @@ use pipewireao_gui::bridge_protocol;
 use pipewireao_gui::client::{
     NdArrayElementType, NdArrayLayout, ObservationKind, SampleClock, SampleSnapshot, SampleTiming,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub(crate) mod observation;
 
@@ -14,7 +17,8 @@ pub(crate) mod observation;
 pub(crate) struct Batch {
     pub(crate) messages: Vec<Vec<u8>>,
     pub(crate) terminal: Option<String>,
-    pub(crate) poll_on_timer: bool,
+    pub(crate) sample: Option<observation::Sample>,
+    pub(crate) wake_at: Option<Instant>,
 }
 
 /// Protocol identifier for the restricted read-only observation endpoints.

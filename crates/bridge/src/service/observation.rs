@@ -1,6 +1,6 @@
 //! Per-connection POD state for registry events and sample subscriptions.
 
-use super::{Batch, Endpoint, Service, profile, sample_bytes, sample_metadata};
+use super::{Batch, Endpoint, POLL, Service, profile, sample_bytes, sample_metadata};
 use crate::{
     backend::{ObservationSession, SampleDelivery, SampleSubscription},
     pipewire_worker::{GraphSnapshot, NativeNotifier},
@@ -75,14 +75,29 @@ impl Observation {
             );
             return Ok(batch);
         }
-        if let Some(subscription) = &mut self.subscription
-            && let Err(error) = subscription.validate()
-        {
-            batch
-                .messages
-                .push(error_message(0, generation, error.clone())?);
-            batch.terminal = Some(error);
-            return Ok(batch);
+        let now = Instant::now();
+        if let Some(subscription) = &mut self.subscription {
+            match subscription.poll_snapshot(now, Some(&self.snapshot)) {
+                Ok(delivery) => {
+                    batch.sample = delivery
+                        .map(|delivery| {
+                            Sample::from_delivery(
+                                delivery,
+                                generation,
+                                profile(self.full).max_sample_bytes(),
+                            )
+                        })
+                        .transpose()?;
+                    batch.wake_at = subscription.next_wake(now);
+                }
+                Err(error) => {
+                    batch
+                        .messages
+                        .push(error_message(0, generation, error.clone())?);
+                    batch.terminal = Some(error);
+                    return Ok(batch);
+                }
+            }
         }
         let revision = (generation, self.snapshot.revision);
         if self.published != Some(revision) {
@@ -97,9 +112,9 @@ impl Observation {
         if self.session.expired() {
             batch.terminal = Some("sample acknowledgement timed out".into());
         }
-        // Active samples can change on a shared reader. Engineering readback
-        // has its own deadline even when the native connection is quiet.
-        batch.poll_on_timer = self.subscription.is_some() || self.session.engineering_pending();
+        if self.session.engineering_pending() {
+            batch.wake_at = Some(now + POLL);
+        }
         Ok(batch)
     }
 
@@ -139,19 +154,8 @@ impl Observation {
         Ok(reply.into_iter().collect())
     }
 
-    pub(crate) fn sample(&mut self) -> Result<Option<Sample>, String> {
-        let Some(subscription) = &mut self.subscription else {
-            return Ok(None);
-        };
-        let Some(delivery) = subscription.poll()? else {
-            return Ok(None);
-        };
-        Sample::from_delivery(
-            delivery,
-            self.snapshot.generation,
-            profile(self.full).max_sample_bytes(),
-        )
-        .map(Some)
+    pub(crate) fn sample_changes(&mut self) -> Option<&mut tokio::sync::watch::Receiver<()>> {
+        self.subscription.as_mut().map(SampleSubscription::changes)
     }
 }
 
