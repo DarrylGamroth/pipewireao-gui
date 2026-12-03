@@ -338,16 +338,25 @@ impl PipeWireAoApp {
                 {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                ui.label("Bridge token (if required)");
-                ui.add(egui::TextEdit::singleline(&mut self.token).password(true));
                 let label = if self.connection_failed {
                     "Reconnect"
                 } else {
                     "Connect"
                 };
+                let selection = ui.visuals().selection;
                 connect = ui
-                    .add_enabled(self.pending_attachment.is_none(), egui::Button::new(label))
+                    .add(
+                        egui::Button::new(egui::RichText::new(label).color(selection.stroke.color))
+                            .fill(selection.bg_fill),
+                    )
                     .clicked();
+                ui.collapsing("Bridge token (if required)", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.token)
+                            .password(true)
+                            .hint_text("Bridge token"),
+                    );
+                });
             } else if let Some(client) = self.session_client.as_mut() {
                 if !self.rtc_controls_available {
                     ui.weak("RTC controls are disabled on this bridge.");

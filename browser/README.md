@@ -34,8 +34,9 @@ the flag, `/rtc` returns 404. A deliberate operation enables writes for that
 connection. The bridge verifies native identity and fresh status before
 submitting the operation. Reconnection starts read-only.
 
-At `http://127.0.0.1:8080`, choose **Connect…**, enter the token from
-the private file and choose **Connect**. The same HTTP port serves assets,
+At `http://127.0.0.1:8080`, choose **Connect…**. If the bridge requires a
+token, expand **Bridge token (if required)** and enter the token from the private
+file. Choose **Connect**. The same HTTP port serves assets,
 view configuration and the WebSockets. SSH forwarding uses the same origin/port setup described in
 the bridge guide. For direct access on a trusted network, use an explicit
 network address, for example `--listen 192.0.2.10:8080 --allow-insecure-network`,
@@ -51,8 +52,8 @@ verify their own socket's native registry and identity. Old views cannot request
 samples while a new configuration loads. Missing configuration clears previous
 views and leaves graph inspection available.
 
-The menu bar includes **File → Connect / Disconnect** and **Settings →
-Appearance**. Appearance uses the same **System**, **Dark** and **Light** choices
+Use **Connection…** to switch sessions or disconnect. **Settings → Appearance**
+uses the same **System**, **Dark** and **Light** choices
 as the native GUI. Session **Refresh** stays available during automatic reads;
 clicks wait for the current read and coalesce into one explicit status request.
 A disconnect or session change discards that queued read.
