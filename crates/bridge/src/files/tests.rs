@@ -87,13 +87,19 @@ fn stalled_transfers_release_global_quota_to_another_connection() {
     let _guard = TEST_LOCK.lock().unwrap();
     let mut stalled = FileService::new();
     let mut other = FileService::new();
+    assert_eq!(stalled.next_deadline(), None);
     let upload_id = begin(&mut stalled, MAX_FILE_BYTES);
     let request = FileRequest::Begin {
         display_name: "next.fits".into(),
         bytes: 1,
     };
     assert!(other.process(request.clone()).is_err());
-    stalled.expire_stalled(stalled.files[&upload_id].upload_deadline);
+    let deadline = stalled.next_deadline().unwrap();
+    assert_eq!(deadline, stalled.files[&upload_id].upload_deadline);
+    stalled.expire_stalled(deadline - Duration::from_millis(1));
+    assert!(other.process(request.clone()).is_err());
+    stalled.expire_stalled(deadline);
+    assert_eq!(stalled.next_deadline(), None);
     let FileResponse::Begun { file_id } = other.process(request).unwrap() else {
         panic!("expected new upload");
     };
@@ -101,6 +107,7 @@ fn stalled_transfers_release_global_quota_to_another_connection() {
 
     let bytes = fits(false);
     let stalled_id = upload(&mut stalled, &bytes);
+    assert_eq!(stalled.next_deadline(), None);
     let other_id = upload(&mut other, &bytes);
     let _rest = Reservation::acquire(
         &RESERVED_DECODED,
@@ -127,9 +134,11 @@ fn stalled_transfers_release_global_quota_to_another_connection() {
     };
     assert!(other.process(read.clone()).is_err());
     let deadline = stalled.decoded.as_ref().unwrap().deadline;
+    assert_eq!(stalled.next_deadline(), Some(deadline));
     stalled.expire_stalled(deadline - Duration::from_millis(1));
     assert!(other.process(read.clone()).is_err());
     stalled.expire_stalled(deadline);
+    assert_eq!(stalled.next_deadline(), None);
     assert!(other.process(read).is_ok());
     assert!(stalled.completed_path(stalled_id).is_ok());
 }

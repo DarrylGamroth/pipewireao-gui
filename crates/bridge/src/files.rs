@@ -289,6 +289,15 @@ impl FileService {
         }
     }
 
+    pub(super) fn next_deadline(&self) -> Option<Instant> {
+        self.files
+            .values()
+            .filter(|file| file.completed.is_none())
+            .map(|file| file.upload_deadline)
+            .chain(self.decoded.as_ref().map(|decoded| decoded.deadline))
+            .min()
+    }
+
     pub(super) fn expire_stalled(&mut self, now: Instant) {
         self.files
             .retain(|_, file| file.completed.is_some() || file.upload_deadline > now);

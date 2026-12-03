@@ -3,7 +3,7 @@
 use super::{Backend, Profile};
 use crate::pipewire_worker::PipeWireWorker;
 use pipewireao_gui::{management, rtc_bridge, session_bridge};
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 #[path = "control_validation.rs"]
 mod validation;
@@ -117,6 +117,10 @@ impl ManagementSession {
     /// Poll one owned response. Unknown mutating outcomes remain unknown.
     pub fn poll(&mut self) -> Option<management::Response> {
         self.session.poll()
+    }
+
+    pub(crate) fn wake_at(&self, pending_poll_at: Instant) -> Option<Instant> {
+        self.session.wake_at(pending_poll_at)
     }
 }
 

@@ -306,8 +306,9 @@ impl Native {
     }
 
     fn poll(&mut self) -> Result<Batch, String> {
+        let pending_poll_at = (Instant::now() + service::POLL).into_std();
         let mut batch = Batch {
-            wake_at: Some((Instant::now() + service::POLL).into_std()),
+            wake_at: Some(pending_poll_at),
             ..Batch::default()
         };
         match self {
@@ -321,6 +322,7 @@ impl Native {
                         .messages
                         .push(pipewireao_gui::management::encode_response(&response)?);
                 }
+                batch.wake_at = session.wake_at(pending_poll_at);
             }
             Self::Rtc(session) => {
                 for _ in 0..MAX_RESPONSES {

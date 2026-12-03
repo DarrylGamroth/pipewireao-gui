@@ -24,6 +24,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 const MAX_CONTEXTS: usize = 64;
@@ -621,8 +622,17 @@ impl ManagementSession {
         }
         Ok(())
     }
+    pub(super) fn wake_at(&self, pending_poll_at: Instant) -> Option<Instant> {
+        let pending = self.pending.is_some() || self.response.is_some();
+        self.files
+            .next_deadline()
+            .into_iter()
+            .chain(pending.then_some(pending_poll_at))
+            .min()
+    }
+
     pub fn poll(&mut self) -> Option<Response> {
-        self.files.expire_stalled(std::time::Instant::now());
+        self.files.expire_stalled(Instant::now());
         if let Some(response) = self.response.take() {
             return Some(response);
         }

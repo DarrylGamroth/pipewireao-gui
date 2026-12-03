@@ -170,6 +170,8 @@ fn owner_reply_materializes_only_exact_manifest_and_never_serializes_path() {
         serde_json::to_string(&record).unwrap()
     );
     session.configuration = Some(owner(&script, "pipewireao.configuration/1"));
+    let next_poll = Instant::now() + Duration::from_millis(5);
+    assert_eq!(session.wake_at(next_poll), None);
     session
         .request(Request {
             generation: session.generation(),
@@ -177,6 +179,7 @@ fn owner_reply_materializes_only_exact_manifest_and_never_serializes_path() {
             action: Action::Prepare { selection, fence },
         })
         .unwrap();
+    assert_eq!(session.wake_at(next_poll), Some(next_poll));
     let until = Instant::now() + Duration::from_secs(5);
     let response = loop {
         if let Some(response) = session.poll() {
@@ -186,6 +189,7 @@ fn owner_reply_materializes_only_exact_manifest_and_never_serializes_path() {
         std::thread::sleep(Duration::from_millis(2));
     };
     assert!(matches!(response.event, Event::Prepared { .. }));
+    assert_eq!(session.wake_at(next_poll), None);
     let bytes = management::encode_response(&response).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains(file.path().to_str().unwrap()));
 }
