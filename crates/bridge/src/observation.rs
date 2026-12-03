@@ -1,11 +1,13 @@
 //! One bounded native reader and latest owned sample per exact source.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex},
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+#[cfg(test)]
+use std::thread::{self, JoinHandle};
 
 use pipewireao_gui::client::{
     ConnectionGeneration, NdArraySelection, NodeIdentity, ObservationId, ObservationKind,
@@ -18,7 +20,9 @@ use crate::backend::observation::{
     MAX_FULL_SAMPLE_BYTES, MAX_ROUTE_BYTES, MAX_SAMPLE_BYTES, MAX_SOURCES, MAX_SUBSCRIBERS,
     copy_selected_sample_for_limit,
 };
-use crate::pipewire_worker::{ConnectionStatus, GraphSnapshot, PipeWireWorker};
+use crate::pipewire_worker::{
+    ConnectionStatus, GraphSnapshot, ObservationLoop, ObservationSource, PipeWireWorker,
+};
 use pipewireao_gui::{client::SampleSnapshot, rtc::RtcSessionRecord};
 
 const POLL: Duration = Duration::from_millis(20);
@@ -69,7 +73,25 @@ struct Entry {
     state: Mutex<EntryState>,
     changed: Condvar,
     samples_changed: watch::Sender<()>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<SourceWorker>>,
+}
+
+enum SourceWorker {
+    Native(ObservationSource),
+    #[cfg(test)]
+    Test(JoinHandle<()>),
+}
+
+impl SourceWorker {
+    fn retire(self) {
+        match self {
+            Self::Native(source) => drop(source),
+            #[cfg(test)]
+            Self::Test(thread) => {
+                let _ = thread.join();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -111,6 +133,7 @@ struct Registry {
 #[derive(Clone)]
 pub(super) struct SharedObservations {
     registry: Arc<Mutex<Registry>>,
+    owner: Arc<Mutex<Option<Arc<ObservationLoop>>>>,
     remote: Arc<str>,
     record: Option<Arc<RtcSessionRecord>>,
 }
@@ -149,6 +172,7 @@ impl SharedObservations {
     pub(super) fn new(remote: String) -> Self {
         Self {
             registry: Arc::default(),
+            owner: Arc::default(),
             remote: remote.into(),
             record: None,
         }
@@ -157,9 +181,20 @@ impl SharedObservations {
     pub(super) fn for_target(&self, remote: &str, record: Option<&RtcSessionRecord>) -> Self {
         Self {
             registry: Arc::clone(&self.registry),
+            owner: Arc::clone(&self.owner),
             remote: remote.into(),
             record: record.cloned().map(Arc::new),
         }
+    }
+
+    pub(super) fn observation_loop(&self) -> Result<Arc<ObservationLoop>, String> {
+        let mut owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(owner) = owner.as_ref() {
+            return Ok(Arc::clone(owner));
+        }
+        let started = ObservationLoop::start()?;
+        *owner = Some(Arc::clone(&started));
+        Ok(started)
     }
 
     fn context(&self, snapshot: &GraphSnapshot) -> Result<Context, String> {
@@ -224,6 +259,7 @@ impl SharedObservations {
         request: &crate::backend::SubscriptionRequest,
         full: bool,
     ) -> Result<Observation, String> {
+        let owner = self.observation_loop()?;
         self.subscribe_with_options(
             self.context(snapshot)?,
             request.source,
@@ -231,10 +267,9 @@ impl SharedObservations {
             request.period,
             (full, request.port.clone(), request.selection),
             |entry, source| {
-                thread::Builder::new()
-                    .name("pipewireao-bridge-source".into())
-                    .spawn(move || run_source(&entry, source))
-                    .map_err(|error| error.to_string())
+                Ok(SourceWorker::Native(observe_source(
+                    &owner, &entry, source,
+                )?))
             },
         )
     }
@@ -256,7 +291,7 @@ impl SharedObservations {
             kind,
             period,
             (false, None, NdArraySelection::default()),
-            start,
+            |entry, source| start(entry, source).map(SourceWorker::Test),
         )
     }
     fn subscribe_with_options(
@@ -270,7 +305,7 @@ impl SharedObservations {
             Option<pipewireao_gui::client::PortObservation>,
             NdArraySelection,
         ),
-        start: impl FnOnce(Arc<Entry>, Source) -> Result<JoinHandle<()>, String>,
+        start: impl FnOnce(Arc<Entry>, Source) -> Result<SourceWorker, String>,
     ) -> Result<Observation, String> {
         let (full, port, selection) = options;
         selection.validate().map_err(|error| error.to_string())?;
@@ -358,12 +393,12 @@ impl SharedObservations {
                     }),
                     changed: Condvar::new(),
                     samples_changed: watch::Sender::new(()),
-                    thread: Mutex::new(None),
+                    worker: Mutex::new(None),
                 });
-                // Only thread creation occurs under admission's lock. Native
-                // startup, copying, teardown, and network work run without it.
-                let thread = start(Arc::clone(&entry), source.clone())?;
-                *entry.thread.lock().unwrap_or_else(|p| p.into_inner()) = Some(thread);
+                // Queue admission under the registry lock. The owner opens the
+                // native connection and collects samples outside that lock.
+                let worker = start(Arc::clone(&entry), source.clone())?;
+                *entry.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(worker);
                 registry.entries.insert(source.clone(), Arc::clone(&entry));
                 entry
             };
@@ -448,16 +483,16 @@ impl Drop for Observation {
             last
         };
         if last {
-            // Keep the slot reserved until the native worker has been destroyed.
-            // Joining outside the registry lock leaves other sources responsive.
-            if let Some(thread) = self
+            // The slot stays reserved until the native stream has retired.
+            // Other source admissions can progress while we wait.
+            let worker = self
                 .entry
-                .thread
+                .worker
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .take()
-            {
-                let _ = thread.join();
+                .take();
+            if let Some(worker) = worker {
+                worker.retire();
             }
             let mut registry = self.subscriber.0.lock().unwrap_or_else(|p| p.into_inner());
             registry.entries.remove(&self.source);
@@ -559,60 +594,81 @@ fn verify(
     )))
 }
 
-fn run_source(entry: &Arc<Entry>, source: Source) {
-    let weak = Arc::downgrade(entry);
-    let notifier = Arc::new(move || {
-        if let Some(entry) = weak.upgrade() {
-            entry.changed.notify_one();
-        }
-    });
-    match PipeWireWorker::start_with_sample_byte_limit(
-        notifier,
-        source.context.remote.to_string(),
-        if source.full {
-            MAX_FULL_SAMPLE_BYTES
-        } else {
-            MAX_SAMPLE_BYTES
-        },
-    ) {
-        Ok(worker) => {
-            if let Err(error) = run_source_loop(entry, source, &worker) {
-                // Publish failure before native shutdown can block on its join.
+fn observe_source(
+    owner: &Arc<ObservationLoop>,
+    entry: &Arc<Entry>,
+    source: Source,
+) -> Result<ObservationSource, String> {
+    let entry = Arc::downgrade(entry);
+    let remote = source.context.remote.to_string();
+    let sample_byte_limit = if source.full {
+        MAX_FULL_SAMPLE_BYTES
+    } else {
+        MAX_SAMPLE_BYTES
+    };
+    let mut observation = SourceObservation {
+        source,
+        deadline: Instant::now() + STARTUP,
+        identity: None,
+        period: None,
+        revisions: BTreeMap::new(),
+        active: BTreeSet::new(),
+    };
+    owner.observe(remote, sample_byte_limit, move |worker| {
+        let Some(entry) = entry.upgrade() else {
+            return false;
+        };
+        match observation.step(&entry, worker) {
+            Ok(active) => active,
+            Err(error) => {
                 entry.fail(error);
+                false
             }
         }
-        Err(error) => entry.fail(error),
-    }
+    })
 }
 
-fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Result<(), String> {
-    let generation = worker.snapshot().generation;
-    let deadline = Instant::now() + STARTUP;
-    let mut identity = None;
-    let mut period = None;
-    let mut revisions = BTreeMap::new();
-    let mut active = std::collections::BTreeSet::<NdArraySelection>::new();
-    loop {
+struct SourceObservation {
+    source: Source,
+    deadline: Instant,
+    identity: Option<NodeIdentity>,
+    period: Option<Duration>,
+    revisions: BTreeMap<NdArraySelection, u64>,
+    active: BTreeSet<NdArraySelection>,
+}
+
+impl SourceObservation {
+    fn step(&mut self, entry: &Entry, worker: &PipeWireWorker) -> Result<bool, String> {
+        let Self {
+            source,
+            deadline,
+            identity,
+            period,
+            revisions,
+            active,
+        } = self;
         let desired = {
             let state = entry.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.stopping {
-                return Ok(());
+                return Ok(false);
             }
             state
                 .period()
                 .ok_or("shared observation has no subscribers")?
         };
-        if period != Some(desired) {
+        if *period != Some(desired) {
             worker.set_update_rate(desired)?;
-            period = Some(desired);
+            *period = Some(desired);
         }
-        let current = verify(&worker.snapshot(), &source, generation, identity.is_some())?;
+        let snapshot = worker.snapshot();
+        let generation = snapshot.generation;
+        let current = verify(&snapshot, source, generation, identity.is_some())?;
         if let Some(current) = current {
-            identity = Some(current);
-        } else if identity.is_none() && Instant::now() >= deadline {
+            *identity = Some(current);
+        } else if identity.is_none() && Instant::now() >= *deadline {
             return Err("shared observation source did not appear within five seconds".into());
         }
-        if let Some(identity) = identity {
+        if let Some(identity) = *identity {
             let requested = entry
                 .state
                 .lock()
@@ -620,7 +676,7 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
                 .selections
                 .values()
                 .copied()
-                .collect::<std::collections::BTreeSet<_>>();
+                .collect::<BTreeSet<_>>();
             let observation = |selection: NdArraySelection| {
                 ObservationId::new(
                     format!("bridge-shared-{}", selection.mask_bit()),
@@ -640,7 +696,7 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
                     )?,
                 }
             }
-            for selection in requested.difference(&active) {
+            for selection in requested.difference(active) {
                 match source.kind {
                     ObservationKind::Video => {
                         worker.observe_video(generation, observation(*selection), Some(identity))?
@@ -663,13 +719,13 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
                     }
                 }
             }
-            active = requested;
+            *active = requested;
             revisions.retain(|selection, _| active.contains(selection));
             let samples = worker.sample_poll_snapshot();
             // Reuse one client copy when several selectors match the same owned sample.
             let mut copied = BTreeMap::<u64, Arc<SampleSnapshot>>::new();
             let mut published = false;
-            for selection in &active {
+            for selection in active.iter() {
                 let previous = revisions.get(selection).copied();
                 let shared = copy_for_selection(
                     &samples,
@@ -702,20 +758,11 @@ fn run_source_loop(entry: &Entry, source: Source, worker: &PipeWireWorker) -> Re
                     }
                 }
             }
-            verify(&worker.snapshot(), &source, generation, true)?;
             if published {
                 entry.samples_changed.send_replace(());
             }
         }
-        let state = entry.state.lock().unwrap_or_else(|p| p.into_inner());
-        // Recheck the condition after work so teardown and rate notifications
-        // cannot be lost just before entering the bounded wait.
-        if !state.stopping && state.period() == period {
-            let _ = entry
-                .changed
-                .wait_timeout(state, POLL)
-                .unwrap_or_else(|p| p.into_inner());
-        }
+        Ok(true)
     }
 }
 
@@ -950,12 +997,12 @@ mod tests {
                 POLL,
                 (false, None, NdArraySelection::default()),
                 |entry, _| {
-                    Ok(thread::spawn(move || {
+                    Ok(SourceWorker::Test(thread::spawn(move || {
                         let mut state = entry.state.lock().unwrap();
                         while !state.stopping {
                             state = entry.changed.wait(state).unwrap();
                         }
-                    }))
+                    })))
                 },
             )
         };

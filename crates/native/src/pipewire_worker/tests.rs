@@ -699,6 +699,45 @@ fn missing_remote_settles_without_automatic_retries() {
 }
 
 #[test]
+fn shared_observation_loop_accepts_another_connection_after_attach_failure() {
+    let owner = ObservationLoop::start().unwrap();
+    let missing = |suffix: &str| {
+        let remote = format!("pipewireao-gui-missing-{}-{suffix}", std::process::id());
+        let (notify, wakeups) = mpsc::sync_channel(2);
+        let worker = owner
+            .connect(
+                remote.clone(),
+                Arc::new(move || {
+                    let _ = notify.try_send(());
+                }),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let snapshot = loop {
+            let snapshot = worker.snapshot();
+            if snapshot.connection_status == ConnectionStatus::Disconnected {
+                break snapshot;
+            }
+            wakeups
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        };
+        assert!(
+            snapshot
+                .diagnostic
+                .as_ref()
+                .is_some_and(|detail| detail.contains(&remote))
+        );
+        (worker, snapshot.generation)
+    };
+    let (first, first_generation) = missing("first");
+    let (second, second_generation) = missing("second");
+    assert_ne!(first_generation, second_generation);
+    drop(first);
+    assert_eq!(second.snapshot().generation, second_generation);
+}
+
+#[test]
 fn publishing_connection_status_discards_client_info_from_the_previous_graph() {
     let latest = Arc::new(Mutex::new(GraphSnapshot {
         generation: 1,

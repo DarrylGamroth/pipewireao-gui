@@ -95,20 +95,30 @@ impl super::Backend {
     /// Open one native connection for discovery, observation admission, and engineering.
     /// Engineering requires host permission and an explicit Enable request.
     pub fn observation_session(&self, profile: Profile) -> Result<ObservationSession, String> {
-        self.observation_session_with_notifier(profile, Arc::new(|| {}))
+        self.observation_session_with_notifier(profile, true, Arc::new(|| {}))
     }
 
     pub(crate) fn observation_session_with_notifier(
         &self,
         profile: Profile,
+        engineering_endpoint: bool,
         notify: pipewire_worker::NativeNotifier,
     ) -> Result<ObservationSession, String> {
-        let worker = PipeWireWorker::start(notify, self.config.remote.clone())?;
+        let allow_engineering =
+            engineering_endpoint && profile.full() && self.config.allow_engineering_controls;
+        let remote = self.config.remote.clone();
+        let worker = if allow_engineering {
+            PipeWireWorker::start(notify, remote)?
+        } else {
+            self.observations
+                .observation_loop()?
+                .connect(remote, notify)?
+        };
         Ok(ObservationSession::with_engineering(
             worker,
             Arc::clone(&self.observations),
             profile,
-            self.config.allow_engineering_controls,
+            allow_engineering,
         ))
     }
 }

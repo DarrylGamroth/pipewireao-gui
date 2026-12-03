@@ -1,4 +1,8 @@
-//! PipeWire graph connection owned by a dedicated worker thread.
+//! PipeWire graph connections and owned snapshots.
+
+#[path = "pipewire_worker/observation_loop.rs"]
+mod observation_loop;
+pub use observation_loop::{ObservationLoop, ObservationSource};
 
 #[path = "pipewire_worker/registry.rs"]
 mod registry;
@@ -257,7 +261,25 @@ pub struct PipeWireWorker {
     result_reservations: ResultReservations,
     latest: Arc<Mutex<GraphSnapshot>>,
     samples: Arc<Mutex<LatestSamples>>,
-    thread: Option<JoinHandle<()>>,
+    retirement: Option<Retirement>,
+}
+
+enum Retirement {
+    Thread(JoinHandle<()>),
+    Observation {
+        retired: Receiver<()>,
+        _owner: Arc<ObservationLoop>,
+    },
+}
+
+struct ConnectionInputs {
+    generation: u64,
+    remote: String,
+    requests: Receiver<Request>,
+    request_results: SyncSender<NativeRequestResult>,
+    latest: Arc<Mutex<GraphSnapshot>>,
+    samples: Arc<Mutex<LatestSamples>>,
+    notifier: NativeNotifier,
 }
 
 impl PipeWireWorker {
@@ -271,7 +293,7 @@ impl PipeWireWorker {
             result_reservations: ResultReservations::default(),
             latest: Arc::new(Mutex::new(GraphSnapshot::default())),
             samples: Arc::new(Mutex::new(LatestSamples::default())),
-            thread: None,
+            retirement: None,
         }
     }
 
@@ -300,6 +322,20 @@ impl PipeWireWorker {
         remote: String,
         sample_byte_limit: usize,
     ) -> Result<Self, String> {
+        let (mut worker, inputs) = Self::new_connection(notifier, remote, sample_byte_limit)?;
+        let thread = thread::Builder::new()
+            .name("pipewireao-gui-worker".into())
+            .spawn(move || worker_main(inputs))
+            .map_err(|error| format!("failed to start PipeWire worker: {error}"))?;
+        worker.retirement = Some(Retirement::Thread(thread));
+        Ok(worker)
+    }
+
+    fn new_connection(
+        notifier: NativeNotifier,
+        remote: String,
+        sample_byte_limit: usize,
+    ) -> Result<(Self, ConnectionInputs), String> {
         if remote.is_empty() {
             return Err("PipeWire remote name must not be empty".into());
         }
@@ -313,30 +349,26 @@ impl PipeWireWorker {
         let samples = Arc::new(Mutex::new(LatestSamples::with_sample_byte_limit(
             sample_byte_limit,
         )?));
-        let worker_latest = Arc::clone(&latest);
-        let worker_samples = Arc::clone(&samples);
-        let thread = thread::Builder::new()
-            .name("pipewireao-gui-worker".into())
-            .spawn(move || {
-                worker_main(
-                    generation,
-                    remote,
-                    request_receiver,
-                    request_result_sender,
-                    worker_latest,
-                    worker_samples,
-                    notifier,
-                );
-            })
-            .map_err(|error| format!("failed to start PipeWire worker: {error}"))?;
-        Ok(Self {
-            requests,
-            request_results,
-            result_reservations: ResultReservations::default(),
-            latest,
-            samples,
-            thread: Some(thread),
-        })
+        let inputs = ConnectionInputs {
+            generation,
+            remote,
+            requests: request_receiver,
+            request_results: request_result_sender,
+            latest: Arc::clone(&latest),
+            samples: Arc::clone(&samples),
+            notifier,
+        };
+        Ok((
+            Self {
+                requests,
+                request_results,
+                result_reservations: ResultReservations::default(),
+                latest,
+                samples,
+                retirement: None,
+            },
+            inputs,
+        ))
     }
 
     pub fn snapshot(&self) -> GraphSnapshot {
@@ -543,9 +575,16 @@ impl PipeWireWorker {
 
 impl Drop for PipeWireWorker {
     fn drop(&mut self) {
-        let _ = self.requests.send(Request::Shutdown);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(retirement) = self.retirement.take() {
+            let _ = self.requests.send(Request::Shutdown);
+            match retirement {
+                Retirement::Thread(thread) => {
+                    let _ = thread.join();
+                }
+                Retirement::Observation { retired, _owner } => {
+                    let _ = retired.recv();
+                }
+            }
         }
     }
 }
@@ -728,31 +767,20 @@ fn retire_observed_engineering(
     });
 }
 
-fn worker_main(
-    generation: u64,
-    remote: String,
-    requests: Receiver<Request>,
-    request_results: SyncSender<NativeRequestResult>,
-    latest: Arc<Mutex<GraphSnapshot>>,
-    samples: Arc<Mutex<LatestSamples>>,
-    notifier: NativeNotifier,
-) {
-    publish_connection_status(
-        &latest,
-        &notifier,
-        generation,
-        ConnectionStatus::Connecting,
-        None,
-    );
-    if let Err(error) = run_connection(
-        generation,
-        &remote,
-        requests,
-        &request_results,
-        &latest,
-        &samples,
-        &notifier,
-    ) {
+fn worker_main(inputs: ConnectionInputs) {
+    let generation = inputs.generation;
+    let latest = Arc::clone(&inputs.latest);
+    let notifier = Arc::clone(&inputs.notifier);
+    let remote = inputs.remote.clone();
+    let result = (|| {
+        let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(display_error)?;
+        let context = observation_context(&main_loop)?;
+        let weak = main_loop.downgrade();
+        let _connection = attach_connection(&main_loop, &context, inputs, Some(weak))?;
+        main_loop.run();
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = result {
         publish_connection_status(
             &latest,
             &notifier,
@@ -765,27 +793,66 @@ fn worker_main(
     }
 }
 
-fn run_connection(
-    generation: u64,
-    remote: &str,
-    requests: Receiver<Request>,
-    request_results: &SyncSender<NativeRequestResult>,
-    latest: &Arc<Mutex<GraphSnapshot>>,
-    samples: &Arc<Mutex<LatestSamples>>,
-    notifier: &NativeNotifier,
-) -> Result<bool, String> {
+fn observation_context(
+    main_loop: &pw::main_loop::MainLoopRc,
+) -> Result<pw::context::ContextRc, String> {
+    let mut properties = pw::properties::PropertiesBox::new();
+    properties.insert("application.name", "PipeWireAO GUI");
+    pw::context::ContextRc::new(main_loop, Some(properties)).map_err(display_error)
+}
+
+struct Connection<'l> {
+    _requests: pw::loop_::TimerSource<'l>,
+    _samples: pw::loop_::IoSource<'l, SharedTimerFd>,
+    _done_listener: pw::core::Listener,
+    _core_listener: pw::core::Listener,
+    _registry: pw::registry::RegistryRc,
+    _core: pw::core::CoreRc,
+    _retained: Rc<RefCell<BTreeMap<LocalRequestId, RetainedEngineering>>>,
+    stop: Rc<Cell<bool>>,
+    finished: Rc<Cell<bool>>,
+    fail: Rc<dyn Fn(String)>,
+}
+
+fn attach_connection<'l>(
+    main_loop: &'l pw::main_loop::MainLoopRc,
+    context: &pw::context::ContextRc,
+    inputs: ConnectionInputs,
+    quit_on_finish: Option<pw::main_loop::MainLoopWeak>,
+) -> Result<Connection<'l>, String> {
+    let ConnectionInputs {
+        generation,
+        remote,
+        requests,
+        request_results,
+        latest,
+        samples,
+        notifier,
+    } = inputs;
+    let (latest, samples, notifier) = (&latest, &samples, &notifier);
+    publish_connection_status(
+        latest,
+        notifier,
+        generation,
+        ConnectionStatus::Connecting,
+        None,
+    );
+    let stop = Rc::new(Cell::new(false));
+    let finished = Rc::new(Cell::new(false));
+    let finished_flag = Rc::clone(&finished);
+    let finish = Rc::new(move || {
+        finished_flag.set(true);
+        if let Some(main_loop) = quit_on_finish.as_ref().and_then(|weak| weak.upgrade()) {
+            main_loop.quit();
+        }
+    });
     // Declared before native connections/listeners: unresolved resources retire
     // after the entire native connection has been destroyed on shutdown.
     let retained_engineering = Rc::new(RefCell::new(
         BTreeMap::<LocalRequestId, RetainedEngineering>::new(),
     ));
-    let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(display_error)?;
     let mut properties = pw::properties::PropertiesBox::new();
-    properties.insert("application.name", "PipeWireAO GUI");
-    let context =
-        pw::context::ContextRc::new(&main_loop, Some(properties)).map_err(display_error)?;
-    let mut properties = pw::properties::PropertiesBox::new();
-    properties.insert(*pw::keys::REMOTE_NAME, remote);
+    properties.insert(*pw::keys::REMOTE_NAME, remote.as_str());
     let core = context
         .connect_rc(Some(properties))
         .map_err(|error| format!("could not connect to PipeWire remote {remote}: {error}"))?;
@@ -808,7 +875,7 @@ fn run_connection(
         TimerFd::new(ClockId::CLOCK_MONOTONIC, TimerFlags::TFD_CLOEXEC).map_err(display_error)?,
     );
     arm_update_timer(&update_timer, DEFAULT_UPDATE_RATE)?;
-    let main_loop_for_failure = main_loop.downgrade();
+    let finish_for_failure = Rc::clone(&finish);
     let model_for_failure = Rc::clone(&model);
     let latest_for_failure = Arc::clone(latest);
     let samples_for_failure = Arc::clone(samples);
@@ -833,9 +900,7 @@ fn run_connection(
             &latest_for_failure,
             &notifier_for_failure,
         );
-        if let Some(main_loop) = main_loop_for_failure.upgrade() {
-            main_loop.quit();
-        }
+        finish_for_failure();
     });
     let fail_connection_for_error = Rc::clone(&fail_connection);
     let model_for_error = Rc::clone(&model);
@@ -883,7 +948,7 @@ fn run_connection(
     let sample_observations = Rc::new(SampleObservationState::new(Arc::clone(samples)));
     let observations_for_done = Rc::clone(&sample_observations);
     let stopped_for_done = Rc::clone(&stopped);
-    let main_loop_for_done = main_loop.downgrade();
+    let finish_for_done = Rc::clone(&finish);
     let core_for_done = core.clone();
     let model_for_done = Rc::clone(&model);
     let latest_for_done = Arc::clone(latest);
@@ -902,11 +967,8 @@ fn run_connection(
                 model_for_done.borrow_mut().diagnostic = Some(diagnostic);
                 publish(&model_for_done, &latest_for_done, &notifier_for_done);
             }
-            if stopped_for_done.get()
-                && !observations_for_done.has_retiring_observations()
-                && let Some(main_loop) = main_loop_for_done.upgrade()
-            {
-                main_loop.quit();
+            if stopped_for_done.get() && !observations_for_done.has_retiring_observations() {
+                finish_for_done();
             }
         })
         .register();
@@ -919,7 +981,7 @@ fn run_connection(
         Rc::clone(&model),
         Arc::clone(latest),
         notifier.clone(),
-        fail_connection,
+        Rc::clone(&fail_connection),
     );
 
     let requests_for_timer = requests;
@@ -935,7 +997,7 @@ fn run_connection(
     let collection_rate = Rc::new(Cell::new(DEFAULT_UPDATE_RATE));
     let collection_rate_for_requests = Rc::clone(&collection_rate);
     let collection_rate_for_samples = Rc::clone(&collection_rate);
-    let main_loop_weak = main_loop.downgrade();
+    let stop_for_timer = Rc::clone(&stop);
     let observations_for_samples = Rc::clone(&sample_observations);
     let core_for_samples = core.clone();
     let model_for_samples = Rc::clone(&model);
@@ -977,7 +1039,14 @@ fn run_connection(
     let timer = main_loop.loop_().add_timer(move |_| {
         registry_bindings.poll_node_properties();
         loop {
-            let request = requests_for_timer.try_recv();
+            if stopped_for_timer.get() {
+                break;
+            }
+            let request = if stop_for_timer.get() {
+                Ok(Request::Shutdown)
+            } else {
+                requests_for_timer.try_recv()
+            };
             match request {
                 Ok(Request::Shutdown) | Err(TryRecvError::Disconnected) => {
                     stopped_for_timer.set(true);
@@ -989,10 +1058,8 @@ fn run_connection(
                     {
                         model_for_timer.borrow_mut().diagnostic = Some(error);
                     }
-                    if !observations_for_timer.has_retiring_observations()
-                        && let Some(main_loop) = main_loop_weak.upgrade()
-                    {
-                        main_loop.quit();
+                    if !observations_for_timer.has_retiring_observations() {
+                        finish();
                     }
                     break;
                 }
@@ -1204,9 +1271,8 @@ fn run_connection(
                 || shutdown_deadline
                     .get()
                     .is_some_and(|deadline| Instant::now() >= deadline))
-            && let Some(main_loop) = main_loop_weak.upgrade()
         {
-            main_loop.quit();
+            finish();
         }
     });
     timer
@@ -1214,8 +1280,18 @@ fn run_connection(
         .into_result()
         .map_err(display_error)?;
 
-    main_loop.run();
-    Ok(stopped.get())
+    Ok(Connection {
+        _requests: timer,
+        _samples: _update_timer_source,
+        _done_listener: _core_done_listener,
+        _core_listener,
+        _registry: registry,
+        _core: core,
+        _retained: retained_engineering,
+        stop,
+        finished,
+        fail: fail_connection,
+    })
 }
 
 #[cfg(test)]

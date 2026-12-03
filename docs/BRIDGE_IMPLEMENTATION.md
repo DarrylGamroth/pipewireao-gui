@@ -9,8 +9,10 @@ The `pipewireao-bridge` executable runs a small HTTP and WebSocket service
 on one port, bound to loopback by default. The existing `pipewireao-gui`
 executable remains the default Cargo target. Both binaries use the same
 extracted native worker implementation and UI-independent wakeup interface.
-Each WebSocket keeps an independent native registry connection and generation;
-sample acquisition uses shared per-source native readers. A generation belongs to one
+Each observation WebSocket keeps an independent native registry connection and
+generation. Read-only connections and shared source readers use one PipeWire
+context and control loop. Engineering connections use dedicated native workers.
+A generation belongs to one
 socket only: clients must use that socket's `Hello` and `Registry`, and must
 discard cached state after EOF or an `Error` that indicates the connection is
 no longer valid. Never carry a generation or node identity to another socket.

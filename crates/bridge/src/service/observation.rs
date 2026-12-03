@@ -31,9 +31,11 @@ impl Observation {
         notify: NativeNotifier,
     ) -> Result<(Self, Vec<u8>), String> {
         let profile = profile(full);
-        let session = service
-            .backend
-            .observation_session_with_notifier(profile, notify)?;
+        let sample_path = matches!(endpoint, Endpoint::Samples { .. });
+        let session =
+            service
+                .backend
+                .observation_session_with_notifier(profile, !sample_path, notify)?;
         let snapshot = session.raw_snapshot()?;
         let hello = wire::message(
             Kind::Hello,
@@ -53,7 +55,7 @@ impl Observation {
                 subscription: None,
                 snapshot,
                 published: None,
-                sample_path: matches!(endpoint, Endpoint::Samples { .. }),
+                sample_path,
                 full,
             },
             hello,
