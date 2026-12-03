@@ -68,3 +68,8 @@ not load all architecture, operations, and roadmap material for ordinary GUI wor
 ## Validation routing
 
 Use the validation requirements in [`docs/development-contract.md`](docs/development-contract.md#change-and-validation-discipline) for code, UI, browser, harness, and RTC changes. For docs-only changes, check changed Markdown links and whitespace; do not run runtime builds or tests. Distinguish software evidence from system, hardware, and qualification evidence.
+
+Run native coverage locally for native changes. Add tests for uncovered
+behavior when changed-line coverage falls below the target. Record the
+coverage totals, then remove generated reports, raw profiles, and coverage
+build output.

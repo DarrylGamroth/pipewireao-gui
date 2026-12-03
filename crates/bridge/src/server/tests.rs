@@ -748,3 +748,114 @@ fn selected_session_uses_websocket_credentials() {
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     assert!(response.contains("view: []"));
 }
+
+#[test]
+#[ignore = "requires the private daemon from scripts/test-native-registry.sh"]
+fn sample_socket_keeps_reading_registry_across_subscription_changes() {
+    let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
+    let mut config = test_config("127.0.0.1:0".parse().unwrap());
+    config.origin = None;
+    config.token = None;
+    config.service.remote = remote;
+    let server = Bridge::configured(config).unwrap();
+    let address = server.address();
+    let mut request = format!("ws://{address}/samples")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        pipewireao_gui::engineering::FULL_PROTOCOL.parse().unwrap(),
+    );
+    let stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
+
+    let read = |socket: &mut tungstenite::WebSocket<TcpStream>| {
+        let Message::Binary(bytes) = socket.read().unwrap() else {
+            panic!("Expected an observation message")
+        };
+        let message = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
+        (message.header, wire::fields(message.payload).unwrap())
+    };
+    let (hello, _) = read(&mut socket);
+    assert_eq!(hello.kind, Kind::Hello);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (node, serial) = loop {
+        assert!(
+            Instant::now() < deadline,
+            "Source did not appear in the registry"
+        );
+        let (header, fields) = read(&mut socket);
+        assert_eq!(header.kind, Kind::Registry);
+        if fields[1] != Value::String("Connected".into()) {
+            continue;
+        }
+        let Value::Struct(nodes) = &fields[3] else {
+            panic!("Expected registry nodes")
+        };
+        if let Some(identity) = nodes.iter().find_map(|node| {
+            let Value::Struct(fields) = node else {
+                return None;
+            };
+            matches!(fields.get(2), Some(Value::String(name)) if name == "gui-idle-video-source")
+                .then(|| (fields[0].clone(), fields[1].clone()))
+        }) {
+            break identity;
+        }
+    };
+    let send = |socket: &mut tungstenite::WebSocket<TcpStream>, kind, request_id, fields| {
+        let bytes =
+            wire::message(kind, request_id, hello.generation, Value::Struct(fields)).unwrap();
+        socket.send(Message::Binary(bytes.into())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < deadline, "Missing reply to {kind:?}");
+            let (header, fields) = read(socket);
+            assert_eq!(header.generation, hello.generation);
+            if header.request_id == request_id {
+                break header.kind;
+            }
+            assert_eq!(header.kind, Kind::Registry);
+            assert_eq!(header.request_id, 0);
+            assert!(!fields.is_empty());
+        }
+    };
+
+    let subscription = vec![node, serial, wire::id(0), Value::Int(33), Value::None];
+    assert_eq!(
+        send(&mut socket, Kind::UpdateRate, 1, vec![Value::Int(33)]),
+        Kind::Error
+    );
+    assert_eq!(
+        send(&mut socket, Kind::Subscribe, 2, subscription.clone()),
+        Kind::Subscribe
+    );
+    assert_eq!(
+        send(&mut socket, Kind::Subscribe, 3, subscription.clone()),
+        Kind::Error
+    );
+    assert_eq!(
+        send(&mut socket, Kind::UpdateRate, 4, vec![Value::Int(80)]),
+        Kind::UpdateRate
+    );
+    assert_eq!(
+        send(&mut socket, Kind::UpdateRate, 5, vec![Value::Int(-1)]),
+        Kind::Error
+    );
+    assert_eq!(send(&mut socket, Kind::Ack, 6, vec![]), Kind::Error);
+    assert_eq!(
+        send(&mut socket, Kind::Unsubscribe, 7, vec![]),
+        Kind::Unsubscribe
+    );
+    assert_eq!(send(&mut socket, Kind::Registry, 8, vec![]), Kind::Registry);
+    assert_eq!(
+        send(&mut socket, Kind::Subscribe, 9, subscription),
+        Kind::Subscribe
+    );
+    assert_eq!(
+        send(&mut socket, Kind::Unsubscribe, 10, vec![]),
+        Kind::Unsubscribe
+    );
+}

@@ -36,6 +36,11 @@ context.objects = [
         factory.name = support.node.driver
         node.name = gui-test-node
     } }
+    { factory = spa-node-factory args = {
+        factory.name = support.node.driver
+        node.name = gui-idle-video-source
+        media.class = "Video/Source"
+    } }
 ]
 CONFIG
 pipewire-ao -c "$runtime/registry.conf" > "$runtime/daemon.log" 2>&1 &
@@ -50,6 +55,11 @@ if [[ ! -S "$PIPEWIREAO_REMOTE" ]]; then
     exit 1
 fi
 
-for test in connects_and_receives_the_initial_registry observer_survives_transient_client_globals; do
+for test in \
+    connects_and_receives_the_initial_registry \
+    observer_survives_transient_client_globals \
+    shared_sources_retire_without_stopping_registry_peers \
+    sample_socket_keeps_reading_registry_across_subscription_changes
+do
     "$@" "$test" --ignored
 done

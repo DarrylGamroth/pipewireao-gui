@@ -308,3 +308,75 @@ fn run(pending: Receiver<Open>, wake: Arc<OwnedFd>, ready: SyncSender<Result<(),
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires the private daemon from scripts/test-native-registry.sh"]
+    fn shared_sources_retire_without_stopping_registry_peers() {
+        let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
+        let owner = ObservationLoop::start().unwrap();
+        let (changed, notices) = mpsc::sync_channel(1);
+        let registry = owner
+            .connect(
+                remote.clone(),
+                Arc::new(move || {
+                    let _ = changed.try_send(());
+                }),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let registered = loop {
+            let graph = registry.snapshot();
+            if graph.connection_status == ConnectionStatus::Connected && graph.core_cookie.is_some()
+            {
+                break graph;
+            }
+            notices
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        };
+
+        for retire_in_step in [true, false] {
+            let (connected, status) = mpsc::sync_channel(1);
+            let source = owner
+                .observe(
+                    remote.clone(),
+                    sample_observation::MAX_SAMPLE_BYTE_COUNT,
+                    move |worker| {
+                        let graph = worker.snapshot();
+                        if graph.connection_status == ConnectionStatus::Connected
+                            && graph.nodes.iter().any(|node| node.name == "gui-test-node")
+                        {
+                            let _ = connected.try_send((graph.generation, graph.core_cookie));
+                            return !retire_in_step;
+                        }
+                        true
+                    },
+                )
+                .unwrap();
+            let (source_generation, cookie) = status.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_ne!(source_generation, registered.generation);
+            assert_eq!(cookie, registered.core_cookie);
+            if retire_in_step {
+                assert_eq!(
+                    source.retired.recv_timeout(Duration::from_secs(3)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+            }
+            let (retired, retirement) = mpsc::channel();
+            let release = thread::spawn(move || {
+                drop(source);
+                retired.send(()).unwrap();
+            });
+            retirement.recv_timeout(Duration::from_secs(3)).unwrap();
+            release.join().unwrap();
+            let current = registry.snapshot();
+            assert_eq!(current.generation, registered.generation);
+            assert_eq!(current.connection_status, ConnectionStatus::Connected);
+        }
+    }
+}
