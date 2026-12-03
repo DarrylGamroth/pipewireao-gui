@@ -1,6 +1,13 @@
-use super::*;
+use super::{
+    Profile,
+    observation::handle_session,
+    wire::{self, id, long},
+};
+use crate::backend::ObservationSession;
 use crate::{observation::SharedObservations, pipewire_worker::PipeWireWorker};
-use pipewireao_gui::bridge_protocol::Header;
+use pipewire::spa::{self, pod::Value};
+use pipewireao_gui::bridge_protocol::{self, Header, Kind};
+use std::sync::Arc;
 
 fn test_session(worker: PipeWireWorker) -> ObservationSession {
     ObservationSession::from_worker(

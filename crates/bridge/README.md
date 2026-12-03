@@ -8,8 +8,10 @@ uses the WebSocket driver to access those same operations.
 | --- | --- |
 | `backend` | Native resources and immutable selections; typed observation, RTC, management and discovery sessions; identity, payload and capability admission |
 | `backend::ObservationSession` | Exact metadata/engineering connection, source/rate/port validation, monotonic sample credit and terminal deadlines |
-| `service` / `async_service` / `wire` | POD decoding/encoding, endpoint negotiation, chunk framing and projection of native parameter records |
-| `server` / WebSocket adapter | TCP/HTTP, authentication and Origin checks, global connection budgets, framing and IO deadlines |
+| `service::observation` | Observation requests, registry publication and sample delivery for one POD connection |
+| `service` / `wire` | Endpoint profiles, POD encoding and projection of native parameter records |
+| `async_service` | WebSocket polling, reply order, sample chunk writes and connection retirement |
+| `server` | TCP/HTTP, authentication and Origin checks, WebSocket upgrades and connection budgets |
 | PipeWire module / standalone host | Typed startup options, server/module lifetime, failure propagation and signals |
 
 A protocol-independent consumer can inspect and subscribe using ordinary Rust

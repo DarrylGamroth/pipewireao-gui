@@ -497,7 +497,9 @@ fn binary_registry_roundtrip_over_websocket() {
     assert_eq!(wire::fields(reply.payload).unwrap().len(), 6);
 
     socket
-        .send(Message::Binary(vec![0; wire::MAX_REQUEST + 1].into()))
+        .send(Message::Binary(
+            vec![0; Endpoint::Events { full: false }.max_request() + 1].into(),
+        ))
         .unwrap();
     let rejected = next_reply(&mut socket);
     assert!(

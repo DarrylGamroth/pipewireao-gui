@@ -3,21 +3,15 @@
 //! The host must cancel and drain connection futures rather than aborting them:
 //! every native operation and native destructor is awaited before returning.
 use crate::{
-    backend::{
-        ManagementSession, ObservationSession, RtcSession, SampleDelivery, SampleSubscription,
-        SessionConnection,
+    backend::{ManagementSession, RtcSession, SessionConnection},
+    service::{
+        self, Batch, Endpoint, Service,
+        observation::{Observation, Sample},
     },
-    pipewire_worker::GraphSnapshot,
-    service::{self, Endpoint, Service},
     wire,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::{Sink, SinkExt, StreamExt};
-use pipewire::spa::pod::Value;
-use pipewireao_gui::{
-    bridge_protocol::{self, Kind},
-    client::SampleSnapshot,
-};
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -231,9 +225,10 @@ async fn send_sample(
     stop: &CancellationToken,
     sample: &Sample,
 ) -> Result<(), String> {
-    let bytes = service::sample_bytes(&sample.sample);
+    let bytes = sample.bytes();
+    let deadline = Instant::from_std(sample.deadline);
     for (index, chunk) in bytes.chunks(wire::CHUNK_BYTES).enumerate() {
-        if Instant::now() >= sample.deadline {
+        if Instant::now() >= deadline {
             return Err("sample transfer timed out".into());
         }
         let message = wire::sample_message(
@@ -244,7 +239,7 @@ async fn send_sample(
             &sample.metadata,
             chunk,
         )?;
-        send(socket, stop, message, Some(sample.deadline)).await?;
+        send(socket, stop, message, Some(deadline)).await?;
     }
     Ok(())
 }
@@ -254,49 +249,6 @@ enum Native {
     Rtc(Box<RtcSession>),
     Management(Box<ManagementSession>),
     Sessions(SessionConnection),
-}
-
-struct Observation {
-    session: ObservationSession,
-    subscription: Option<SampleSubscription>,
-    snapshot: GraphSnapshot,
-    published: Option<(u64, u64)>,
-    sample_path: bool,
-    full: bool,
-}
-
-#[derive(Default)]
-struct Batch {
-    messages: Vec<Vec<u8>>,
-    terminal: Option<String>,
-}
-
-struct Sample {
-    generation: u64,
-    id: u64,
-    deadline: Instant,
-    metadata: Vec<u8>,
-    sample: SampleSnapshot,
-}
-
-impl Sample {
-    fn from_delivery(
-        delivery: SampleDelivery,
-        generation: u64,
-        max_bytes: usize,
-    ) -> Result<Self, String> {
-        let bytes = service::sample_bytes(&delivery.sample);
-        if bytes.is_empty() || bytes.len() > max_bytes {
-            return Err("invalid network sample size".into());
-        }
-        Ok(Self {
-            generation,
-            id: delivery.id,
-            deadline: delivery.deadline.into(),
-            metadata: service::sample_metadata(&delivery.sample)?,
-            sample: delivery.sample,
-        })
-    }
 }
 
 impl Native {
@@ -320,33 +272,8 @@ impl Native {
                 None,
             )),
             Endpoint::Events { full } | Endpoint::Samples { full } => {
-                let session = service
-                    .backend
-                    .observation_session(service::profile(full))?;
-                let snapshot = session.raw_snapshot()?;
-                let hello = wire::message(
-                    Kind::Hello,
-                    0,
-                    snapshot.generation,
-                    Value::Struct(vec![
-                        Value::String(endpoint.protocol().into()),
-                        Value::Bool(true),
-                        Value::Int(service::profile(full).max_sample_bytes() as i32),
-                        Value::Int(wire::CHUNK_BYTES as i32),
-                        Value::Bool(true),
-                    ]),
-                )?;
-                Ok((
-                    Self::Observation(Box::new(Observation {
-                        session,
-                        subscription: None,
-                        snapshot,
-                        published: None,
-                        sample_path: matches!(endpoint, Endpoint::Samples { .. }),
-                        full,
-                    })),
-                    Some(hello),
-                ))
+                let (observation, hello) = Observation::open(endpoint, service, full)?;
+                Ok((Self::Observation(Box::new(observation)), Some(hello)))
             }
         }
     }
@@ -378,52 +305,7 @@ impl Native {
                         )?);
                 }
             }
-            Self::Observation(observation) => {
-                let Observation {
-                    session,
-                    subscription,
-                    snapshot,
-                    published,
-                    sample_path,
-                    ..
-                } = observation.as_mut();
-                *snapshot = session.wire_snapshot(*sample_path)?;
-                for (id, event) in session.poll_engineering() {
-                    batch.messages.push(wire::engineering_message(
-                        id,
-                        snapshot.generation,
-                        &event,
-                    )?);
-                }
-                if session.needs_teardown() {
-                    batch.terminal = Some(
-                        "Native engineering outcome is unknown; connection retired without replay"
-                            .into(),
-                    );
-                    return Ok(batch);
-                }
-                if let Some(subscription) = subscription
-                    && let Err(error) = subscription.validate()
-                {
-                    batch
-                        .messages
-                        .push(error_message(0, snapshot.generation, error.clone())?);
-                    batch.terminal = Some(error);
-                    return Ok(batch);
-                }
-                if *published != Some((snapshot.generation, snapshot.revision)) {
-                    batch.messages.push(wire::message(
-                        Kind::Registry,
-                        0,
-                        snapshot.generation,
-                        service::registry(snapshot, *sample_path)?,
-                    )?);
-                    *published = Some((snapshot.generation, snapshot.revision));
-                }
-                if session.expired() {
-                    batch.terminal = Some("sample acknowledgement timed out".into());
-                }
-            }
+            Self::Observation(observation) => return observation.poll(),
         }
         Ok(batch)
     }
@@ -473,62 +355,7 @@ impl Native {
                     )?);
                 }
             }
-            Self::Observation(observation) => {
-                let Observation {
-                    session,
-                    subscription,
-                    snapshot,
-                    sample_path,
-                    full,
-                    ..
-                } = observation.as_mut();
-                let request = bridge_protocol::decode(bytes, wire::MAX_REQUEST)?;
-                if request.header.kind == Kind::Engineering && *full && !*sample_path {
-                    let typed = pipewireao_gui::engineering::decode_request(request.payload)?;
-                    let local = typed.request_id();
-                    let event = session
-                        .engineering_request(
-                            request.header.generation,
-                            request.header.request_id,
-                            typed,
-                        )
-                        .unwrap_or_else(|reason| {
-                            Some(pipewireao_gui::engineering::Event::Rejected {
-                                request: local,
-                                reason,
-                            })
-                        });
-                    if let Some(event) = event {
-                        messages.push(wire::engineering_message(
-                            request.header.request_id,
-                            snapshot.generation,
-                            &event,
-                        )?);
-                    }
-                } else {
-                    match service::handle_session(
-                        session,
-                        snapshot,
-                        *sample_path,
-                        subscription,
-                        request,
-                        *full,
-                    ) {
-                        Ok(Some(value)) => messages.push(wire::message(
-                            request.header.kind,
-                            request.header.request_id,
-                            snapshot.generation,
-                            value,
-                        )?),
-                        Ok(None) => {}
-                        Err(error) => messages.push(error_message(
-                            request.header.request_id,
-                            snapshot.generation,
-                            error,
-                        )?),
-                    }
-                }
-            }
+            Self::Observation(observation) => return observation.request(bytes),
         }
         Ok(messages)
     }
@@ -537,39 +364,19 @@ impl Native {
         let Self::Observation(observation) = self else {
             return Ok(None);
         };
-        let Observation {
-            subscription: Some(subscription),
-            snapshot,
-            full,
-            ..
-        } = observation.as_mut()
-        else {
-            return Ok(None);
-        };
-        let Some(delivery) = subscription.poll()? else {
-            return Ok(None);
-        };
-        Sample::from_delivery(
-            delivery,
-            snapshot.generation,
-            service::profile(*full).max_sample_bytes(),
-        )
-        .map(Some)
+        observation.sample()
     }
-}
-
-fn error_message(id: u64, generation: u64, detail: String) -> Result<Vec<u8>, String> {
-    wire::message(
-        Kind::Error,
-        id,
-        generation,
-        Value::Struct(vec![Value::String(detail)]),
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::SampleDelivery;
+    use pipewire::spa::pod::Value;
+    use pipewireao_gui::{
+        bridge_protocol::{self, Kind},
+        client::SampleSnapshot,
+    };
 
     #[tokio::test(start_paused = true)]
     async fn stalled_final_chunk_expires_at_the_sample_deadline() {

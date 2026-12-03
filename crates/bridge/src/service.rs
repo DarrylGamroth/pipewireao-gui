@@ -1,16 +1,21 @@
 //! POD endpoint configuration, observation requests and sample metadata.
 use super::wire::{self, id, long};
-use crate::backend::observation::{ObservationSession, Profile, SampleSubscription};
-use crate::pipewire_worker::GraphSnapshot;
+use crate::backend::Profile;
 use pipewire::spa::{self, pod::Value};
-use pipewireao_gui::{
-    bridge_protocol::{self, Kind},
-    client::{
-        NdArrayElementType, NdArrayLayout, NodeIdentity, ObservationKind, SampleClock,
-        SampleSnapshot, SampleTiming,
-    },
+use pipewireao_gui::bridge_protocol;
+use pipewireao_gui::client::{
+    NdArrayElementType, NdArrayLayout, ObservationKind, SampleClock, SampleSnapshot, SampleTiming,
 };
 use std::{sync::Arc, time::Duration};
+
+pub(crate) mod observation;
+
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub(crate) messages: Vec<Vec<u8>>,
+    pub(crate) terminal: Option<String>,
+}
+
 /// Protocol identifier for the restricted read-only observation endpoints.
 pub const PROTOCOL: &str = "pipewireao-bridge.v5";
 pub(crate) const POLL: Duration = Duration::from_millis(5);
@@ -116,76 +121,6 @@ pub(crate) fn profile(full: bool) -> Profile {
         Profile::Restricted
     }
 }
-pub(crate) fn handle_session(
-    session: &ObservationSession,
-    snapshot: &GraphSnapshot,
-    sample_path: bool,
-    subscription: &mut Option<SampleSubscription>,
-    request: bridge_protocol::Message<'_>,
-    full: bool,
-) -> Result<Option<Value>, String> {
-    let fields = wire::fields(request.payload)?;
-    if request.header.generation != snapshot.generation {
-        return Err("stale native connection generation".into());
-    }
-    match request.header.kind {
-        Kind::Registry if fields.is_empty() => Ok(Some(registry(snapshot, sample_path)?)),
-        Kind::Parameters => {
-            let node = wire::source(snapshot, request.header.generation, &fields)?;
-            session.parameters(NodeIdentity::with_object_serial(
-                pipewireao_gui::client::ConnectionGeneration(snapshot.generation),
-                u64::from(node.id),
-                node.object_serial,
-            ))?;
-            Ok(Some(wire::parameters(node, &fields)?))
-        }
-        Kind::Subscribe if sample_path => {
-            if subscription.is_some() || session.has_outstanding() {
-                return Err("unsubscribe and acknowledge before changing source".into());
-            }
-            let desired = wire::subscription(snapshot, request.header.generation, &fields, full)?;
-            *subscription = Some(session.subscribe(desired)?);
-            Ok(Some(Value::Struct(vec![])))
-        }
-        Kind::UpdateRate if full && sample_path => {
-            let [Value::Int(millis)] = fields.as_slice() else {
-                return Err("UpdateRate requires one period Int".into());
-            };
-            let millis: u64 = (*millis)
-                .try_into()
-                .map_err(|_| "Observation period must be20..10000ms")?;
-            subscription
-                .as_mut()
-                .ok_or("No active sample subscription")?
-                .set_period(Duration::from_millis(millis))?;
-            Ok(Some(Value::Struct(vec![])))
-        }
-        Kind::Unsubscribe if fields.is_empty() => {
-            if session.has_outstanding() {
-                return Err("acknowledge outstanding sample before unsubscribing".into());
-            }
-            *subscription = None;
-            Ok(Some(Value::Struct(vec![])))
-        }
-        Kind::Ack if fields.is_empty() => {
-            session.acknowledge(request.header.request_id)?;
-            Ok(None)
-        }
-        _ => Err("unsupported operation on this read-only endpoint".into()),
-    }
-}
-
-pub(crate) fn registry(snapshot: &GraphSnapshot, sample_path: bool) -> Result<Value, String> {
-    wire::registry(
-        snapshot,
-        if sample_path {
-            wire::RegistryProjection::Samples
-        } else {
-            wire::RegistryProjection::Full
-        },
-    )
-}
-
 pub(crate) fn sample_bytes(sample: &SampleSnapshot) -> &[u8] {
     match sample {
         SampleSnapshot::Video(frame) => &frame.pixels,

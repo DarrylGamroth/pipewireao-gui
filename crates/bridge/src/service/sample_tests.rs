@@ -3,7 +3,7 @@ use crate::{
     backend::observation::check_invalidation,
     pipewire_worker::{PipeWireWorker, SampleInvalidation},
 };
-use pipewireao_gui::client::ConnectionGeneration;
+use pipewireao_gui::client::{ConnectionGeneration, NodeIdentity};
 
 type OwnedSample = (u64, Vec<u8>, Vec<u8>);
 fn sample(
