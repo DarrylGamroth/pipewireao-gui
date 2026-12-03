@@ -42,6 +42,26 @@ fn native_graph_renders_without_connecting_or_preview_data() {
     );
 }
 
+#[test]
+fn event_log_shows_errors_in_a_table() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 900.0))
+        .build_eframe(|_| {
+            let mut app = PipeWireAoApp::new(example_config(), None, false);
+            app.rtc_auto_select = false;
+            app.event_log.error("RTC", "Owner unavailable");
+            app.reveal_panel(PanelTab::EventLog);
+            app
+        });
+    harness.run_steps(4);
+
+    let timestamp = harness.get_by_label("Time (UTC)").rect();
+    let message = harness.get_by_label("Message").rect();
+    let error = harness.get_by_label("Owner unavailable").rect();
+    assert!(timestamp.right() < message.left());
+    assert!(message.bottom() < error.top());
+}
+
 fn preview_app() -> PipeWireAoApp {
     let mut app = PipeWireAoApp::new(example_config(), None, true);
     app.enable_tiles_preview();

@@ -3,12 +3,15 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
+use egui_table::{AutoSizeMode, CellInfo, Column, HeaderCellInfo, HeaderRow, Table, TableDelegate};
+
 use crate::{
     client::{ClientSnapshot, ConnectionGeneration, ConnectionStatus},
     rtc::{RtcEvent, RtcLastOutcome, RtcModel, RtcSelectedSession, RtcSnapshot, RtcState},
 };
 
 const MAX_ENTRIES: usize = 256;
+const ROW_HEIGHT: f32 = 28.0;
 
 struct Entry {
     timestamp: String,
@@ -206,22 +209,19 @@ impl EventLog {
             ui.weak("No events recorded");
             return;
         }
-        egui::ScrollArea::vertical()
+        let width = ui.available_width();
+        Table::new()
+            .id_salt("event-log")
+            .num_rows(self.entries.len() as u64)
+            .columns([
+                Column::new(width * 0.25).range(208.0..=340.0),
+                Column::new(width * 0.15).range(88.0..=180.0),
+                Column::new(width * 0.60).range(140.0..=f32::INFINITY),
+            ])
+            .headers([HeaderRow::new(ROW_HEIGHT)])
+            .auto_size_mode(AutoSizeMode::Always)
             .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for entry in &self.entries {
-                    ui.horizontal(|ui| {
-                        ui.weak(&entry.timestamp);
-                        ui.strong(entry.source);
-                    });
-                    let mut text = egui::RichText::new(&entry.message);
-                    if entry.error {
-                        text = text.color(ui.visuals().error_fg_color);
-                    }
-                    ui.add(egui::Label::new(text).wrap().selectable(true));
-                    ui.separator();
-                }
-            });
+            .show(ui, &mut EventTable(&self.entries));
     }
 
     fn text(&self) -> String {
@@ -237,6 +237,43 @@ impl EventLog {
             );
         }
         text
+    }
+}
+
+struct EventTable<'a>(&'a VecDeque<Entry>);
+
+impl TableDelegate for EventTable<'_> {
+    fn header_cell_ui(&mut self, ui: &mut egui::Ui, cell: &HeaderCellInfo) {
+        egui::Frame::new().inner_margin(4).show(ui, |ui| {
+            ui.strong(["Time (UTC)", "Source", "Message"][cell.group_index]);
+        });
+    }
+
+    fn default_row_height(&self) -> f32 {
+        ROW_HEIGHT
+    }
+
+    fn row_ui(&mut self, ui: &mut egui::Ui, row_nr: u64) {
+        if !row_nr.is_multiple_of(2) {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().faint_bg_color);
+        }
+    }
+
+    fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
+        let entry = &self.0[cell.row_nr as usize];
+        let text = match cell.col_nr {
+            0 => egui::RichText::new(&entry.timestamp).weak(),
+            1 => egui::RichText::new(entry.source),
+            _ if entry.error => {
+                egui::RichText::new(&entry.message).color(ui.visuals().error_fg_color)
+            }
+            _ => egui::RichText::new(&entry.message),
+        };
+        egui::Frame::new().inner_margin(4).show(ui, |ui| {
+            // The label shows its full text on hover when truncated.
+            ui.add(egui::Label::new(text).truncate().selectable(true));
+        });
     }
 }
 

@@ -265,6 +265,8 @@ def connection_workflow(page, url):
     page.keyboard.press('Escape')
     wait_connection_closed(page)
     open_event_log(page)
+    columns = [text_at(page, heading) for heading in ('Time (UTC)', 'Source', 'Message')]
+    assert columns[0]['x'] < columns[1]['x'] < columns[2]['x'], columns
     text_at(page, 'fixture · Running')
     text_at(page, fixture.selection_error)
     viewport = page.viewport_size
