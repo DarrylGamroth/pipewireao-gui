@@ -14,36 +14,49 @@ pub fn show_connection_status(
     observation: &ClientSnapshot,
 ) {
     let status = if !rtc.connected {
-        "RTC · disconnected".to_owned()
+        "Disconnected"
     } else if rtc.fresh_status {
-        format!("RTC · {}", rtc.state.map_or("state unknown", state_label))
+        rtc.state.map_or("State unknown", state_label)
     } else if rtc
         .pending
         .as_ref()
         .is_some_and(|request| request.command == RtcCommand::Status)
     {
-        "RTC · querying status…".to_owned()
+        "Querying status…"
     } else {
-        "RTC · status unavailable".to_owned()
+        "Status unavailable"
     };
-    ui.label(status).on_hover_text(format!(
-        "Last observed RTC session: {}\nConnection generation: {}",
-        rtc.session_id.as_deref().unwrap_or("unknown"),
-        rtc.generation,
-    ));
+    ui.weak("RTC");
+    let status = egui::RichText::new(status);
+    let status = if rtc.connected && rtc.fresh_status && rtc.state == Some(RtcState::Fault) {
+        status.color(ui.visuals().error_fg_color)
+    } else {
+        status
+    };
+    ui.add(egui::Label::new(status).truncate())
+        .on_hover_text(format!(
+            "Last observed RTC session: {}\nConnection generation: {}",
+            rtc.session_id.as_deref().unwrap_or("unknown"),
+            rtc.generation,
+        ));
     if let Some(selected) = selected {
-        ui.label(format!("Session: {}", selected.record.label))
-            .on_hover_text(&selected.record.session_id);
+        ui.add(egui::Label::new(egui::RichText::new(&selected.record.label).weak()).truncate())
+            .on_hover_text(format!(
+                "{}\n{}",
+                selected.record.label, selected.record.session_id
+            ));
     }
     ui.separator();
+    ui.weak("PipeWire");
     let status = match observation.connection_status {
-        ConnectionStatus::Disconnected => "PipeWire · disconnected".to_owned(),
-        ConnectionStatus::Connecting => "PipeWire · connecting…".to_owned(),
+        ConnectionStatus::Disconnected => "Disconnected".to_owned(),
+        ConnectionStatus::Connecting => "Connecting…".to_owned(),
         ConnectionStatus::Connected => {
-            format!("PipeWire · connected · {} nodes", observation.nodes.len())
+            let count = observation.nodes.len();
+            format!("{count} {}", if count == 1 { "node" } else { "nodes" })
         }
     };
-    ui.label(status)
+    ui.add(egui::Label::new(status).truncate())
         .on_hover_text("PipeWire observation is independent of RTC lifecycle.");
 }
 

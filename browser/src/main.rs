@@ -1444,41 +1444,25 @@ impl eframe::App for PipeWireAoApp {
                 .set_open_unavailable(self.management_state.fits_available().err());
             self.show_workstation_menu(ui);
             self.show_connection_dialog(ui.ctx());
-            ui.horizontal_wrapped(|ui| {
-                let rtc = self.rtc_model.snapshot_ref();
-                pipewireao_gui::view_panel::show_connection_status(
-                    ui,
-                    rtc,
-                    self.rtc_selected.as_ref(),
-                    self.client_model.snapshot(),
-                );
-                if self.direct_engineering_access {
-                    ui.colored_label(ui.visuals().warn_fg_color, "direct PipeWire controls");
-                }
-            });
-            // Keep transient observation/RTC diagnostics in one fixed-height row:
-            // changing a warning must not move the workspace under an active pointer.
-            let diagnostic =
-                self.diagnostic
-                    .as_ref()
-                    .or(self.client_model.snapshot().diagnostic.as_ref());
-            let status = [
+            let observation = self.client_model.snapshot();
+            pipewireao_gui::workstation_menu::show_status_bar(
+                ui,
                 self.workspace_notice.as_deref(),
-                diagnostic.map(String::as_str),
-                self.rtc_diagnostic.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            ui.allocate_ui(
-                egui::vec2(
-                    ui.available_width(),
-                    ui.text_style_height(&egui::TextStyle::Body),
-                ),
+                [
+                    self.diagnostic.as_deref(),
+                    observation.diagnostic.as_deref(),
+                    self.rtc_diagnostic.as_deref(),
+                ],
                 |ui| {
-                    ui.add(egui::Label::new(&status).truncate())
-                        .on_hover_text(&status);
+                    pipewireao_gui::view_panel::show_connection_status(
+                        ui,
+                        self.rtc_model.snapshot_ref(),
+                        self.rtc_selected.as_ref(),
+                        observation,
+                    );
+                    if self.direct_engineering_access {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
+                    }
                 },
             );
             if !self.view_config.required_companions().is_empty() {

@@ -3,55 +3,32 @@ use eframe::egui;
 
 impl PipeWireAoApp {
     pub(super) fn show_workspace_status(&self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if self.panel_preview {
-                ui.colored_label(ui.visuals().warn_fg_color, "Renderer study · disconnected");
-            } else if self.direct_engineering_access {
-                ui.colored_label(ui.visuals().warn_fg_color, "direct PipeWire controls");
-            }
-            if !self.panel_preview {
-                self.show_connection_status(ui);
-            }
-            ui.separator();
-            let source = std::path::Path::new(&self.config_source)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&self.config_source);
-            ui.weak(format!("Views: {source}"))
-                .on_hover_text(&self.config_source);
-        });
         let errors = [
             self.config_error.as_deref(),
             self.connection_error.as_deref(),
             self.client_model.snapshot().diagnostic.as_deref(),
         ];
-        let messages = self
-            .workspace_notice
-            .as_deref()
-            .into_iter()
-            .chain(errors.into_iter().flatten())
-            .collect::<Vec<_>>();
-        let details = messages.join("\n\n");
-        let summary = messages
-            .iter()
-            .map(|message| message.replace(['\r', '\n'], " "))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let color = if errors.into_iter().any(|error| error.is_some()) {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().text_color()
-        };
-        // Match the browser status row: reserve its height even when empty,
-        // and retain every simultaneous notice in the full hover text.
-        ui.allocate_ui(
-            egui::vec2(
-                ui.available_width(),
-                ui.text_style_height(&egui::TextStyle::Body),
-            ),
+        pipewireao_gui::workstation_menu::show_status_bar(
+            ui,
+            self.workspace_notice.as_deref(),
+            errors,
             |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(summary).color(color)).truncate())
-                    .on_hover_text(details);
+                if self.panel_preview {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Renderer study · disconnected");
+                } else {
+                    self.show_connection_status(ui);
+                }
+                ui.separator();
+                ui.weak("Views");
+                let source = std::path::Path::new(&self.config_source)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&self.config_source);
+                ui.add(egui::Label::new(source).truncate())
+                    .on_hover_text(&self.config_source);
+                if self.direct_engineering_access {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
+                }
             },
         );
     }
@@ -108,6 +85,7 @@ mod tests {
             let context = egui::Context::default();
             let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
             let (origin, _) = render(&context, &app, width, 0.0, vec![]);
+            assert!(origin.y < 80.0, "status row displaced workspace at {width}");
             for (index, message) in [
                 "ndarray panel requires a fixed native ndarray format".to_owned(),
                 "A very long diagnostic with details\nsecond line\r\nthird line ".repeat(100),
@@ -138,9 +116,8 @@ mod tests {
     }
 
     #[test]
-    fn long_notices_are_one_line_with_every_full_message_available_on_hover() {
+    fn messages_are_readable_without_displacing_the_workspace() {
         let context = egui::Context::default();
-        context.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
         let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
         app.workspace_notice = Some("Restore notice".into());
         app.config_error = Some("Configuration error\nwith its second line".into());
@@ -150,45 +127,59 @@ mod tests {
             Some("ndarray panel requires a fixed native ndarray format".into()),
             1,
         );
+        let (origin, output) = render(&context, &app, 360.0, 0.0, vec![]);
         let expected = [
             app.workspace_notice.as_deref().unwrap(),
             app.config_error.as_deref().unwrap(),
             app.connection_error.as_deref().unwrap(),
             app.client_model.snapshot().diagnostic.as_deref().unwrap(),
-        ]
-        .join("\n\n");
-        let (origin, output) = render(&context, &app, 240.0, 0.0, vec![]);
-        let text = output
+        ];
+        let position = output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text().starts_with("Restore notice") => {
-                    Some(text)
+                egui::Shape::Text(text) if text.galley.text() == "Messages (4)" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
                 }
                 _ => None,
             })
-            .expect("notice summary");
-        assert_eq!(text.galley.rows.len(), 1);
-        assert!(text.galley.elided, "long summary was not truncated");
-        assert!(text.galley.size().x <= 240.0);
-        let hover = text.pos + text.galley.rect.center().to_vec2();
-        let mut output = output;
-        for tick in 1..5 {
-            let (hover_origin, next) = render(
-                &context,
-                &app,
-                240.0,
-                tick as f64,
-                vec![egui::Event::PointerMoved(hover)],
-            );
-            assert_eq!(hover_origin, origin);
-            output = next;
+            .expect("messages button");
+        for message in expected {
+            assert!(!output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == message)
+            }));
         }
-        assert!(
-            output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
-            }),
-            "tooltip omitted simultaneous notices or their original line breaks"
+        let (with_popup, _) = render(
+            &context,
+            &app,
+            360.0,
+            1.0,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
         );
+        assert_eq!(with_popup, origin);
+        let (with_popup, output) = render(&context, &app, 360.0, 2.0, vec![]);
+        assert_eq!(with_popup, origin);
+        for message in expected {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == message)
+                }),
+                "popup omitted {message}"
+            );
+        }
     }
 }

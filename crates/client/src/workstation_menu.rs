@@ -113,6 +113,73 @@ pub fn show_settings(ui: &mut egui::Ui, settings: Settings<'_>) {
     .on_disabled_hover_text("Reconnect to change the display rate.");
 }
 
+pub fn show_status_bar(
+    ui: &mut egui::Ui,
+    notice: Option<&str>,
+    errors: [Option<&str>; 3],
+    summary: impl FnOnce(&mut egui::Ui),
+) {
+    let mut messages = [notice, errors[0], errors[1], errors[2]];
+    for index in 1..messages.len() {
+        if messages[..index].contains(&messages[index]) {
+            messages[index] = None;
+        }
+    }
+    let present = messages.iter().flatten().count();
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let label = if present == 0 {
+                egui::RichText::new("Messages")
+            } else {
+                egui::RichText::new(format!("Messages ({present})"))
+            };
+            let label = if errors.iter().any(Option::is_some) {
+                label.color(ui.visuals().error_fg_color)
+            } else {
+                label
+            };
+            let button = ui
+                .add_enabled_ui(present > 0, |ui| {
+                    ui.add_sized(
+                        [size.x.min(100.0), size.y],
+                        egui::Button::new(label).truncate(),
+                    )
+                })
+                .inner;
+            egui::Popup::menu(&button)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let viewport = ui.ctx().content_rect();
+                    ui.set_width((viewport.width() - 24.0).clamp(1.0, 480.0));
+                    egui::ScrollArea::vertical()
+                        .max_height((viewport.height() * 0.5).min(240.0))
+                        .show(ui, |ui| {
+                            for (index, message) in messages.into_iter().enumerate() {
+                                if let Some(message) = message {
+                                    let text = egui::RichText::new(message);
+                                    let text = if index == 0 {
+                                        text
+                                    } else {
+                                        text.color(ui.visuals().error_fg_color)
+                                    };
+                                    ui.add(egui::Label::new(text).wrap().selectable(true));
+                                }
+                            }
+                        });
+                });
+            if ui.available_width() > 0.0 {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                    summary(ui);
+                });
+            }
+        },
+    );
+}
+
 /// Name the action independently of the session shown in the status row.
 pub fn connection_label(connected: bool, reconnect: bool) -> &'static str {
     if reconnect {

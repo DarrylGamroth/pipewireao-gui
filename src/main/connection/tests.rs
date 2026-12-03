@@ -53,6 +53,24 @@ fn app(preview: bool) -> PipeWireAoApp {
     PipeWireAoApp::new(crate::tests::example_config(), None, preview)
 }
 
+fn assert_connection_status(
+    app: &PipeWireAoApp,
+    context: &egui::Context,
+    rtc: &str,
+    pipewire: &str,
+) {
+    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["RTC", rtc, "PipeWire", pipewire]);
+}
+
 #[test]
 fn connection_action_is_visible_in_preview_and_disconnected_mode() {
     for preview in [true, false] {
@@ -251,13 +269,10 @@ fn dialog_button_explicitly_connects_without_a_lifecycle_request() {
 fn connection_status_uses_owner_evidence_independently_of_pipewire() {
     let mut app = app(false);
     let context = egui::Context::default();
-    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-    text_position(&output, "RTC · disconnected");
-    text_position(&output, "PipeWire · disconnected");
+    assert_connection_status(&app, &context, "Disconnected", "Disconnected");
     let generation = app.rtc_model.connect();
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
-    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-    text_position(&output, "RTC · querying status…");
+    assert_connection_status(&app, &context, "Querying status…", "Disconnected");
     app.rtc_model.apply(RtcEvent::Reply {
         generation,
         reply: RtcReply {
@@ -277,18 +292,14 @@ fn connection_status_uses_owner_evidence_independently_of_pipewire() {
             )),
         },
     });
-    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-    text_position(&output, "RTC · RUNNING");
-    text_position(&output, "PipeWire · disconnected");
+    assert_connection_status(&app, &context, "RUNNING", "Disconnected");
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
     app.rtc_model.apply(RtcEvent::Unknown {
         generation,
         id: request.id,
         detail: "fixture disconnect".into(),
     });
-    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-    text_position(&output, "RTC · disconnected");
-    text_position(&output, "PipeWire · disconnected");
+    assert_connection_status(&app, &context, "Disconnected", "Disconnected");
 }
 
 #[test]
@@ -297,8 +308,7 @@ fn pending_non_status_query_does_not_claim_status_refresh() {
     app.rtc_model.connect();
     app.rtc_model.request(RtcCommand::Groups).unwrap();
     let context = egui::Context::default();
-    let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-    text_position(&output, "RTC · status unavailable");
+    assert_connection_status(&app, &context, "Status unavailable", "Disconnected");
 }
 
 #[test]
@@ -382,12 +392,8 @@ fn pipewire_status_uses_model_evidence_not_adapter_or_remote_draft() {
     let mut app = app(false);
     let context = egui::Context::default();
     for (revision, connection_status, label) in [
-        (1, ConnectionStatus::Connecting, "PipeWire · connecting…"),
-        (
-            2,
-            ConnectionStatus::Connected,
-            "PipeWire · connected · 0 nodes",
-        ),
+        (1, ConnectionStatus::Connecting, "Connecting…"),
+        (2, ConnectionStatus::Connected, "0 nodes"),
     ] {
         app.client_model.reduce_event(AdapterEvent::Graph {
             generation: ConnectionGeneration(1),
@@ -399,8 +405,6 @@ fn pipewire_status_uses_model_evidence_not_adapter_or_remote_draft() {
         });
         app.remote = "unsubmitted remote draft".into();
         assert!(app.adapter.is_none());
-        let output = context.run_test_ui(input(), |ui| app.show_connection_status(ui));
-        text_position(&output, label);
-        text_position(&output, "RTC · disconnected");
+        assert_connection_status(&app, &context, "Disconnected", label);
     }
 }

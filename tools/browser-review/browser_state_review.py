@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
-from review import click, painted, text_at
+from review import click, click_at, painted, text_at
 from live_review import state, wait_state, connect, disconnect, open_menu
 from browser_fixture import PIXELS, Fixture, install_browser_clock
 from dm_deadline_case import dm_deadline
@@ -82,8 +82,12 @@ def restore_without_tiles(page, url, tooltips):
     Fixture(page, config=None, transport='tooltips')
     seed(page, tooltips=tooltips)
     attach(page, url)
+    button = page.wait_for_function("""JSON.parse(document.getElementById('paint-evidence').textContent)
+        .find(entry => entry.text.startsWith('Messages ('))""").json_value()
+    click_at(page, button)
     page.wait_for_function("""JSON.parse(document.getElementById('paint-evidence').textContent)
         .some(entry => entry.text.includes('Using the default panel layout'))""")
+    page.keyboard.press('Escape')
     click(page, 'Graph', side='tree', settled=True)
     click(page, 'fixture-queue', side='display', settled=True)
     page.mouse.click(1000, 270, button='right')
