@@ -39,6 +39,7 @@ pub struct FitsInspectionPanel {
     array: Option<InspectionArray>,
     cube: cube::CubeControls,
     busy: bool,
+    open_unavailable: Option<&'static str>,
     error: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl FitsInspectionPanel {
             array: None,
             cube: Default::default(),
             busy: false,
+            open_unavailable: None,
             error: None,
         }
     }
@@ -97,6 +99,10 @@ impl FitsInspectionPanel {
     }
 
     /// Suppress file actions while the native worker is running.
+    pub fn set_open_unavailable(&mut self, reason: Option<&'static str>) {
+        self.open_unavailable = reason;
+    }
+
     pub fn set_busy(&mut self, busy: bool) {
         self.busy = busy;
     }
@@ -241,15 +247,16 @@ impl FitsInspectionPanel {
                     }
                     ui.end_row();
                     ui.label("Open");
-                    if ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(("Open FITS…", egui::Atom::grow())).min_size(
-                                egui::vec2(ui.spacing().combo_width, ui.spacing().interact_size.y),
-                            ),
-                        )
-                        .clicked()
-                    {
+                    let open = ui.add_enabled(
+                        !self.busy && self.open_unavailable.is_none(),
+                        egui::Button::new(("Open FITS…", egui::Atom::grow())).min_size(egui::vec2(
+                            ui.spacing().combo_width,
+                            ui.spacing().interact_size.y,
+                        )),
+                    );
+                    if let Some(reason) = self.open_unavailable {
+                        open.on_disabled_hover_text(reason);
+                    } else if open.clicked() {
                         actions.push(InspectionAction::OpenFile);
                     }
                     ui.end_row();

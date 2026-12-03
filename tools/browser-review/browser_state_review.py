@@ -13,7 +13,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from review import click, painted, text_at
-from live_review import state, wait_state
+from live_review import state, wait_state, connect, disconnect, open_menu
 from browser_fixture import PIXELS, Fixture, install_browser_clock
 from dm_deadline_case import dm_deadline
 
@@ -50,8 +50,13 @@ def seed(page, configured=777, graph_only=67, tooltips=True):
 def attach(page, url):
     page.goto(url)
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.configuration_ready', timeout=15000)
+
+
+def display_rate_settings(page):
+    open_menu(page, 'Settings')
+    text_at(page, 'Display rate')
 
 
 def saved_workspace(page, key):
@@ -67,9 +72,9 @@ def panel(tiles, tab):
 
 
 def reconnect(page):
-    click(page, 'Disconnect')
+    disconnect(page)
     wait_state(page, "state.status === 'Disconnected' && !state.configuration_ready")
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, "state.status === 'Connected' && state.configuration_ready")
 
 
@@ -153,7 +158,7 @@ def workspace_reconnect(page, url, configured):
 
     page.reload()
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, "state.status === 'Connected' && state.configuration_ready")
     page.wait_for_timeout(300)
     restored = saved_workspace(page, key)
@@ -164,7 +169,9 @@ def workspace_reconnect(page, url, configured):
         fixture.config = PIXELS
         reconnect(page)
         assert any(view['id'] == 'pixels' for view in state(page)['views'])
+        display_rate_settings(page)
         text_at(page, '10 Hz')
+        page.keyboard.press('Escape')
         changed = saved_workspace(page, CONFIGURED_KEY)
         assert panel(changed, {'View': 'pixels'})['visible'], changed
         assert not panel(changed, 'FitsInspection')['detached'], changed
@@ -179,7 +186,7 @@ def main():
     parser.add_argument('--case', choices=('all', 'rate', 'persistence', 'clock', 'deadlines',
                                            'dm-deadline', 'selection', 'workspace', 'artifact-hdus',
                                            'rtc-deadline', 'http-deadlines', 'management-receipts',
-                                           'batch-disconnect'), default='all')
+                                           'batch-disconnect', 'connection'), default='all')
     args = parser.parse_args()
     if not args.url.startswith('http://127.0.0.1:'):
         parser.error('serve a task-owned browser review build on loopback')
@@ -202,6 +209,11 @@ def main():
         if args.case in ('all', 'batch-disconnect'):
             from batch_disconnect_case import batch_disconnects
             report['batch_disconnect'] = batch_disconnects(new, args.url)
+        if args.case in ('all', 'connection'):
+            from batch_disconnect_case import connection_workflow
+            context, page = new()
+            report['connection'] = connection_workflow(page, args.url)
+            context.close()
         if args.case in ('all', 'management-receipts'):
             from management_receipts_case import management_receipts
             report['management_receipts'] = management_receipts(new, args.url)
@@ -226,7 +238,8 @@ def main():
                 while not fixture.subscriptions and time.monotonic() < deadline:
                     page.wait_for_timeout(100)
                 assert fixture.subscriptions and set(fixture.subscriptions) == {100}, fixture.subscriptions
-                assert any(row['text'] == '10 Hz' for row in painted(page))
+                display_rate_settings(page)
+                text_at(page, '10 Hz')
                 report['full_rate' if full else 'restricted_rate'] = fixture.subscriptions
                 context.close()
         if args.case in ('all', 'selection'):
@@ -245,7 +258,7 @@ def main():
                 current = state(page)
                 assert len(current['selected_frames']) == 1 and not current['frames'], current
                 assert struct.unpack('<f', bytes(current['selected_frames'][0]['first_bytes']))[0] == 95
-                click(page, 'Disconnect')
+                disconnect(page)
                 wait_state(page, 'state.status === "Disconnected" && !state.frames.length && !state.selected_frames.length')
                 report['full_selection' if full else 'restricted_selection'] = dict(selections=fixture.selections, sequences=[90,95], raw_retained=False)
                 context.close()
@@ -255,9 +268,11 @@ def main():
             fixture = Fixture(page, config=None)
             seed(page)
             attach(page, args.url)
-            assert any(row['text'] == '15 Hz' for row in painted(page)), [row['text'] for row in painted(page) if row['text'].endswith('Hz')]
+            display_rate_settings(page)
+            text_at(page, '15 Hz')
             click(page, '15 Hz')
             click(page, '10 Hz')
+            page.keyboard.press('Escape')
             page.clock.fast_forward(31000)
             page.wait_for_timeout(300)
             saved = page.evaluate('JSON.parse(localStorage.getItem(' + json.dumps(GRAPH_ONLY_KEY) + '))')
@@ -266,18 +281,21 @@ def main():
             assert saved['settings_layout']['preferred_width'] == 410.0, saved
             assert configured['update_rate_millis'] == 777, configured
             # Presentation persistence is independent of a live observation connection.
-            click(page, 'Disconnect')
-            click(page, '10 Hz')
-            click(page, '15 Hz')
+            disconnect(page)
+            display_rate_settings(page)
+            click(page, '10 Hz', settled=True)
+            click(page, '15 Hz', settled=True)
+            page.keyboard.press('Escape')
             page.clock.fast_forward(31000)
             page.wait_for_timeout(300)
             saved = page.evaluate('JSON.parse(localStorage.getItem(' + json.dumps(GRAPH_ONLY_KEY) + '))')
             assert saved['update_rate_millis'] == 67, saved
             page.reload()
             page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
-            click(page, 'Connect')
+            connect(page)
             wait_state(page, 'state.configuration_ready')
-            assert any(row['text'] == '15 Hz' for row in painted(page))
+            display_rate_settings(page)
+            text_at(page, '15 Hz')
             report['graph_only_save_reload'] = dict(period=saved['update_rate_millis'], configured_preserved=True)
             context.close()
             for tooltips in (False, True):

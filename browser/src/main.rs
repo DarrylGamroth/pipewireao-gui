@@ -58,15 +58,6 @@ use workspace::PanelTab;
 
 const STARTUP_PANELS: &[PanelTab] = &[PanelTab::RtcSession, PanelTab::FitsInspection];
 
-const DISPLAY_RATES: [(&str, Duration); 3] = [
-    ("10 Hz", Duration::from_millis(100)),
-    ("15 Hz", Duration::from_millis(67)),
-    (
-        "30 Hz",
-        pipewireao_gui::client::DEFAULT_OBSERVATION_UPDATE_RATE,
-    ),
-];
-
 #[derive(Default)]
 struct BridgeCapabilities {
     full_observation: bool,
@@ -78,6 +69,12 @@ struct PipeWireAoApp {
     management_state: backend::ManagementState,
     session_client: Option<sessions::SessionClient>,
     sessions_attempted: bool,
+    connection_dialog: bool,
+    connection_failed: bool,
+    selection_request: Option<u64>,
+    cancelled_selection: Option<u64>,
+    pending_attachment: Option<session_ui::PendingAttachment>,
+    selected_attachment: Option<pipewireao_gui::session_bridge::Selected>,
     attachment: Option<String>,
     session_releases: VecDeque<String>,
     view_config: view_config::BrowserViewConfig,
@@ -147,6 +144,12 @@ impl PipeWireAoApp {
             management_state: backend::ManagementState::default(),
             session_client: None,
             sessions_attempted: false,
+            connection_dialog: false,
+            connection_failed: false,
+            selection_request: None,
+            cancelled_selection: None,
+            pending_attachment: None,
+            selected_attachment: None,
             attachment: None,
             session_releases: VecDeque::new(),
             view_config: Default::default(),
@@ -273,6 +276,7 @@ impl PipeWireAoApp {
         let origin = match web_sys::window().and_then(|window| window.location().origin().ok()) {
             Some(origin) => origin,
             None => {
+                self.connection_failed = true;
                 self.diagnostic = Some("Browser origin unavailable".into());
                 return;
             }
@@ -291,7 +295,10 @@ impl PipeWireAoApp {
                 self.diagnostic = None;
                 self.start_configuration_load(context);
             }
-            Err(error) => self.diagnostic = Some(error),
+            Err(error) => {
+                self.connection_failed = true;
+                self.diagnostic = Some(error);
+            }
         }
     }
 
@@ -316,6 +323,13 @@ impl PipeWireAoApp {
         let full = capabilities.full_observation;
         self.rtc_full_profile = full;
         self.rtc_controls_available = capabilities.rtc_controls;
+        if full
+            && self.attachment.is_some()
+            && let Some(adapter) = self.adapter.as_mut()
+        {
+            adapter.set_engineering_available(capabilities.engineering_controls);
+            return adapter.set_update_rate(self.display_period);
+        }
         // Configuration and saved presentation are admitted before construction.
         // This also applies the saved cadence to the restricted profile, whose
         // existing sockets do not accept a live rate change.
@@ -355,6 +369,11 @@ impl PipeWireAoApp {
         self.sessions_attempted = false;
         self.attachment = None;
         self.session_releases.clear();
+        self.connection_failed = false;
+        self.selection_request = None;
+        self.cancelled_selection = None;
+        self.pending_attachment = None;
+        self.selected_attachment = None;
         self.view_config.cancel();
         self.pending_view_config = None;
     }
@@ -407,10 +426,10 @@ impl PipeWireAoApp {
         // RawInput time only advances during painting; polling also runs from
         // hidden-page timers. Use the same monotonic browser clock in both paths.
         let now = eframe::web::now_sec();
-        let events = self
-            .adapter
-            .as_mut()
-            .map_or_else(Vec::new, ClientAdapter::poll);
+        let mut events = self.poll_pending_attachment(context, now);
+        if let Some(adapter) = self.adapter.as_mut() {
+            events.extend(adapter.poll());
+        }
         let topology_changed = events.iter().any(port_observation::changes_port_topology);
         for event in events {
             match &event {
@@ -425,6 +444,7 @@ impl PipeWireAoApp {
                     generation,
                     diagnostic,
                 } if generation.0 == self.generation => {
+                    self.connection_failed = true;
                     // An early close can precede the graph's first generation.
                     if self.client_model.snapshot().connection_generation != Some(*generation) {
                         self.diagnostic = diagnostic.clone();
@@ -488,6 +508,7 @@ impl PipeWireAoApp {
                 }
                 Err(error) => {
                     self.rtc_auto_attach = false;
+                    self.connection_failed = true;
                     self.diagnostic = Some(error);
                 }
             }
@@ -1421,102 +1442,20 @@ impl eframe::App for PipeWireAoApp {
         );
         ui.ctx().request_repaint_after(self.display_period);
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                if self.rtc_full_profile {
-                    ui.menu_button("File", |ui| {
-                        if ui
-                            .add_enabled(
-                                !self.view_config.busy()
-                                    && self
-                                        .session_client
-                                        .as_ref()
-                                        .is_some_and(|client| !client.busy()),
-                                egui::Button::new("Open operator views…"),
-                            )
-                            .clicked()
-                        {
-                            if let Err(error) = self.view_config.open(ui.ctx()) {
-                                self.diagnostic = Some(error);
-                            }
-                            ui.close();
-                        }
-                        ui.menu_button("Session…", |ui| {
-                            let snapshot = self.rtc_model.snapshot();
-                            let action = self.session_client.as_mut().and_then(|client| {
-                                client.show_picker(
-                                    ui,
-                                    self.rtc_selected.as_ref(),
-                                    snapshot.fresh_status,
-                                    snapshot.state,
-                                )
-                            });
-                            if let Some(action) = action {
-                                self.session_action(action);
-                            }
-                        });
-                    });
-                }
-                ui.menu_button("⚙", |ui| {
-                    pipewireao_gui::appearance::show(ui);
-                })
-                .response
-                .on_hover_text("Appearance");
-            });
+            self.fits_inspection
+                .set_open_unavailable(self.management_state.fits_available().err());
+            self.show_workstation_menu(ui);
+            self.show_connection_dialog(ui.ctx());
             ui.horizontal_wrapped(|ui| {
-                ui.strong("PipeWireAO · Browser");
-                if self.adapter.is_some() {
-                    if ui
-                        .button("Disconnect")
-                        .on_hover_text("Disconnect GUI adapters without stopping the RTC session")
-                        .clicked()
-                    {
-                        self.disconnect();
-                    }
-                } else if ui.button("Connect").clicked() {
-                    self.connect(ui.ctx());
-                }
-                let rtc = self.rtc_model.snapshot();
+                let rtc = self.rtc_model.snapshot_ref();
                 pipewireao_gui::view_panel::show_connection_status(
                     ui,
-                    &rtc,
+                    rtc,
                     self.rtc_selected.as_ref(),
                     self.client_model.snapshot(),
                 );
                 if self.direct_engineering_access {
                     ui.colored_label(ui.visuals().warn_fg_color, "direct PipeWire controls");
-                }
-                ui.collapsing("Authentication", |ui| {
-                    ui.label("Bridge token (if required)");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.token)
-                            .password(true)
-                            .desired_width(220.0),
-                    );
-                });
-                let previous_period = self.display_period;
-                egui::ComboBox::from_label("Display rate")
-                    .selected_text(
-                        DISPLAY_RATES
-                            .iter()
-                            .find(|(_, period)| *period == self.display_period)
-                            .map_or("Custom", |(label, _)| *label),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (label, period) in DISPLAY_RATES {
-                            ui.add_enabled_ui(
-                                self.adapter.is_none() || self.rtc_full_profile,
-                                |ui| {
-                                    ui.selectable_value(&mut self.display_period, period, label);
-                                },
-                            );
-                        }
-                    });
-                if previous_period != self.display_period
-                    && let Some(adapter) = self.adapter.as_mut()
-                    && let Err(error) = adapter.set_update_rate(self.display_period)
-                {
-                    self.display_period = previous_period;
-                    self.diagnostic = Some(error);
                 }
             });
             // Keep transient observation/RTC diagnostics in one fixed-height row:

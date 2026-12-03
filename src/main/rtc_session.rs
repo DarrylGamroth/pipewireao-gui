@@ -58,6 +58,7 @@ impl PipeWireAoApp {
             }
         }
 
+        self.poll_pending_rtc_selection();
         let events = self
             .rtc_adapter
             .as_mut()
@@ -72,25 +73,7 @@ impl PipeWireAoApp {
             .unwrap_or_default();
         for event in events {
             let event = match event {
-                RtcAdapterEvent::Selected {
-                    generation,
-                    session,
-                } => {
-                    self.rtc_attach_pending = false;
-                    self.rtc_selection_pending = None;
-                    self.mark_selection_verified(&session);
-                    self.rtc_selected_session = Some(session);
-                    self.rtc_selected_status_fresh = true;
-                    self.rtc_model.connect_generation(generation);
-                    self.submit_rtc_command(RtcCommand::Status);
-                    self.rtc_graph_pending = Some(false);
-                    self.queue_session_properties();
-                    continue;
-                }
-                RtcAdapterEvent::SelectionFailed { entry, .. } => {
-                    self.rtc_attach_pending = false;
-                    self.rtc_selection_pending = None;
-                    self.reject_session_selection(entry);
+                RtcAdapterEvent::Selected { .. } | RtcAdapterEvent::SelectionFailed { .. } => {
                     continue;
                 }
                 RtcAdapterEvent::Rtc(event) => event,
@@ -271,6 +254,7 @@ impl PipeWireAoApp {
             self.connection_error = None;
             self.direct_engineering_access = false;
         }
+        self.pending_rtc_adapter = None;
         self.rtc_selection_pending = None;
         self.rtc_attach_pending = false;
         self.rtc_selected_status_fresh = false;
@@ -309,17 +293,11 @@ impl PipeWireAoApp {
                     .rtc_panel
                     .set_error("Remote loop intent is unavailable in native host".into()),
                 RtcPanelAction::Connect(path) => {
-                    self.disconnect_rtc();
-                    match super::rtc_adapter::RtcAdapter::start(
+                    let candidate = super::rtc_adapter::RtcAdapter::start(
                         path.into(),
                         self.rtc_model.snapshot().generation.wrapping_add(1),
-                    ) {
-                        Ok(adapter) => {
-                            self.rtc_adapter = Some(adapter);
-                            self.rtc_attach_pending = true;
-                        }
-                        Err(error) => self.rtc_panel.set_error(error),
-                    }
+                    );
+                    self.stage_rtc_selection(candidate, None);
                 }
                 RtcPanelAction::Disconnect => self.disconnect_rtc(),
                 RtcPanelAction::ViewGraph => self.rtc_graph_pending = Some(true),
@@ -600,44 +578,78 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn select_rtc_session(&mut self, record: RtcSessionRecord) {
-        self.set_panel_preview(false);
-        self.workspace_open = true;
-        self.direct_engineering_access = false;
-        self.reveal_panel(super::workspace::PanelTab::RtcSession);
-        self.navigation
-            .select(super::workspace::PanelTab::RtcSession);
-        self.disconnect_rtc();
-        self.rtc_selection_pending = Some(record.session_id.clone());
-        match super::rtc_adapter::RtcAdapter::select(
+        let candidate = super::rtc_adapter::RtcAdapter::select(
             record.clone(),
             self.rtc_model.snapshot().generation.wrapping_add(1),
-        ) {
+        );
+        self.stage_rtc_selection(candidate, Some(record));
+    }
+
+    fn stage_rtc_selection(
+        &mut self,
+        candidate: Result<super::rtc_adapter::RtcAdapter, String>,
+        record: Option<RtcSessionRecord>,
+    ) {
+        self.rtc_auto_select = false;
+        self.workspace_open = true;
+        match candidate {
             Ok(adapter) => {
-                self.rtc_adapter = Some(adapter);
+                self.rtc_discovery_error = None;
+                self.rtc_selection_pending = record.map(|record| record.session_id);
                 self.rtc_attach_pending = true;
+                self.pending_rtc_adapter = Some(adapter);
             }
-            Err(detail) => {
-                self.rtc_selection_pending = None;
-                self.record_selection_failure(RtcSessionEntry {
-                    record: Some(record),
-                    verification: pipewireao_gui::rtc::RtcSessionVerification::Inaccessible,
-                    detail: detail.clone(),
-                });
-                self.rtc_panel.set_error(detail);
-                self.connection_dialog = Some(super::ConnectionDialog::Session);
+            Err(detail) => self.reject_session_selection(RtcSessionEntry {
+                record,
+                verification: pipewireao_gui::rtc::RtcSessionVerification::Inaccessible,
+                detail,
+            }),
+        }
+    }
+
+    fn poll_pending_rtc_selection(&mut self) {
+        let Some(result) = self
+            .pending_rtc_adapter
+            .as_ref()
+            .and_then(|adapter| adapter.poll_session())
+        else {
+            return;
+        };
+        let adapter = self.pending_rtc_adapter.take();
+        self.rtc_selection_pending = None;
+        self.rtc_attach_pending = false;
+        match result {
+            Ok(session) => {
+                let generation = self.rtc_model.snapshot().generation.wrapping_add(1);
+                self.disconnect_rtc();
+                self.set_panel_preview(false);
+                self.reveal_panel(super::workspace::PanelTab::RtcSession);
+                self.navigation
+                    .select(super::workspace::PanelTab::RtcSession);
+                self.mark_selection_verified(&session);
+                self.last_rtc_session = Some(session.record.clone());
+                self.rtc_selected_session = Some(session);
+                self.rtc_selected_status_fresh = true;
+                self.rtc_adapter = adapter;
+                self.rtc_model.connect_generation(generation);
+                self.connection_dialog = None;
+                self.submit_rtc_command(RtcCommand::Status);
+                self.rtc_graph_pending = Some(false);
+                self.queue_session_properties();
             }
+            Err(entry) => self.reject_session_selection(entry),
         }
     }
 
     fn reject_session_selection(&mut self, entry: RtcSessionEntry) {
-        let detail = entry.detail.clone();
-        self.record_selection_failure(entry);
-        self.disconnect_rtc();
-        self.rtc_panel.set_error(if detail.is_empty() {
+        let detail = if entry.detail.is_empty() {
             "RTC session verification failed".into()
         } else {
-            detail
-        });
+            entry.detail.clone()
+        };
+        self.record_selection_failure(entry);
+        self.rtc_discovery_error = Some(detail.clone());
+        self.rtc_panel.set_error(detail);
         self.connection_dialog = Some(super::ConnectionDialog::Session);
     }
 

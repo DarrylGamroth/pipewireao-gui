@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from browser_fixture import Fixture, PIXELS, fields, install_browser_clock, response
-from live_review import state, wait_state
+from live_review import state, wait_state, open_connection, connect, disconnect
 from review import click, click_at, painted
 
 
@@ -115,7 +115,7 @@ def configure_headers(page, url, server):
     Fixture(page, full=False)
     prepare(page, url)
     serve(page, {path: [{'url': stalled}]})
-    click(page, 'Connect')
+    connect(page)
     trace(page, path, '!r.response && !r.aborted')
     page.clock.fast_forward(15001)
     trace(page, path, 'r.aborted && !r.response')
@@ -132,7 +132,7 @@ def configure_palette_body(page, url, server):
     Fixture(page, full=False, config=PIXELS.replace('view:', 'colormap_files: [a.yaml]\nview:', 1))
     prepare(page, url)
     serve(page, {capabilities: [{'url': blocked}], palette: [{'url': stalled}]})
-    click(page, 'Connect')
+    connect(page)
     trace(page, capabilities, '!r.response && !r.aborted')
     page.clock.fast_forward(10000)
     release_capabilities.set()
@@ -151,7 +151,7 @@ def instrument_body(page, url, server, instrument_config):
     Fixture(page, full=False, config=instrument_config)
     prepare(page, url)
     serve(page, {path: [{'url': stalled}, {'url': retry}]})
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.configuration_ready')
     trace(page, path, 'r.response?.bodyUsed && !r.aborted')
     page.clock.fast_forward(15001)
@@ -169,7 +169,7 @@ def resume_before_timer(page, url, server):
     # Model a resumed fetch callback running before the throttled timeout.
     page.evaluate("() => { window.deferResourceTimers = true; }")
     serve(page, {path: [{'url': stalled}]})
-    click(page, 'Connect')
+    connect(page)
     trace(page, path, 'r.response?.bodyUsed && !r.aborted')
     page.clock.fast_forward(15001)
     assert page.evaluate("() => !resourceTrace.find(r => r.path === '/view-config.yaml').aborted")
@@ -185,12 +185,12 @@ def reconnect(page, url):
     fixture = Fixture(page, full=False)
     prepare(page, url)
     serve(page, {path: [{'late': True}]})
-    click(page, 'Connect')
+    connect(page)
     trace(page, path, 'r.release && !r.aborted')
-    click(page, 'Disconnect')
+    disconnect(page)
     trace(page, path, 'r.aborted')
     fixture.config = PIXELS.replace('id: pixels', 'id: fresh')
-    click(page, 'Connect')
+    connect(page)
     fresh = wait_state(page, "state.configuration_ready && state.views.some(v => v.id === 'fresh') && state")
     page.evaluate("path => { resourceTrace.find(r => r.path === path).release(); }", path)
     trace(page, path, 'r.completed')
@@ -217,7 +217,7 @@ def observer_disconnect(page, url, server, before_registry=False):
     page.route_web_socket('**/events', observer)
     prepare(page, url)
     serve(page, {path: [{'url': stalled}]})
-    click(page, 'Connect')
+    connect(page)
     trace(page, path, 'r.response?.bodyUsed && !r.aborted')
     if not before_registry:
         wait_state(page, "state.status === 'Connected'")
@@ -266,13 +266,12 @@ def replace_attachment(page, url, server, instrument_config):
     page.route('**/view-config.yaml?attachment=*', lambda route: Fixture.resource(route, PIXELS))
     prepare(page, url)
     serve(page, {path: [{'url': stalled}]})
-    click(page, 'Connect')
+    connect(page)
     before = wait_state(page, 'state.configuration_ready && state.status === "Connected" && state')
     trace(page, path, 'r.response?.bodyUsed && !r.aborted')
-    click(page, 'File')
-    click(page, 'Session…')
-    paint_contains(page, 'Standalone · Deadline test')
-    click_at(page, next(row for row in painted(page) if 'Standalone · Deadline test' in row['text']))
+    open_connection(page)
+    paint_contains(page, 'PipeWire only · Deadline test')
+    click_at(page, next(row for row in painted(page) if 'PipeWire only · Deadline test' in row['text']))
     trace(page, path, 'r.aborted')
     trace(page, '/view-config.yaml', "r.query.startsWith('?attachment=') && r.response?.bodyUsed", index=1)
     current = wait_state(page, f"state.generation > {before['generation']} && state.configuration_ready && state")

@@ -197,7 +197,7 @@ uncorrected PSFs, a reference PSF and optional uncompensated/residual OPD maps. 
 bindings are placeholders. Optical measurements depend on the reference, units,
 exposure and sample association published by the scientific owner.
 
-On first use, **Connect to session…** is the primary entry point. Each logical
+Use **Connect…** to open the connection dialog. Each logical
 view honors its configured
 `open_on_start` value and opens its primary independent dockable tab. A
 deformable-mirror view also offers separate Demanded, Applied, Offset, and
@@ -247,22 +247,16 @@ the current UI.
 
 Built-in dock titles are **PipeWire graph**, **RTC session** and **RTC controls**;
 the workspace tree uses contextual groups and configured YAML titles. The
-connection shell offers **Connect to session…**. The RTC dialog is also available from the **File** menu; opening or cancelling it does not alter
-models or adapters. Confirming RTC connection requests fresh status and
-attaches the declared graph and configured sample observations.
-Direct engineering access remains disabled by default.
-Use **File > Disconnect** to detach both GUI adapters without stopping the RTC;
-the previous
-remote name remains available for reconnection.
-The **Settings** menu selects the system, dark, or light interface theme and a
-configurable **Refresh interval** in milliseconds. It paces GUI observation and
-repainting; it does not change the source rate. The default is 33 ms (about
-30 Hz). Explicit Apply and lifecycle button clicks use the verified session. Hidden
-video and ndarray panels stop observing their source until they become visible
-again. Settings are arranged as expandable Appearance, Interaction, Access,
-and Updates branches. Interaction can enable or disable GenICam and other
-source-control tooltips. The workspace header reports the observed connection
-state; panel status reports the available product.
+connection button opens the session picker. A connection verifies fresh RTC
+status before switching, and **Disconnect** leaves the RTC running. **PipeWire
+only** accepts a named remote for read-only observation. **Reconnect** is
+available after a connection is lost. Direct engineering access starts disabled.
+
+Use **File → Open FITS…** for local inspection. **Settings → Display rate** controls
+the display rate. Changes pace GUI observation and repainting. The acquisition
+rate stays at the value set by its owner. The default display rate is about
+30 Hz. Enable **Show source control help** in Settings to display those tooltips.
+The workspace header shows connection status. Each panel shows whether it has data.
 
 ## Build and test
 

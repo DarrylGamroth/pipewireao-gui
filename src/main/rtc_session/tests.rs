@@ -1025,18 +1025,34 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
             }
             app.rtc_adapter = Some(adapter);
             if switch {
-                let mut next = app.rtc_selected_session.as_ref().unwrap().record.clone();
-                next.session_id = "87654321-4321-4321-4321-cba987654321".into();
-                next.remote = "/tmp/nonexistent-gui-rtc-detach-test/core".into();
-                app.select_rtc_session(next);
+                let mut next = app.rtc_selected_session.clone().unwrap();
+                next.record.session_id = "87654321-4321-4321-4321-cba987654321".into();
+                let mut candidate =
+                    crate::rtc_adapter::RtcAdapter::pending_test_adapter(request.generation + 1);
+                candidate.queue_test_selection(next.clone());
+                app.stage_rtc_selection(Ok(candidate), Some(next.record.clone()));
+                assert_eq!(
+                    app.rtc_model.snapshot_ref().pending.as_ref(),
+                    Some(&request)
+                );
+                app.poll_pending_rtc_selection();
+                assert_eq!(app.rtc_selected_session.as_ref(), Some(&next));
             } else {
                 app.disconnect();
                 assert!(app.rtc_adapter.is_none());
             }
             let snapshot = app.rtc_model.snapshot();
-            assert!(snapshot.pending.is_none());
-            assert!(!snapshot.connected && !snapshot.fresh_status);
-            assert!(app.rtc_queries.is_empty());
+            assert!(!snapshot.fresh_status);
+            if switch {
+                let status = snapshot.pending.as_ref().expect("initial verification");
+                assert_eq!(status.command, RtcCommand::Status);
+                assert_ne!(status.generation, request.generation);
+                assert!(snapshot.connected);
+            } else {
+                assert!(snapshot.pending.is_none());
+                assert!(!snapshot.connected);
+                assert!(app.rtc_queries.is_empty());
+            }
             match snapshot.last {
                 Some(RtcLastOutcome::Accepted {
                     request: completed, ..
@@ -1070,4 +1086,28 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
             harness.get_by_label_contains(expected);
         }
     }
+}
+
+#[test]
+fn failed_candidate_preserves_active_session_and_pending_request() {
+    let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    app.rtc_model.connect_generation(7);
+    app.rtc_adapter = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(7));
+    let request = app.rtc_model.request(RtcCommand::Status).unwrap();
+    let before = app.rtc_model.snapshot();
+    app.stage_rtc_selection(crate::rtc_adapter::RtcAdapter::start("\0".into(), 8), None);
+    assert!(app.pending_rtc_adapter.is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.pending_rtc_adapter.is_some() {
+        app.poll_pending_rtc_selection();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(app.rtc_model.snapshot(), before);
+    assert_eq!(
+        app.rtc_model.snapshot_ref().pending.as_ref(),
+        Some(&request)
+    );
+    assert!(app.rtc_adapter.is_some());
+    assert!(app.rtc_discovery_error.is_some());
 }

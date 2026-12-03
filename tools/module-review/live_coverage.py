@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+import importlib.util
 from pathlib import Path
 import json
 import os
@@ -26,6 +27,13 @@ MODULE = "libpipewire-module-protocol-web"
 
 sys.path.insert(0, str(HERE.parent / "browser-review"))
 from live_review import wait_state
+
+# Both review directories have a review.py. Reuse the browser canvas controls
+# under their own module name while keeping the module host helpers imported.
+spec = importlib.util.spec_from_file_location("canvas_review", HERE.parent / "browser-review/review.py")
+canvas = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(canvas)
+
 
 VIEWS = """schema_version: 11
 session: {label: gui-coverage}
@@ -68,22 +76,21 @@ def workspace():
     }
 
 
-def click(page, label, *, sidebar=False):
-    entry = page.wait_for_function(
-        """([label, sidebar]) => JSON.parse(document.getElementById('paint-evidence')?.textContent || '[]')
-            .filter(row => row.text === label && (!sidebar || row.x < 230)
-                && row.clip_left <= row.x && row.x <= row.clip_right
-                && row.clip_top <= row.y && row.y <= row.clip_bottom)
-            .sort((a,b) => a.y-b.y)[0]""",
-        arg=[label, sidebar], timeout=15_000,
-    ).json_value()
-    page.mouse.move(entry["x"], entry["y"], steps=5)
-    page.mouse.click(entry["x"], entry["y"])
+def click(page, label):
+    canvas.click(page, label, settled=True)
 
 
 def session_menu(page):
-    click(page, "File")
-    click(page, "Session…")
+    if page.evaluate("""JSON.parse(document.getElementById('paint-evidence').textContent)
+            .some(row => row.text === 'Connection')"""):
+        return
+    entry = page.wait_for_function("""() => {
+        const rows = JSON.parse(document.getElementById('paint-evidence').textContent);
+        const settings = rows.find(row => row.text === 'Settings' && row.y < 40);
+        return settings && rows.find(row => row.x > settings.right && Math.abs(row.y - settings.y) < 3);
+    }""").json_value()
+    canvas.click_at(page, entry)
+    canvas.text_at(page, "Connection")
 
 
 def live_images(page, after_generation=0):
@@ -112,8 +119,6 @@ def select_session(page, session_socket, label, session_id):
     with session_socket.expect_event("framereceived", lambda data: session_reply(data).get("event") == "Selected") as reply:
         click(page, label)
     assert (session_reply(reply.value)["selection"]["session"] or {}).get("session_id") == session_id
-    page.keyboard.press("Escape")
-    page.keyboard.press("Escape")
     # Leave this client on its new observation connection before it becomes
     # the witness for the other browser's switch.
     live_images(page, after_generation=previous["generation"])
@@ -122,15 +127,15 @@ def select_session(page, session_socket, label, session_id):
 def switch_sessions(page, peer, session_id, session_socket):
     other = live_images(peer)
     session_menu(page)
+    # The initial catalogue refresh must finish before the manual action.
+    canvas.text_at(page, "PipeWire only · Configured PipeWire remote")
     with session_socket.expect_event("framereceived", lambda data: session_reply(data).get("event") == "Choices"):
         click(page, "Refresh")
     # A reply can reach Playwright before egui has repainted the enabled picker.
     page.wait_for_timeout(300)
-    page.keyboard.press("Escape")
-    page.keyboard.press("Escape")
     select_session(page, session_socket, "Connect", session_id)
     wait_state(page, f"state.rtc?.selected_uuid === {json.dumps(session_id)} && state.rtc?.fresh_status")
-    select_session(page, session_socket, "Standalone · Configured PipeWire remote", None)
+    select_session(page, session_socket, "PipeWire only · Configured PipeWire remote", None)
     later = live_images(peer)
     assert later["generation"] == other["generation"], "switch reconnected the other browser"
     assert later["frames"][0]["revision"] > other["frames"][0]["revision"]
@@ -147,7 +152,7 @@ def fits_file(path):
 
 
 def inspect_file(page, path):
-    click(page, "File inspection", sidebar=True)
+    click(page, "File")
     with page.expect_file_chooser() as chooser:
         click(page, "Open FITS…")
     chooser.value.set_files(path)
@@ -264,6 +269,7 @@ context.spa-libs = { api.fits.* = fits/libspa-fits }
         page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60_000)
         with page.expect_event("websocket", lambda ws: ws.url.endswith("/sessions"),
                                timeout=35_000) as discovery:
+            session_menu(page)
             click(page, "Connect")
         live_images(page)
         pages.append(page)
@@ -272,6 +278,7 @@ context.spa-libs = { api.fits.* = fits/libspa-fits }
         switch_sessions(page, pages[1-index], session_id, sessions[index])
     inspect_file(pages[0], fits_file(directory / "inspection.fits"))
     for page in pages:
+        session_menu(page)
         click(page, "Disconnect")
         wait_state(page, "state.status === 'Disconnected'")
     assert command(host, "unload") == "UNLOADED"

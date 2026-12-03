@@ -1,7 +1,7 @@
 """Check RTC deadlines using real WebSocket callbacks and deferred UI polling."""
 
 from dm_deadline_case import DmFixture
-from live_review import state, wait_state
+from live_review import state, wait_state, connect, disconnect
 from review import click
 from rtc_ui_review import edit_numeric
 
@@ -83,7 +83,7 @@ def silent_selection(page, url):
     fixture = DmFixture(page)
     fixture.hold_selection = True
     open_clocked_browser(page, url)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, "state.rtc.diagnostic?.includes('Verifying')")
     advance_clock(page, 45001)
     expired = wait_state(page, "state.rtc.diagnostic?.includes('before verified selection') && state.rtc")
@@ -96,7 +96,7 @@ def silent_status(page, url):
     fixture = DmFixture(page)
     fixture.hold_attachment_status = True
     open_clocked_browser(page, url, freeze_status=True)
-    click(page, 'Connect')
+    connect(page)
     sent = wait_state(page, 'state.rtc.connected && state.rtc.pending && state.rtc')
     assert fixture.held_status and not sent['enabled'], sent
     advance_clock(page, 44999)
@@ -111,7 +111,7 @@ def deferred_status(page, url, on_time):
     fixture = DmFixture(page)
     fixture.hold_attachment_status = True
     open_clocked_browser(page, url, freeze_status=True)
-    click(page, 'Connect')
+    connect(page)
     sent = wait_state(page, 'state.rtc.connected && state.rtc.pending && state.rtc')
     count = pause_frames(page, '/rtc')
     advance_clock(page, 44999 if on_time else 45000, resume=False)
@@ -125,8 +125,8 @@ def deferred_status(page, url, on_time):
     else:
         wait_state(page, "!state.rtc.connected && state.rtc.diagnostic?.includes('RTC read timed out')")
         fixture.held_status = None
-        click(page, 'Disconnect')
-        click(page, 'Connect')
+        disconnect(page)
+        connect(page)
         replacement = wait_state(page, f"state.rtc.generation > {sent['generation']} && state.rtc.pending && state.rtc")
         page.evaluate("""reply => {
             const old = receiptClock.sockets.find(socket => new URL(socket.url).pathname === '/rtc');
@@ -143,7 +143,7 @@ def deferred_status(page, url, on_time):
 def edit_timeout(page, url, submit):
     fixture = DmFixture(page)
     open_clocked_browser(page, url)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.instrument_verified && state.rtc.graph_session_matches && !state.rtc.pending')
     click(page, 'Shape control', side='tree')
     wait_state(page, "state.rtc.dm_controls.some(c => c.observed.length === 1 && c.observed[0] === 0)")

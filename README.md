@@ -35,9 +35,8 @@ panel shows status and available controls. The **PipeWire graph** panel shows
 nodes, links, and published properties.
 
 For the browser, [build the WASM app and start the bridge](browser/README.md).
-Open the URL printed by the bridge. If the bridge uses a token, enter it under
-**Authentication** before connecting. Use **File → Session…** to switch
-between available sessions.
+Open the URL printed by the bridge. Choose **Connect…** and enter the bridge
+token if required. Use the connection button to switch sessions after connecting.
 
 ## Operator-view configuration
 

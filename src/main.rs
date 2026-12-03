@@ -124,6 +124,8 @@ struct PipeWireAoApp {
     wayland: bool,
     adapter: Option<NativeAdapter>,
     rtc_adapter: Option<rtc_adapter::RtcAdapter>,
+    pending_rtc_adapter: Option<rtc_adapter::RtcAdapter>,
+    last_rtc_session: Option<pipewireao_gui::rtc::RtcSessionRecord>,
     artifact_import: artifacts::ArtifactImport,
     simulator_client: simulator::SimulatorClient,
     update_batch: Option<rtc_updates::UpdateBatch>,
@@ -174,15 +176,7 @@ struct PipeWireAoApp {
     navigation: Navigation<PanelTab>,
     workspace_layout: ShelfLayout,
     connection_dialog: Option<ConnectionDialog>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WorkspaceAction {
-    None,
-    OpenViewConfiguration,
-    OpenFits,
-    ConnectSession,
-    Disconnect,
+    connection_remote: String,
 }
 
 impl PipeWireAoApp {
@@ -219,6 +213,8 @@ impl PipeWireAoApp {
             wayland: false,
             adapter: None,
             rtc_adapter: None,
+            pending_rtc_adapter: None,
+            last_rtc_session: None,
             artifact_import: artifacts::ArtifactImport::new(config.document.parameters().to_vec()),
             simulator_client: simulator::SimulatorClient::default(),
             update_batch: None,
@@ -278,6 +274,7 @@ impl PipeWireAoApp {
                     layout
                 }),
             connection_dialog: None,
+            connection_remote: String::new(),
             // Restored visibility is authoritative, including closed preview tabs.
             panel_preview: panel_preview && restore_layout,
         };
@@ -459,7 +456,6 @@ impl PipeWireAoApp {
 
     fn disconnect(&mut self) {
         self.disconnect_rtc();
-        self.workspace_open = false;
         self.adapter = None;
         self.client_model = ClientModel::default();
         self.retire_stale_port_inspectors();
@@ -490,126 +486,14 @@ impl PipeWireAoApp {
         }
     }
 
-    fn show_connection_prompt(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |_| {});
-        let mut connection = None;
-        let mut open_fits = false;
-        egui::Modal::new(egui::Id::unique("pipewireao-connect-prompt"))
-            .area(
-                egui::Modal::default_area(egui::Id::unique("pipewireao-connect-prompt-area"))
-                    .default_size([360.0, 200.0]),
-            )
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.heading("RTC workstation");
-                });
-                ui.separator();
-
-                ui.label(if self.rtc_discovery.is_some() {
-                    "Finding running sessions…"
-                } else {
-                    "Start an RTC service, or select a running session."
-                });
-                if let Some(error) = &self.config_error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                ui.with_layout(
-                    egui::Layout::top_down_justified(egui::Align::Center),
-                    |ui| {
-                        if ui.button("Connect to session…").clicked() {
-                            connection = Some(ConnectionDialog::Session);
-                        }
-                        if ui.button("Open FITS…").clicked() {
-                            open_fits = true;
-                        }
-                    },
-                );
-            });
-
-        if let Some(connection) = connection {
-            self.open_connection_dialog(connection);
-        }
-        if open_fits {
-            self.open_fits(ui.ctx());
-        }
-    }
-
-    fn show_settings_tree(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.set_min_width(320.0);
-        let mut update_rate_changed = false;
-
-        pipewireao_gui::appearance::show(ui);
-
-        egui::CollapsingHeader::new("Interaction")
-            .id_salt("settings-interaction")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.checkbox(
-                    &mut self.show_source_control_tooltips,
-                    "Show source control help",
-                );
-            });
-
-        egui::CollapsingHeader::new("Updates")
-            .id_salt("settings-updates")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Refresh interval").on_hover_text(
-                        "Time between GUI sample updates. Shorter intervals use more CPU; the acquisition rate is unchanged.",
-                    );
-                    update_rate_changed = ui
-                        .add(
-                            egui::DragValue::from_get_set(|value| {
-                                if let Some(value) = value {
-                                    self.update_rate = Duration::from_secs_f64(value);
-                                    value
-                                } else {
-                                    self.update_rate.as_secs_f64()
-                                }
-                            })
-                            .range(0.02_f64..=10.0_f64)
-                            .speed(0.001)
-                            .custom_parser(|value| {
-                                value.parse::<f64>().ok().map(|value| value / 1000.0)
-                            })
-                            .custom_formatter(|seconds, _| {
-                                format!("{:.0} ms", seconds * 1000.0)
-                            }),
-                        )
-                        .changed();
-                });
-            });
-
-        update_rate_changed
-    }
-
     fn show_workspace(&mut self, ui: &mut egui::Ui) {
         self.graph_panel.set_engineering_access(
             (!self.panel_preview && self.adapter.is_some())
                 .then_some(self.direct_engineering_access),
         );
         egui::CentralPanel::default().show(ui, |ui| {
-            match self.show_workspace_menu(ui) {
-                WorkspaceAction::OpenFits => self.open_fits(ui.ctx()),
-                WorkspaceAction::Disconnect => {
-                    self.disconnect();
-                    return;
-                }
-                WorkspaceAction::OpenViewConfiguration => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Open view configuration")
-                        .add_filter("Operator-view YAML", &["yaml", "yml"])
-                        .pick_file()
-                    {
-                        self.load_view_config(&path);
-                    }
-                }
-                WorkspaceAction::ConnectSession => {
-                    self.open_connection_dialog(ConnectionDialog::Session);
-                }
-                WorkspaceAction::None => {}
-            }
+            let action = self.show_workspace_menu(ui);
+            self.apply_menu_action(ui.ctx(), action);
             ui.separator();
             self.show_workspace_status(ui);
             ui.separator();
@@ -668,59 +552,68 @@ impl PipeWireAoApp {
         });
     }
 
-    fn show_workspace_menu(&mut self, ui: &mut egui::Ui) -> WorkspaceAction {
-        let mut action = WorkspaceAction::None;
-        let mut update_rate_changed = false;
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui
-                    .add_enabled(self.fits_job.is_none(), egui::Button::new("Open FITS…"))
-                    .clicked()
-                {
-                    action = WorkspaceAction::OpenFits;
-                    ui.close();
-                }
-                if ui.button("Open view configuration…").clicked() {
-                    action = WorkspaceAction::OpenViewConfiguration;
-                }
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            ui.menu_button("⚙", |ui| {
-                update_rate_changed = self.show_settings_tree(ui);
-            })
-            .response
-            .on_hover_text("Appearance and preferences");
-            ui.separator();
-            let attached = self.adapter.is_some() || self.rtc_model.snapshot().connected;
-            if self.panel_preview {
-                if ui.button("Leave renderer study").clicked() {
-                    action = WorkspaceAction::Disconnect;
-                }
-            } else if attached {
-                if ui
-                    .button("Disconnect")
-                    .on_hover_text("Disconnect GUI adapters without stopping the RTC session")
-                    .clicked()
-                {
-                    action = WorkspaceAction::Disconnect;
-                }
-            } else if ui.button("Connect to session…").clicked() {
-                action = WorkspaceAction::ConnectSession;
-            }
-            if self.panel_preview && ui.button("Connect to session…").clicked() {
-                action = WorkspaceAction::ConnectSession;
-            }
-        });
-        if update_rate_changed
+    fn show_workspace_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> Option<pipewireao_gui::workstation_menu::Action> {
+        use pipewireao_gui::workstation_menu::{self, Menu, Settings};
+        let previous_rate = self.update_rate;
+        let rtc = self.rtc_model.snapshot_ref();
+        let action = workstation_menu::show(
+            ui,
+            Menu {
+                connection: workstation_menu::connection_label(
+                    self.rtc_selected_session
+                        .as_ref()
+                        .map(|session| session.record.label.as_str()),
+                    rtc.connected || self.adapter.is_some(),
+                    self.can_reconnect(),
+                ),
+                fits: if self.fits_job.is_none() {
+                    Ok(())
+                } else {
+                    Err("A FITS file is already loading.")
+                },
+                view_configuration: Ok(()),
+                can_quit: true,
+            },
+            Settings {
+                show_source_control_tooltips: &mut self.show_source_control_tooltips,
+                display_period: &mut self.update_rate,
+                can_change_rate: true,
+            },
+        );
+        if previous_rate != self.update_rate
             && let Some(adapter) = &mut self.adapter
             && let Err(error) = adapter.set_update_rate(self.update_rate)
         {
+            self.update_rate = previous_rate;
             self.connection_error = Some(error);
         }
         action
+    }
+
+    fn apply_menu_action(
+        &mut self,
+        context: &egui::Context,
+        action: Option<pipewireao_gui::workstation_menu::Action>,
+    ) {
+        use pipewireao_gui::workstation_menu::Action;
+        match action {
+            Some(Action::OpenFits) => self.open_fits(context),
+            Some(Action::OpenViewConfiguration) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Open view configuration")
+                    .add_filter("Operator-view YAML", &["yaml", "yml"])
+                    .pick_file()
+                {
+                    self.load_view_config(&path);
+                }
+            }
+            Some(Action::Connection) => self.open_connection_dialog(ConnectionDialog::Session),
+            Some(Action::Quit) => context.send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
+        }
     }
 
     fn native_shape_session_matches(&self) -> bool {
@@ -841,7 +734,11 @@ impl eframe::App for PipeWireAoApp {
         {
             self.show_workspace(ui);
         } else {
-            self.show_connection_prompt(ui);
+            egui::CentralPanel::default().show(ui, |ui| {
+                let action = self.show_workspace_menu(ui);
+                self.apply_menu_action(ui.ctx(), action);
+                self.show_workspace_status(ui);
+            });
         }
         self.show_connection_dialog(ui);
         self.process_inspection_actions(ui.ctx());

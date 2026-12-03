@@ -138,8 +138,8 @@ the server's actual network address. The prototype has no TLS: direct HTTP
 exposes the token and sample data to that network. Without
 `--allow-insecure-network`, non-loopback listen addresses are refused.
 For token-free access on that trusted network, replace `--token-file FILE` with
-`--no-auth`. The GUI then connects with an empty token; **Authentication** can
-remain collapsed. Token authentication remains the default, and the two options
+`--no-auth`. Leave the token field empty in the connection dialog. Token
+authentication is the default, and the two options
 are mutually exclusive. Host, Origin, protocol and read-only checks still apply.
 SSH forwarding supplies encrypted access using the default loopback listener.
 Browser connections must send the exact `Host` and `Origin` expected for the service. The default origin

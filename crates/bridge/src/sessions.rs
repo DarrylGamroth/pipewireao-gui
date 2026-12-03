@@ -4,6 +4,7 @@
 use crate::{
     configuration::Configuration,
     native_rtc::session::{
+        client::select_direct_session,
         discovery::{self, DiscoveryEntry, SessionRecord},
         transport::Binding,
     },
@@ -25,6 +26,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const MAX_ATTACHMENTS: usize = 64;
@@ -177,11 +179,12 @@ impl SessionBroker {
         Ok(Event::Choices { choices, error })
     }
 
-    pub(super) fn select(
+    fn target(
         &self,
         choice_id: ChoiceId,
         current_attachment: Option<&str>,
-    ) -> Result<Selected, String> {
+        verify: impl FnOnce(&SessionRecord) -> Result<(), String>,
+    ) -> Result<SessionTarget, String> {
         let candidate = self
             .registry
             .lock()
@@ -193,18 +196,42 @@ impl SessionBroker {
             .ok_or("Unknown or retired session choice")?;
         let (remote, record) = match candidate {
             Candidate::Standalone => (self.configured_remote.clone(), None),
-            Candidate::Session(record) => (record.remote.clone(), Some(dto(&record))),
+            Candidate::Session(record) => {
+                verify(&record)?;
+                (record.remote.clone(), Some(dto(&record)))
+            }
         };
         let configuration = match current_attachment {
             Some(id) => Arc::clone(&self.resolve(id)?.configuration),
             None => Arc::clone(&self.configuration),
         };
-        self.insert(SessionTarget {
+        Ok(SessionTarget {
             remote,
             record,
             configuration,
             choice_id,
         })
+    }
+
+    fn select(
+        &self,
+        choice_id: ChoiceId,
+        current_attachment: Option<&str>,
+    ) -> Result<Selected, String> {
+        let target = self.target(choice_id, current_attachment, |record| {
+            // Selection is read-only and shares admission with the RTC and engineering
+            // paths. The WebSocket driver runs the request off its event loop.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let _permit = crate::rtc_adapter::OperationPermit::wait(
+                crate::rtc::operation_admission(),
+                deadline,
+                || false,
+            )?;
+            select_direct_session(record, deadline)
+                .map(drop)
+                .map_err(|entry| entry.detail)
+        })?;
+        self.insert(target)
     }
 
     fn insert(&self, target: SessionTarget) -> Result<Selected, String> {

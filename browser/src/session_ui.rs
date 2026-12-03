@@ -1,10 +1,18 @@
 //! Platform shell for host-advertised sessions and explicitly selected view files.
-use super::{PipeWireAoApp, sessions::SessionClient};
+use super::{PipeWireAoApp, sessions::SessionClient, workspace};
 use eframe::egui;
 use pipewireao_gui::{
-    client::ConnectionGeneration,
+    browser_adapter::BrowserAdapter,
+    client::{AdapterEvent, ClientAdapter, ConnectionGeneration, ConnectionStatus},
     session_bridge::{Action, Choice, Event, Selected},
+    workstation_menu::{self, Menu, Settings},
 };
+
+pub(super) struct PendingAttachment {
+    selection: Selected,
+    adapter: BrowserAdapter,
+    deadline: f64,
+}
 
 impl PipeWireAoApp {
     pub(super) fn poll_sessions(&mut self, context: &egui::Context) {
@@ -27,8 +35,18 @@ impl PipeWireAoApp {
         if let Some((responses, failure)) = self.session_client.as_mut().map(SessionClient::poll) {
             for response in responses {
                 match response.event {
-                    Event::Ready if failure.is_none() => self.session_action(Action::Refresh),
+                    Event::Ready if failure.is_none() => {
+                        self.session_action(Action::Refresh);
+                    }
                     Event::Selected { selection } => {
+                        if self.cancelled_selection == Some(response.id) {
+                            self.cancelled_selection = None;
+                            self.session_releases.push_back(selection.attachment);
+                            continue;
+                        }
+                        if self.selection_request == Some(response.id) {
+                            self.selection_request = None;
+                        }
                         if let Some(candidate) = self.pending_view_config.take() {
                             if failure.is_none() {
                                 self.configuration_label = Some(candidate.label);
@@ -45,6 +63,12 @@ impl PipeWireAoApp {
                         }
                     }
                     Event::Error { detail } => {
+                        if self.selection_request == Some(response.id) {
+                            self.selection_request = None;
+                        }
+                        if self.cancelled_selection == Some(response.id) {
+                            self.cancelled_selection = None;
+                        }
                         self.pending_view_config = None;
                         self.diagnostic = Some(detail);
                     }
@@ -53,6 +77,8 @@ impl PipeWireAoApp {
             }
             if let Some(error) = failure {
                 self.session_client = None;
+                self.selection_request = None;
+                self.cancelled_selection = None;
                 self.pending_view_config = None;
                 self.diagnostic = Some(error);
             }
@@ -112,61 +138,285 @@ impl PipeWireAoApp {
         }
     }
 
-    pub(super) fn session_action(&mut self, mut action: Action) {
+    fn session_action(&mut self, mut action: Action) -> Option<u64> {
         if let Action::Select {
             current_attachment, ..
         } = &mut action
         {
             *current_attachment = self.attachment.clone();
         }
-        if matches!(action, Action::Select { .. } | Action::Configure { .. }) {
-            self.disconnect_management();
-            self.disconnect_rtc();
-            self.engineering_requested = false;
-            self.direct_engineering_access = false;
-            if let Some(adapter) = self.adapter.as_mut() {
-                let _ = adapter.set_engineering_access(false);
-            }
-        }
         let result = self
             .session_client
             .as_mut()
             .ok_or_else(|| "Session discovery is disconnected".to_owned())
             .and_then(|client| client.submit(action));
-        if let Err(error) = result {
-            self.pending_view_config = None;
-            self.diagnostic = Some(error);
+        match result {
+            Ok(id) => Some(id),
+            Err(error) => {
+                self.pending_view_config = None;
+                self.diagnostic = Some(error);
+                None
+            }
         }
     }
 
-    pub(super) fn switch_attachment(&mut self, selected: Selected, context: &egui::Context) {
-        self.disconnect_connections();
-        if let Some(old) = self.attachment.replace(selected.attachment) {
-            self.session_releases.push_back(old);
+    pub(super) fn switch_attachment(&mut self, selection: Selected, context: &egui::Context) {
+        if let Some(pending) = self.pending_attachment.take() {
+            self.release_candidate(pending.selection);
         }
-        self.generation += 1;
-        self.rtc_auto_attach = selected.session.is_some();
-        self.client_model = Default::default();
-        self.graph_panel = Default::default();
-        let repaint = context.clone();
         let origin = web_sys::window()
             .and_then(|window| window.location().origin().ok())
             .unwrap_or_default();
-        match pipewireao_gui::browser_adapter::BrowserAdapter::connect_selected(
+        let repaint = context.clone();
+        match BrowserAdapter::connect_selected(
             &origin,
             &self.token,
-            ConnectionGeneration(self.generation),
+            ConnectionGeneration(self.generation + 1),
             self.display_period,
             true,
-            self.attachment.as_deref(),
+            Some(&selection.attachment),
             move || repaint.request_repaint(),
         ) {
-            Ok(adapter) => self.adapter = Some(adapter),
+            Ok(adapter) => {
+                self.diagnostic = None;
+                self.pending_attachment = Some(PendingAttachment {
+                    selection,
+                    adapter,
+                    deadline: eframe::web::now_sec() + 15.0,
+                });
+            }
             Err(error) => {
+                self.release_candidate(selection);
                 self.diagnostic = Some(error);
-                return;
             }
         }
-        self.start_configuration_load(context);
+    }
+
+    fn release_candidate(&mut self, selection: Selected) {
+        if self.attachment.as_deref() != Some(selection.attachment.as_str()) {
+            self.session_releases.push_back(selection.attachment);
+        }
+    }
+
+    pub(super) fn poll_pending_attachment(
+        &mut self,
+        context: &egui::Context,
+        now: f64,
+    ) -> Vec<AdapterEvent> {
+        let Some(candidate) = self.pending_attachment.as_mut() else {
+            return Vec::new();
+        };
+        let events = candidate.adapter.poll();
+        let failure = events
+            .iter()
+            .find_map(|event| {
+                if let AdapterEvent::Disconnected { diagnostic, .. } = event {
+                    Some(
+                        diagnostic
+                            .as_deref()
+                            .unwrap_or("The new connection closed."),
+                    )
+                } else {
+                    None
+                }
+            })
+            .or_else(|| (now >= candidate.deadline).then_some("The new connection timed out."));
+
+        if let Some(error) = failure {
+            let candidate = self
+                .pending_attachment
+                .take()
+                .expect("candidate is pending");
+            self.release_candidate(candidate.selection);
+            self.diagnostic = Some(error.into());
+        } else if events.iter().any(|event| {
+            matches!(event, AdapterEvent::Graph { snapshot, .. }
+            if snapshot.connection_status == ConnectionStatus::Connected)
+        }) {
+            let candidate = self
+                .pending_attachment
+                .take()
+                .expect("candidate is pending");
+            self.disconnect_connections();
+            if let Some(old) = self
+                .attachment
+                .replace(candidate.selection.attachment.clone())
+                && old != candidate.selection.attachment
+            {
+                self.session_releases.push_back(old);
+            }
+            self.generation += 1;
+            self.connection_failed = false;
+            self.sessions_attempted = self.session_client.is_some();
+            self.rtc_auto_attach = candidate.selection.session.is_some();
+            self.selected_attachment = Some(candidate.selection);
+            self.client_model = Default::default();
+            self.graph_panel = Default::default();
+            self.adapter = Some(candidate.adapter);
+            self.connection_dialog = false;
+            self.start_configuration_load(context);
+            return events;
+        }
+        Vec::new()
+    }
+
+    pub(super) fn show_workstation_menu(&mut self, ui: &mut egui::Ui) {
+        let previous_period = self.display_period;
+        let selected = self
+            .rtc_selected
+            .as_ref()
+            .map(|session| session.record.label.as_str())
+            .or_else(|| {
+                self.selected_attachment.as_ref().and_then(|selection| {
+                    selection
+                        .session
+                        .as_ref()
+                        .map(|session| session.label.as_str())
+                })
+            });
+        let action = workstation_menu::show(
+            ui,
+            Menu {
+                connection: workstation_menu::connection_label(
+                    selected,
+                    self.adapter.is_some(),
+                    self.connection_failed,
+                ),
+                fits: self.management_state.fits_available(),
+                view_configuration: if self
+                    .session_client
+                    .as_ref()
+                    .is_some_and(|client| !client.busy())
+                    && !self.view_config.busy()
+                    && self.pending_attachment.is_none()
+                {
+                    Ok(())
+                } else {
+                    Err("Connect to the bridge before loading a view configuration.")
+                },
+                can_quit: false,
+            },
+            Settings {
+                show_source_control_tooltips: &mut self.show_source_control_tooltips,
+                display_period: &mut self.display_period,
+                can_change_rate: self.rtc_full_profile || self.adapter.is_none(),
+            },
+        );
+        if previous_period != self.display_period
+            && let Some(adapter) = self.adapter.as_mut()
+            && let Err(error) = adapter.set_update_rate(self.display_period)
+        {
+            self.display_period = previous_period;
+            self.diagnostic = Some(error);
+        }
+        match action {
+            Some(workstation_menu::Action::OpenFits) => {
+                self.reveal_panel(workspace::PanelTab::FitsInspection);
+                self.navigation.select(workspace::PanelTab::FitsInspection);
+                self.inspection_actions
+                    .push(pipewireao_gui::fits_inspection::InspectionAction::OpenFile);
+                self.poll_management(ui.ctx(), eframe::web::now_sec());
+            }
+            Some(workstation_menu::Action::OpenViewConfiguration) => {
+                if let Err(error) = self.view_config.open(ui.ctx()) {
+                    self.diagnostic = Some(error);
+                }
+            }
+            Some(workstation_menu::Action::Connection) => {
+                self.connection_dialog = true;
+                if self.session_client.is_none() {
+                    self.sessions_attempted = false;
+                }
+            }
+            Some(workstation_menu::Action::Quit) | None => {}
+        }
+    }
+
+    pub(super) fn show_connection_dialog(&mut self, context: &egui::Context) {
+        if !self.connection_dialog {
+            return;
+        }
+        let mut connect = false;
+        let mut disconnect = false;
+        let mut action = None;
+        let keep_open = workstation_menu::connection_dialog(context, |ui| {
+            if self.pending_attachment.is_some() || self.selection_request.is_some() {
+                ui.spinner();
+                ui.label("Checking connection…");
+            } else if self.adapter.is_none() || self.connection_failed {
+                if let Some(error) =
+                    self.diagnostic
+                        .as_ref()
+                        .or(self.client_model.snapshot().diagnostic.as_ref())
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.label("Bridge token (if required)");
+                ui.add(egui::TextEdit::singleline(&mut self.token).password(true));
+                let label = if self.connection_failed {
+                    "Reconnect"
+                } else {
+                    "Connect"
+                };
+                connect = ui
+                    .add_enabled(self.pending_attachment.is_none(), egui::Button::new(label))
+                    .clicked();
+            } else if let Some(client) = self.session_client.as_mut() {
+                if !self.rtc_controls_available {
+                    ui.weak("RTC controls are disabled on this bridge.");
+                }
+                if let Some(error) = self
+                    .diagnostic
+                    .as_ref()
+                    .filter(|_| client.error().is_none())
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                let snapshot = self.rtc_model.snapshot_ref();
+                action = client.show_picker(
+                    ui,
+                    self.rtc_selected.as_ref(),
+                    snapshot.fresh_status,
+                    snapshot.state,
+                );
+            } else if self.rtc_full_profile && self.configuration_ready {
+                ui.label("Session discovery is unavailable.");
+                if ui.button("Refresh").clicked() {
+                    self.sessions_attempted = false;
+                }
+            } else {
+                ui.label("Connecting to the bridge…");
+            }
+            if self.adapter.is_some() {
+                disconnect = ui
+                    .button("Disconnect")
+                    .on_hover_text("Detach the GUI without stopping the RTC.")
+                    .clicked();
+            }
+        })
+        .is_some();
+        if !keep_open {
+            self.connection_dialog = false;
+            self.cancelled_selection = self.selection_request.take().or(self.cancelled_selection);
+            if let Some(pending) = self.pending_attachment.take() {
+                self.release_candidate(pending.selection);
+            }
+        } else if disconnect {
+            self.disconnect();
+            self.connection_dialog = false;
+        } else if connect {
+            if let Some(selected) = self.selected_attachment.clone() {
+                self.switch_attachment(selected, context);
+            } else {
+                self.connect(context);
+                self.connection_dialog = false;
+            }
+        } else if let Some(action) = action {
+            let selecting = matches!(action, Action::Select { .. });
+            let request = self.session_action(action);
+            if selecting {
+                self.selection_request = request;
+            }
+        }
     }
 }

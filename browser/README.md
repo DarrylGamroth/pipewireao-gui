@@ -34,7 +34,7 @@ the flag, `/rtc` returns 404. A deliberate operation enables writes for that
 connection. The bridge verifies native identity and fresh status before
 submitting the operation. Reconnection starts read-only.
 
-Open `http://127.0.0.1:8080`, expand **Authentication**, enter the token from
+At `http://127.0.0.1:8080`, choose **Connect…**, enter the token from
 the private file and choose **Connect**. The same HTTP port serves assets,
 view configuration and the WebSockets. SSH forwarding uses the same origin/port setup described in
 the bridge guide. For direct access on a trusted network, use an explicit
@@ -124,17 +124,19 @@ native owner validation still decides availability. A separate **Settings → En
 direct engineering access** opt-in controls generic native properties and source
 commands. Connecting and staging drafts grant no mutation authority.
 
-**File → Session…** lists host-advertised candidates and the configured standalone
-remote. Each selection creates an immutable host context; other GUIs stay attached
-to their own selection. **File → Open operator views…** selects YAML locally. If
+The connection button opens the session picker. **PipeWire only** uses the
+bridge's configured remote. **Reconnect** retries a lost connection. A failed
+selection leaves the current attachment available, and other GUIs retain their
+own connections. **File → Open view configuration…** selects YAML locally. If
 it declares companion colormaps, select those files with the subsequent chooser.
 The bridge validates their contents before accepting a new context. Host paths
 and arbitrary commands cannot be supplied by the browser.
 
-The display rate can change while connected. Presentation,
+The display rate is in **Settings → Display rate**. Presentation,
 workspace and appearance preferences use browser-origin storage; credentials,
 native identities, access enablement, pending requests and file contents are not
-saved. FITS inspection uploads bounded chunks and uses the same native reader.
+saved. **File → Open FITS…** requires an active bridge connection. FITS inspection
+uploads bounded chunks and uses the same native reader.
 The bridge releases the decoded array after sending its last chunk and keeps
 the upload available for another HDU read. Unfinished uploads and decoded
 downloads expire after 30 seconds without a successful chunk. Cancel stops

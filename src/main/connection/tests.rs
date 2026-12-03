@@ -67,12 +67,12 @@ fn connection_action_is_visible_in_preview_and_disconnected_mode() {
             app.show_workspace_menu(ui);
         });
         text_position(&output, "File");
-        text_position(&output, "⚙");
-        let position = text_position(&output, "Connect to session…");
+        text_position(&output, "Settings");
+        let position = text_position(&output, "Connect…");
         let _ = context.run_test_ui(click(position), |ui| {
             assert_eq!(
                 app.show_workspace_menu(ui),
-                super::super::WorkspaceAction::ConnectSession
+                Some(workstation_menu::Action::Connection)
             );
         });
         app.open_connection_dialog(ConnectionDialog::Session);
@@ -84,7 +84,7 @@ fn connection_action_is_visible_in_preview_and_disconnected_mode() {
 }
 
 #[test]
-fn connected_header_offers_disconnect_without_a_file_menu() {
+fn connected_header_opens_connection_dialog_without_detaching() {
     let mut app = app(false);
     app.rtc_model.connect();
     let before = app.rtc_model.snapshot();
@@ -95,13 +95,13 @@ fn connected_header_offers_disconnect_without_a_file_menu() {
     let output = context.run_test_ui(input(), |ui| {
         app.show_workspace_menu(ui);
     });
-    let position = text_position(&output, "Disconnect");
+    let position = text_position(&output, "Connection…");
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
-        egui::Shape::Text(text) if text.galley.text() == "Connect to session…")));
+        egui::Shape::Text(text) if text.galley.text() == "Connect…")));
     let _ = context.run_test_ui(click(position), |ui| {
         assert_eq!(
             app.show_workspace_menu(ui),
-            super::super::WorkspaceAction::Disconnect
+            Some(workstation_menu::Action::Connection)
         );
     });
     assert_eq!(
@@ -239,7 +239,7 @@ fn dialog_button_explicitly_connects_without_a_lifecycle_request() {
     let button = text_position(&output, "Connect to session");
     let _ = context.run_test_ui(click(button), |ui| app.show_connection_dialog(ui));
     assert!(!app.panel_preview);
-    assert!(app.connection_dialog.is_none());
+    assert!(app.connection_dialog.is_some());
     assert!(!app.rtc_model.snapshot().connected);
     assert!(app.rtc_model.snapshot().pending.is_none());
     assert!(app.adapter.is_none());

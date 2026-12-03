@@ -278,6 +278,15 @@ impl RtcAdapter {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn queue_test_selection(&mut self, session: RtcSelectedSession) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender
+            .try_send(Ok(session))
+            .expect("empty test selection slot");
+        self.selection = receiver;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_test_instrument(&self, definition: Option<Result<InstrumentDefinition, String>>) {
         *self.instrument.lock().unwrap() = definition;
     }

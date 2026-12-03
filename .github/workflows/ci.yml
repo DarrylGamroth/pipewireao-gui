@@ -145,7 +145,7 @@ jobs:
           python -m http.server 18080 --bind 127.0.0.1 --directory browser/dist &
           server=$!
           trap 'kill "$server"' EXIT
-          for scenario in management-receipts rtc-deadline batch-disconnect; do
+          for scenario in management-receipts rtc-deadline batch-disconnect connection; do
             python tools/browser-review/browser_state_review.py --url http://127.0.0.1:18080 --chromium "$chromium" --case "$scenario" --output "$RUNNER_TEMP/$scenario"
           done
 

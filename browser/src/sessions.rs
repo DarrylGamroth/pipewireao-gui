@@ -86,8 +86,7 @@ impl SessionClient {
         (responses, failure)
     }
 
-    /// Return a deliberate action before submitting it, so the host can revoke
-    /// prior enablement before selecting another immutable attachment context.
+    /// Return a deliberate action to verify a candidate or refresh the list.
     pub(super) fn show_picker(
         &mut self,
         ui: &mut egui::Ui,
@@ -141,7 +140,7 @@ impl SessionClient {
         for choice in &self.choices {
             if let Choice::Standalone { id, label } = choice
                 && ui
-                    .add_enabled(!busy, egui::Button::new(format!("Standalone · {label}")))
+                    .add_enabled(!busy, egui::Button::new(format!("PipeWire only · {label}")))
                     .clicked()
             {
                 standalone = Some(Action::Select {

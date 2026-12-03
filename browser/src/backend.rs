@@ -102,6 +102,16 @@ impl ManagementState {
         })
     }
 
+    pub(super) fn fits_available(&self) -> Result<(), &'static str> {
+        if self.client.is_none() {
+            Err("Connect to the bridge to open a FITS file.")
+        } else if self.files.busy() {
+            Err("A FITS file is already loading.")
+        } else {
+            Ok(())
+        }
+    }
+
     fn enqueue(&mut self, action: Action, purpose: Purpose) -> Result<(), String> {
         if self.client.is_none() {
             return Err("Management is disconnected".into());
@@ -488,6 +498,12 @@ impl ManagementState {
             });
         }
         for action in std::mem::take(&mut app.inspection_actions) {
+            if action == pipewireao_gui::fits_inspection::InspectionAction::OpenFile
+                && let Err(error) = self.fits_available()
+            {
+                app.fits_inspection.set_error(error.into());
+                continue;
+            }
             self.files
                 .process_inspection_actions([action], &mut app.fits_inspection);
         }

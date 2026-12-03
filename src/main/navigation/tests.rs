@@ -231,14 +231,28 @@ fn retired_layout_is_not_registered_or_revealed_by_navigation() {
 }
 
 #[test]
-fn refresh_interval_label_describes_the_millisecond_control() {
+fn workstation_settings_show_display_rate_and_interaction() {
     let mut app = app();
     let context = egui::Context::default();
     let _ = context.run_test_ui(Default::default(), |ui| {
-        app.show_settings_tree(ui);
+        pipewireao_gui::workstation_menu::show_settings(
+            ui,
+            pipewireao_gui::workstation_menu::Settings {
+                show_source_control_tooltips: &mut app.show_source_control_tooltips,
+                display_period: &mut app.update_rate,
+                can_change_rate: true,
+            },
+        );
     });
     let output = context.run_test_ui(Default::default(), |ui| {
-        app.show_settings_tree(ui);
+        pipewireao_gui::workstation_menu::show_settings(
+            ui,
+            pipewireao_gui::workstation_menu::Settings {
+                show_source_control_tooltips: &mut app.show_source_control_tooltips,
+                display_period: &mut app.update_rate,
+                can_change_rate: true,
+            },
+        );
     });
     let labels = output
         .shapes
@@ -248,8 +262,8 @@ fn refresh_interval_label_describes_the_millisecond_control() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert!(labels.contains(&"Refresh interval"));
-    assert!(labels.iter().any(|label| label.ends_with(" ms")));
+    assert!(labels.contains(&"Display rate"));
+    assert!(labels.contains(&"30 Hz"));
     assert!(!labels.contains(&"Update rate"));
     assert!(!labels.contains(&"Access"));
     assert!(!labels.contains(&"Enable direct PipeWire controls"));

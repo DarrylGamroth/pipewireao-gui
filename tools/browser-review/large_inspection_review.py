@@ -215,6 +215,7 @@ def run(page, browser, url, source, cards, report, controls):
             page.wait_for_function('() => !!window.wasmBindings', timeout=60000)
             assert page.locator('#paint-evidence').count() == 0, 'expected the ordinary release build'
             page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        activate('Connect…')
         activate('Connect')
         wait_for_ack(page, lambda: fixture.management_ready, 'file service readiness', 30)
         if controls is None:

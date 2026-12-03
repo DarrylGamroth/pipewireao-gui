@@ -5,7 +5,7 @@ import json
 import struct
 
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, registry, text
-from live_review import state, wait_state
+from live_review import state, wait_state, connect
 from review import click
 from rtc_ui_review import edit_numeric
 
@@ -189,7 +189,7 @@ def dm_deadline(page, url, elapsed_ms):
             }
         };
     }''')
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.instrument_verified && state.rtc.graph_session_matches && !state.rtc.pending')
     click(page, 'Shape control', side='tree')
     wait_state(page, "state.rtc.dm_controls.some(c => c.observed.length === 1 && c.observed[0] === 0)")

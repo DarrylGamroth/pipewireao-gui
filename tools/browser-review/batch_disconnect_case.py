@@ -8,7 +8,7 @@ from playwright.sync_api import TimeoutError
 
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, response, text
 from dm_deadline_case import DmFixture
-from live_review import state, wait_state
+from live_review import state, wait_state, open_connection, connect
 from review import click, text_at
 from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
 from rtc_ui_review import submit_transaction
@@ -33,6 +33,8 @@ class BatchFixture(DmFixture):
         self.transport = 'tooltips'
         self.writes = []
         self.prepared = []
+        self.selection_error = None
+        self.observers = {}
         self.replacement = dict(self.session, session_id=REPLACEMENT, owner_pid=124, incarnation=6)
         self.hint = {key: self.replacement[key] for key in (
             'label', 'session_id', 'owner_pid', 'incarnation', 'node_name'
@@ -57,8 +59,10 @@ class BatchFixture(DmFixture):
 
     def socket(self, route):
         url = urlsplit(route.url)
-        if url.path == '/events' and url.query:
-            self.events = 1
+        if url.path == '/events':
+            self.observers[url.query] = route
+            if url.query:
+                self.events = 1
         if url.path not in ('/sessions', '/management'):
             return super().socket(route)
         sessions = url.path == '/sessions'
@@ -77,9 +81,12 @@ class BatchFixture(DmFixture):
                     dict(kind='Session', id=1, hint=self.hint, detail='Replacement fixture RTC')])
             elif operation == 'Select':
                 assert action['choice_id'] == 1, action
-                self.session = self.replacement
-                event = dict(event='Selected', selection=dict(
-                    choice_id=1, attachment='c' * 48, session=self.hint))
+                if self.selection_error:
+                    event = dict(event='Error', detail=self.selection_error)
+                else:
+                    self.session = self.replacement
+                    event = dict(event='Selected', selection=dict(
+                        choice_id=1, attachment='c' * 48, session=self.hint))
             elif operation == 'Release':
                 event = dict(event='Released', attachment=action['attachment'])
             elif operation == 'Catalog':
@@ -164,10 +171,9 @@ def wait_writes(page, fixture, count):
 
 def switch_session(page):
     before = state(page)['generation']
-    click(page, 'File')
-    click(page, 'Session…')
+    open_connection(page)
     text_at(page, 'Replacement fixture RTC')
-    click(page, 'Connect')
+    click(page, 'Connect', settled=True)
     try:
         return wait_state(page, f'state.generation > {before} && state.configuration_ready'
                           f' && state.rtc.fresh_status && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}'
@@ -180,7 +186,7 @@ def batch_disconnect(page, url, mode):
     fixture = BatchFixture(page)
     original = fixture.session['session_id']
     open_clocked_browser(page, url)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.backend.bound && state.rtc.graph_session_matches && state.rtc.fresh_status')
     click(page, 'Transaction', side='tree', settled=True)
     for index, name in enumerate(PARAMETERS, 1):
@@ -237,3 +243,33 @@ def batch_disconnects(new, url):
         finally:
             context.close()
     return results
+
+def connection_workflow(page, url):
+    fixture = BatchFixture(page)
+    original = fixture.session['session_id']
+    page.goto(url)
+    page.wait_for_function("document.getElementById('paint-evidence')?.textContent")
+    connect(page)
+    before = wait_state(page, "state.status === 'Connected' && state.rtc.fresh_status && state")
+    fixture.selection_error = 'Fixture session disappeared'
+    open_connection(page)
+    click(page, 'Connect', settled=True)
+    text_at(page, fixture.selection_error)
+    current = state(page)
+    assert current['generation'] == before['generation']
+    assert current['rtc']['selected_uuid'] == original and current['rtc']['fresh_status']
+
+    fixture.selection_error = None
+    click(page, 'Connect', settled=True)
+    replacement = wait_state(page, f"state.generation > {before['generation']}"
+                             f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
+                             " && state.rtc.fresh_status && state.status === 'Connected' && state")
+    fixture.observers['attachment=' + 'c' * 48].close(code=1001, reason='Fixture observer stopped')
+    wait_state(page, "state.status === 'Disconnected'")
+    text_at(page, 'Reconnect…')
+    open_connection(page)
+    click(page, 'Reconnect', settled=True)
+    recovered = wait_state(page, f"state.generation > {replacement['generation']}"
+                                 f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
+                                 " && state.rtc.fresh_status && state.status === 'Connected' && state")
+    return dict(retained=original, recovered=recovered['rtc']['selected_uuid'])

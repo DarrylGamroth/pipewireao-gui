@@ -1,7 +1,11 @@
 //! GUI attachment to existing local sessions and read-only PipeWire observation.
 
 use super::{PanelTab, PipeWireAoApp, egui};
-use pipewireao_gui::view_panel::{RtcPanelAction, RtcSessionPickerAction};
+use pipewireao_gui::{
+    client::ConnectionStatus,
+    view_panel::{RtcPanelAction, RtcSessionPickerAction},
+    workstation_menu,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ConnectionDialog {
@@ -13,85 +17,124 @@ impl PipeWireAoApp {
     pub(super) fn open_connection_dialog(&mut self, dialog: ConnectionDialog) {
         self.rtc_auto_select = false;
         self.connection_dialog = Some(dialog);
+        self.connection_remote.clone_from(&self.remote);
         // Keep the workspace available if this was opened from the startup prompt.
         self.workspace_open = true;
+        if dialog == ConnectionDialog::Session && self.rtc_session_entries.is_empty() {
+            self.refresh_rtc_sessions();
+        }
+    }
+
+    pub(super) fn can_reconnect(&self) -> bool {
+        !self.rtc_attach_pending
+            && self.client_model.snapshot().connection_status == ConnectionStatus::Disconnected
+            && (self.last_rtc_session.is_some() || self.adapter.is_some())
     }
 
     pub(super) fn show_connection_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(dialog) = self.connection_dialog else {
+        let Some(mut dialog) = self.connection_dialog else {
             return;
         };
         let mut actions = Vec::new();
         let mut session_action = None;
         let mut observe = false;
-        let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("workspace-connection")).show(ui, |ui| {
-            ui.set_max_width(480.0);
+        let mut disconnect = false;
+        let mut reconnect = false;
+        let keep_open = workstation_menu::connection_dialog(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.rtc_attach_pending, |ui| {
+                    ui.selectable_value(&mut dialog, ConnectionDialog::Session, "RTC session");
+                    ui.selectable_value(&mut dialog, ConnectionDialog::PipeWire, "PipeWire only");
+                });
+            });
             match dialog {
                 ConnectionDialog::Session => {
-                    ui.heading("Connect to session");
-                    ui.label("Choose a session to see its controls and graph.").on_hover_text("Attachment verifies native status and opens read-only PipeWire observation. It does not start acquisition or enable updates.");
-                    if self.panel_preview {
-                        ui.colored_label(ui.visuals().warn_fg_color,
-                            "Connecting will leave the renderer study.");
-                    }
                     let snapshot = self.rtc_model.snapshot();
                     let fresh_state = snapshot.fresh_status.then_some(snapshot.state).flatten();
-                    session_action = self.rtc_session_picker.show(
-                        ui,
-                        super::RtcSessionPickerView {
-                            entries: &self.rtc_session_entries,
-                            refreshing: self.rtc_discovery.is_some(),
-                            selecting_session: self.rtc_selection_pending.as_deref(),
-                            selected: self.rtc_selected_session.as_ref(),
-                            fresh_status: self.rtc_selected_status_fresh,
-                            fresh_state,
-                            error: self.rtc_discovery_error.as_deref(),
-                        },
-                    );
-                    ui.collapsing("Advanced", |ui| {
-                        self.rtc_panel.show_connection(ui, &snapshot, &mut actions);
+                    ui.add_enabled_ui(!self.rtc_attach_pending, |ui| {
+                        session_action = self.rtc_session_picker.show(
+                            ui,
+                            super::RtcSessionPickerView {
+                                entries: &self.rtc_session_entries,
+                                refreshing: self.rtc_discovery.is_some(),
+                                selecting_session: self.rtc_selection_pending.as_deref(),
+                                selected: self.rtc_selected_session.as_ref(),
+                                fresh_status: self.rtc_selected_status_fresh,
+                                fresh_state,
+                                error: self.rtc_discovery_error.as_deref(),
+                            },
+                        );
+                    });
+                    if self.rtc_attach_pending && self.rtc_selection_pending.is_none() {
+                        ui.label("Checking session…");
+                    }
+                    ui.add_enabled_ui(!self.rtc_attach_pending, |ui| {
+                        ui.collapsing("Advanced", |ui| {
+                            self.rtc_panel.show_connection(ui, &snapshot, &mut actions);
+                        });
                     });
                 }
                 ConnectionDialog::PipeWire => {
-                    ui.heading("Observe PipeWire");
-                    ui.label("Read-only graph inspection.").on_hover_text("A standalone PipeWire connection does not attach RTC controls or start acquisition.");
-                    if self.panel_preview {
-                        ui.colored_label(ui.visuals().warn_fg_color,
-                            "Connecting will leave the renderer study.");
-                    }
                     ui.label("PipeWire remote");
-                    ui.add(egui::TextEdit::singleline(&mut self.remote)
-                        .hint_text("Remote name")
-                        .desired_width(ui.available_width()));
-                    observe = ui.add_enabled(!self.remote.trim().is_empty(),
-                        egui::Button::new("Connect PipeWire")).clicked();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.connection_remote)
+                            .hint_text("Remote name")
+                            .desired_width(ui.available_width()),
+                    );
+                    observe = ui
+                        .add_enabled(
+                            !self.connection_remote.trim().is_empty(),
+                            egui::Button::new("Connect PipeWire"),
+                        )
+                        .clicked();
                 }
             }
-            ui.separator();
-            cancel = ui.button("Cancel").clicked();
-        });
-        // A dismissed dialog cannot cause an attachment, even if a button response
-        // and dismissal occur in the same pass.
-        if cancel || response.should_close() {
+            ui.horizontal(|ui| {
+                if self.can_reconnect() {
+                    reconnect = ui.button("Reconnect").clicked();
+                }
+                if self.adapter.is_some()
+                    || self.rtc_model.snapshot_ref().connected
+                    || self.panel_preview
+                {
+                    let label = if self.panel_preview {
+                        "Leave renderer study"
+                    } else {
+                        "Disconnect"
+                    };
+                    disconnect = ui
+                        .button(label)
+                        .on_hover_text("Detach the GUI without stopping the RTC.")
+                        .clicked();
+                }
+            });
+        })
+        .is_some();
+        if !keep_open {
+            self.pending_rtc_adapter = None;
+            self.rtc_attach_pending = false;
+            self.rtc_selection_pending = None;
             self.connection_dialog = None;
-        } else if observe {
-            self.rtc_auto_select = false;
-            self.rtc_graph_pending = None;
-            // A completed startup selection must not overwrite this explicit
-            // standalone remote on a later frame.
-            if self.rtc_attach_pending {
-                self.disconnect_rtc();
+        } else if disconnect {
+            self.disconnect();
+            self.connection_dialog = None;
+        } else if reconnect {
+            if let Some(record) = self.last_rtc_session.clone() {
+                self.select_rtc_session(record);
+            } else {
+                self.connect(ui.ctx());
+                self.connection_dialog = None;
             }
+        } else if observe {
+            self.disconnect_rtc();
+            self.last_rtc_session = None;
+            self.remote.clone_from(&self.connection_remote);
             self.connect(ui.ctx());
             self.connection_dialog = None;
         } else if let Some(action) = session_action {
             match action {
                 RtcSessionPickerAction::Refresh => self.refresh_rtc_sessions(),
-                RtcSessionPickerAction::VerifyAndSelect(record) => {
-                    self.select_rtc_session(record);
-                    self.connection_dialog = None;
-                }
+                RtcSessionPickerAction::VerifyAndSelect(record) => self.select_rtc_session(record),
             }
         } else if !actions.is_empty() {
             for action in actions {
@@ -101,7 +144,8 @@ impl PipeWireAoApp {
                     self.process_rtc_actions(vec![action]);
                 }
             }
-            self.connection_dialog = None;
+        } else {
+            self.connection_dialog = Some(dialog);
         }
     }
 

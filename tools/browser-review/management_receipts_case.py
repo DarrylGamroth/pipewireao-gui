@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from browser_fixture import Fixture, fields, long, response, text
 from dm_deadline_case import DM_CONFIG, DmFixture
-from live_review import state, wait_state
+from live_review import state, wait_state, open_connection, connect
 from review import click
 from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
 from rtc_ui_review import edit_numeric
@@ -19,7 +19,7 @@ CONFIG = DM_CONFIG + """  - id: simulator
     simulator_settings: true
     egui: {open_on_start: true}
 """
-CHOICE = 'Standalone · Receipt test'
+CHOICE = 'PipeWire only · Receipt test'
 REJECTED = 'Fixture declined the rebuild'
 JOB_ID = 'fixture-rebuild'
 
@@ -112,7 +112,7 @@ def wait_request(page, fixture, operation):
 def management_receipt(page, url, mode):
     fixture = ManagementFixture(page)
     open_clocked_browser(page, url)
-    click(page, 'Connect')
+    connect(page)
     wait_state(page, 'state.backend?.bound && state.rtc.graph_session_matches')
     click(page, 'Fixture simulation', side='tree', settled=True)
     click(page, 'Startup settings', side='settings', settled=True)
@@ -163,9 +163,8 @@ def management_receipt(page, url, mode):
     else:
         assert mode == 'missing'
 
-    click(page, 'File')
-    click(page, 'Session…')
-    click(page, CHOICE)
+    open_connection(page)
+    click(page, CHOICE, settled=True)
     wait_state(page, f"state.generation > {before} && state.configuration_ready && state.status === 'Connected'")
     result = simulator(page)
     if mode in ('completed', 'late-paint'):

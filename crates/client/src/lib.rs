@@ -51,6 +51,7 @@ mod units;
 pub mod view_panel;
 pub mod workspace;
 pub mod workspace_navigation;
+pub mod workstation_menu;
 
 pub mod instrument_snapshot;
 pub mod management;
