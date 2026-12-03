@@ -36,7 +36,7 @@ nodes, links, and published properties.
 
 For the browser, [build the WASM app and start the bridge](browser/README.md).
 Open the URL printed by the bridge. Choose **Connect…** and enter the bridge
-token if required. Use the connection button to switch sessions after connecting.
+token if required. Use **Connection…** to switch sessions after connecting.
 
 ## Operator-view configuration
 

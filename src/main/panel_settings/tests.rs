@@ -174,6 +174,9 @@ fn tile_tab_click_retargets_settings_in_the_same_frame_but_hover_does_not() {
     let ctx = egui::Context::default();
     let raw = PanelTab::View("wavefront-sensor-image".into());
     let calibrated = PanelTab::View("calibrated-pixels".into());
+    let tiles = app.tiles_workspace.as_mut().unwrap();
+    tiles.set_visible(PanelTab::RtcSession, false);
+    tiles.set_visible(PanelTab::FitsInspection, false);
     app.reveal_panel(raw.clone());
     render(&mut app, &ctx, vec![]);
     let output = render(&mut app, &ctx, vec![]);

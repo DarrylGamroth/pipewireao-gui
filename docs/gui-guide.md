@@ -247,7 +247,7 @@ the current UI.
 
 Built-in dock titles are **PipeWire graph**, **RTC session** and **RTC controls**;
 the workspace tree uses contextual groups and configured YAML titles. The
-connection button opens the session picker. A connection verifies fresh RTC
+**Connection…** button opens the session picker. A connection verifies fresh RTC
 status before switching, and **Disconnect** leaves the RTC running. **PipeWire
 only** accepts a named remote for read-only observation. **Reconnect** is
 available after a connection is lost. Direct engineering access starts disabled.

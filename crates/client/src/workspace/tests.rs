@@ -531,3 +531,30 @@ fn residual_only_tiles_restore_independently_and_release_only_the_closed_product
         if observation.view_id == "lowfs-residual" && observation.binding == crate::client::ViewBinding::Residual)
     );
 }
+
+#[test]
+fn startup_opens_the_shared_tools_and_selects_the_first_open_image() {
+    let empty = default_workspace(&[]);
+    assert_eq!(empty.selected_target(), Some(PanelTab::Graph));
+    for tab in [
+        PanelTab::Graph,
+        PanelTab::RtcSession,
+        PanelTab::FitsInspection,
+    ] {
+        assert!(empty.visible(&tab));
+    }
+    assert!(!empty.visible(&PanelTab::RtcTransaction));
+
+    let config = crate::operator_view::parse_and_validate(
+        "schema_version: 11\nview:\n- id: camera\n  kind: video_source\n  title: Camera\n  source: {node_name: camera, media_name: pixels}\n  egui: {open_on_start: true}\n",
+        crate::operator_view::ConfigLimits {
+            max_views: std::num::NonZeroUsize::new(4).unwrap(),
+            max_identifier_bytes: std::num::NonZeroUsize::new(64).unwrap(),
+            max_title_bytes: std::num::NonZeroUsize::new(64).unwrap(),
+        },
+    ).unwrap();
+    let tiles = default_workspace(&ViewPanel::from_document(&config));
+    let camera = PanelTab::View("camera".into());
+    assert_eq!(tiles.selected_target(), Some(camera.clone()));
+    assert!(tiles.displayed(&camera));
+}

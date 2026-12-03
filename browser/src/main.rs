@@ -56,8 +56,6 @@ use pipewireao_gui::workspace::{self, panel_lifecycle, panel_routing, tiles};
 use resources::{ResourceLoad, Resources};
 use workspace::PanelTab;
 
-const STARTUP_PANELS: &[PanelTab] = &[PanelTab::RtcSession, PanelTab::FitsInspection];
-
 #[derive(Default)]
 struct BridgeCapabilities {
     full_observation: bool,
@@ -214,7 +212,7 @@ impl PipeWireAoApp {
             .set_lifecycle_controls(RtcCapabilities::BRIDGE.lifecycle);
         app.rtc_graph_controls_panel
             .set_artifact_controls(RtcCapabilities::BRIDGE.configuration_management);
-        app.tiles_workspace = Some(workspace::initial_workspace(&app.views, STARTUP_PANELS));
+        app.tiles_workspace = Some(workspace::default_workspace(&app.views));
         app
     }
 
@@ -256,7 +254,7 @@ impl PipeWireAoApp {
                 .map_or_else(Default::default, |document| document.colormaps().clone()),
         );
         self.view_document = document;
-        let tiles = workspace::initial_workspace(&self.views, STARTUP_PANELS);
+        let tiles = workspace::default_workspace(&self.views);
         self.navigation = Navigation::default();
         if let Some(target) = tiles.selected_target() {
             self.navigation.select(target);

@@ -113,12 +113,10 @@ pub fn show_settings(ui: &mut egui::Ui, settings: Settings<'_>) {
     .on_disabled_hover_text("Reconnect to change the display rate.");
 }
 
-/// The title stays useful when the RTC and observation transport have different states.
-pub fn connection_label(selected: Option<&str>, connected: bool, reconnect: bool) -> &str {
+/// Name the action independently of the session shown in the status row.
+pub fn connection_label(connected: bool, reconnect: bool) -> &'static str {
     if reconnect {
         "Reconnect…"
-    } else if let Some(name) = selected {
-        name
     } else if connected {
         "Connection…"
     } else {

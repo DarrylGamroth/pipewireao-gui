@@ -623,9 +623,6 @@ impl PipeWireAoApp {
                 let generation = self.rtc_model.snapshot().generation.wrapping_add(1);
                 self.disconnect_rtc();
                 self.set_panel_preview(false);
-                self.reveal_panel(super::workspace::PanelTab::RtcSession);
-                self.navigation
-                    .select(super::workspace::PanelTab::RtcSession);
                 self.mark_selection_verified(&session);
                 self.last_rtc_session = Some(session.record.clone());
                 self.rtc_selected_session = Some(session);

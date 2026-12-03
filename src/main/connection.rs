@@ -1,6 +1,6 @@
 //! GUI attachment to existing local sessions and read-only PipeWire observation.
 
-use super::{PanelTab, PipeWireAoApp, egui};
+use super::{PipeWireAoApp, egui};
 use pipewireao_gui::{
     client::ConnectionStatus,
     view_panel::{RtcPanelAction, RtcSessionPickerAction},
@@ -160,8 +160,6 @@ impl PipeWireAoApp {
         self.set_panel_preview(false);
         self.workspace_open = true;
         self.direct_engineering_access = false;
-        self.reveal_panel(PanelTab::RtcSession);
-        self.navigation.select(PanelTab::RtcSession);
         self.process_rtc_actions(vec![RtcPanelAction::Connect(path.trim().to_owned())]);
     }
 

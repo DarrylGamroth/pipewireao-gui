@@ -124,7 +124,7 @@ native owner validation still decides availability. A separate **Settings → En
 direct engineering access** opt-in controls generic native properties and source
 commands. Connecting and staging drafts grant no mutation authority.
 
-The connection button opens the session picker. **PipeWire only** uses the
+**Connection…** opens the session picker. **PipeWire only** uses the
 bridge's configured remote. **Reconnect** retries a lost connection. A failed
 selection leaves the current attachment available, and other GUIs retain their
 own connections. **File → Open view configuration…** selects YAML locally. If

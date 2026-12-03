@@ -563,9 +563,6 @@ impl PipeWireAoApp {
             ui,
             Menu {
                 connection: workstation_menu::connection_label(
-                    self.rtc_selected_session
-                        .as_ref()
-                        .map(|session| session.record.label.as_str()),
                     rtc.connected || self.adapter.is_some(),
                     self.can_reconnect(),
                 ),

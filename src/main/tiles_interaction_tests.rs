@@ -8,13 +8,14 @@ use egui_kittest::{
 };
 
 #[test]
-fn default_native_tiles_render_the_native_graph_without_connecting_or_preview_data() {
+fn native_graph_renders_without_connecting_or_preview_data() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1500.0, 900.0))
         .build_eframe(|_| {
             let mut app = PipeWireAoApp::new(example_config(), None, false);
             app.workspace_open = true;
             app.rtc_auto_select = false;
+            app.reveal_panel(PanelTab::Graph);
             app
         });
     harness.run_steps(4);

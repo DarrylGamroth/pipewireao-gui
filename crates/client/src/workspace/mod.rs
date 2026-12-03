@@ -545,7 +545,8 @@ pub fn configured_view_kinds(views: &[ViewPanel]) -> BTreeMap<String, String> {
 }
 
 /// Initial visibility for both hosts before applying a saved workspace.
-pub fn initial_workspace(views: &[ViewPanel], extra_panels: &[PanelTab]) -> TileWorkspace {
+/// Shared startup layout. The tile tree selects the first open image, or the graph.
+pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
     let choices = panel_choices(views);
     let open_views: HashSet<_> = views
         .iter()
@@ -553,15 +554,11 @@ pub fn initial_workspace(views: &[ViewPanel], extra_panels: &[PanelTab]) -> Tile
         .filter_map(|view| view_tabs(view).next())
         .collect();
     TileWorkspace::with_visibility(&choices, views, |tab| {
-        *tab == PanelTab::Graph || extra_panels.contains(tab) || open_views.contains(tab)
+        matches!(
+            tab,
+            PanelTab::Graph | PanelTab::RtcSession | PanelTab::FitsInspection
+        ) || open_views.contains(tab)
     })
-}
-
-/// The desktop starts on the graph, with configured views available in their tabs.
-pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
-    let mut tiles = initial_workspace(views, &[]);
-    tiles.reveal(&PanelTab::Graph);
-    tiles
 }
 
 /// Restore compatible display preferences independently of panel geometry.

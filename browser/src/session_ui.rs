@@ -262,23 +262,10 @@ impl PipeWireAoApp {
 
     pub(super) fn show_workstation_menu(&mut self, ui: &mut egui::Ui) {
         let previous_period = self.display_period;
-        let selected = self
-            .rtc_selected
-            .as_ref()
-            .map(|session| session.record.label.as_str())
-            .or_else(|| {
-                self.selected_attachment.as_ref().and_then(|selection| {
-                    selection
-                        .session
-                        .as_ref()
-                        .map(|session| session.label.as_str())
-                })
-            });
         let action = workstation_menu::show(
             ui,
             Menu {
                 connection: workstation_menu::connection_label(
-                    selected,
                     self.adapter.is_some(),
                     self.connection_failed,
                 ),

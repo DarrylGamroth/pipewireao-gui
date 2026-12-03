@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_ui::HeadlessContext as _;
+use crate::{PanelTab, test_ui::HeadlessContext as _};
 use pipewireao_gui::client::ConnectionStatus;
 use pipewireao_gui::rtc::{RtcCommand, RtcEvent, RtcOutcome, RtcReply, RtcResult, RtcState};
 
@@ -178,6 +178,7 @@ fn explicit_connection_leaves_preview_but_waits_for_fresh_verification() {
     let mut app = app(true);
     // An embedded NUL cannot identify a valid locator. This checks the GUI
     // transition without addressing any existing deployment.
+    let selected = app.navigation.selected().cloned();
     app.connect_session("\0".into());
     assert!(!app.panel_preview);
     assert!(app.workspace_open);
@@ -186,8 +187,8 @@ fn explicit_connection_leaves_preview_but_waits_for_fresh_verification() {
     let snapshot = app.rtc_model.snapshot();
     assert!(!snapshot.connected && snapshot.pending.is_none());
     assert!(!snapshot.fresh_status && snapshot.session_id.is_none());
-    assert_eq!(app.navigation.selected(), Some(&PanelTab::RtcSession));
-    assert_eq!(app.active_settings_target(), Some(PanelTab::RtcSession));
+    assert_eq!(app.navigation.selected(), selected.as_ref());
+    app.reveal_panel(PanelTab::RtcSession);
     let context = egui::Context::default();
     let output = context.run_test_ui(input(), |ui| app.show_dock_area(ui));
     text_position(&output, "Disconnected");

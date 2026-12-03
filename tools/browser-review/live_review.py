@@ -18,14 +18,12 @@ def open_menu(page, label):
 def open_connection(page):
     from review import click_at, painted
 
-    # The connection button shows the current session name once attached.
     if any(row['text'] == 'Connection' for row in painted(page)):
         return
     entry = page.wait_for_function("""() => {
         const rows = JSON.parse(document.getElementById('paint-evidence').textContent || '[]');
-        const settings = rows.find(row => row.text === 'Settings' && row.y < 40);
-        return settings && rows.find(row => row.x > settings.right
-            && Math.abs(row.y - settings.y) < 3 && row.clip_left <= row.x && row.x <= row.clip_right);
+        return rows.find(row => ['Connect…', 'Connection…', 'Reconnect…'].includes(row.text)
+            && row.y < 40 && row.clip_left <= row.x && row.x <= row.clip_right);
     }""", timeout=5000).json_value()
     click_at(page, entry)
     page.wait_for_function("""() => JSON.parse(document.getElementById('paint-evidence').textContent)

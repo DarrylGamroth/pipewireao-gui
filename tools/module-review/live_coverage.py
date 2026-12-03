@@ -86,8 +86,8 @@ def session_menu(page):
         return
     entry = page.wait_for_function("""() => {
         const rows = JSON.parse(document.getElementById('paint-evidence').textContent);
-        const settings = rows.find(row => row.text === 'Settings' && row.y < 40);
-        return settings && rows.find(row => row.x > settings.right && Math.abs(row.y - settings.y) < 3);
+        return rows.find(row => ['Connect…', 'Connection…', 'Reconnect…'].includes(row.text)
+            && row.y < 40 && row.clip_left <= row.x && row.x <= row.clip_right);
     }""").json_value()
     canvas.click_at(page, entry)
     canvas.text_at(page, "Connection")

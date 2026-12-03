@@ -1035,8 +1035,13 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
                     app.rtc_model.snapshot_ref().pending.as_ref(),
                     Some(&request)
                 );
+                let previous_tab = app.tiles_workspace.as_ref().unwrap().selected_target();
                 app.poll_pending_rtc_selection();
                 assert_eq!(app.rtc_selected_session.as_ref(), Some(&next));
+                assert_eq!(
+                    app.tiles_workspace.as_ref().unwrap().selected_target(),
+                    previous_tab
+                );
             } else {
                 app.disconnect();
                 assert!(app.rtc_adapter.is_none());
