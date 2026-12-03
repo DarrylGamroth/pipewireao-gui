@@ -17,7 +17,7 @@ use pipewireao_gui::{
     client::SampleHeader,
 };
 
-use crate::pipewire_worker::{GraphSnapshot, NodeSnapshot};
+use crate::pipewire_worker::{ConnectionStatus, GraphSnapshot, NodeSnapshot};
 
 pub(super) const MAX_REQUEST: usize = 16 * 1024;
 pub(super) const MAX_REPLY: usize = 1024 * 1024;
@@ -145,6 +145,7 @@ pub(super) enum RegistryProjection {
 
 pub(super) fn registry(
     snapshot: &GraphSnapshot,
+    status: ConnectionStatus,
     projection: RegistryProjection,
 ) -> Result<Value, String> {
     let metadata = projection == RegistryProjection::Full;
@@ -178,7 +179,7 @@ pub(super) fn registry(
             }
         })
         .collect::<Vec<_>>();
-    let status = format!("{:?}", snapshot.connection_status);
+    let status = format!("{status:?}");
     let catalog_bytes: usize = catalogs.iter().flatten().map(String::len).sum();
     let strings: usize = snapshot
         .nodes
@@ -632,7 +633,13 @@ mod tests {
             }))
             .unwrap(),
         )]);
-        let bytes = pod(&registry(&snapshot, RegistryProjection::Full).unwrap()).unwrap();
+        let bytes = pod(&registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap())
+        .unwrap();
         let portable = crate::bridge_pod::decode(&bytes).unwrap();
         let projected = browser_projection::registry(&portable, ConnectionGeneration(1)).unwrap();
         let node = &projected.graph.nodes[0];
@@ -698,8 +705,18 @@ mod tests {
     #[test]
     fn sample_registry_omits_cold_metadata_without_identity_or_topology_loss() {
         let snapshot = metadata_fixture();
-        let full = registry(&snapshot, RegistryProjection::Full).unwrap();
-        let compact = registry(&snapshot, RegistryProjection::Samples).unwrap();
+        let full = registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap();
+        let compact = registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Samples,
+        )
+        .unwrap();
         let full_bytes = pod(&full).unwrap();
         let compact_bytes = pod(&compact).unwrap();
         println!(
@@ -751,7 +768,13 @@ mod tests {
         }
         assert_eq!(
             compact_bytes,
-            pod(&registry(&changed_metadata, RegistryProjection::Samples).unwrap()).unwrap()
+            pod(&registry(
+                &changed_metadata,
+                changed_metadata.connection_status,
+                RegistryProjection::Samples
+            )
+            .unwrap())
+            .unwrap()
         );
     }
 
@@ -780,7 +803,12 @@ mod tests {
                 Kind::Registry,
                 0,
                 snapshot.generation,
-                registry(snapshot, RegistryProjection::Samples).unwrap(),
+                registry(
+                    snapshot,
+                    snapshot.connection_status,
+                    RegistryProjection::Samples,
+                )
+                .unwrap(),
             )
             .unwrap()
         };
@@ -847,7 +875,13 @@ mod tests {
         let instrument = "x".repeat(305_000);
         snapshot.nodes[0].info_properties =
             std::sync::Arc::new([(INSTRUMENT_PROPERTY.into(), instrument.clone())].into());
-        let bytes = pod(&registry(&snapshot, RegistryProjection::Full).unwrap()).unwrap();
+        let bytes = pod(&registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap())
+        .unwrap();
         assert!(bytes.len() <= MAX_REPLY);
         let portable = crate::bridge_pod::decode(&bytes).unwrap();
         let projected = browser_projection::registry(
@@ -866,14 +900,14 @@ mod tests {
         let mut snapshot = metadata_fixture();
         snapshot.nodes = vec![NodeSnapshot::default(); 129];
         for projection in [RegistryProjection::Full, RegistryProjection::Samples] {
-            assert!(registry(&snapshot, projection).is_err());
+            assert!(registry(&snapshot, snapshot.connection_status, projection).is_err());
         }
         snapshot.nodes = vec![NodeSnapshot {
             name: "x".repeat(MAX_REPLY - 8),
             ..Default::default()
         }];
         for projection in [RegistryProjection::Full, RegistryProjection::Samples] {
-            assert!(registry(&snapshot, projection).is_err());
+            assert!(registry(&snapshot, snapshot.connection_status, projection).is_err());
         }
     }
 
@@ -922,7 +956,12 @@ mod tests {
             }],
             ..Default::default()
         };
-        let native = registry(&snapshot, RegistryProjection::Full).unwrap();
+        let native = registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap();
         let encoded = pod(&native).unwrap();
         assert_eq!(
             fields(&encoded).unwrap(),
@@ -981,7 +1020,13 @@ mod tests {
             ..Default::default()
         };
         let Portable::Struct(fields) = pipewireao_gui::bridge_pod::decode(
-            &pod(&registry(&snapshot, RegistryProjection::Full).unwrap()).unwrap(),
+            &pod(&registry(
+                &snapshot,
+                snapshot.connection_status,
+                RegistryProjection::Full,
+            )
+            .unwrap())
+            .unwrap(),
         )
         .unwrap() else {
             panic!("registry")
@@ -1000,7 +1045,12 @@ mod tests {
             }],
             ..Default::default()
         };
-        let Value::Struct(fields) = registry(&without, RegistryProjection::Full).unwrap() else {
+        let Value::Struct(fields) = registry(
+            &without,
+            without.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap() else {
             panic!("registry")
         };
         let Value::Struct(rows) = &fields[3] else {
@@ -1085,7 +1135,12 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let Value::Struct(reply) = registry(&snapshot, RegistryProjection::Full).unwrap() else {
+        let Value::Struct(reply) = registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap() else {
             panic!("registry struct")
         };
         let Value::Struct(ports) = &reply[4] else {
@@ -1138,7 +1193,13 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let bytes = pod(&registry(&snapshot, RegistryProjection::Full).unwrap()).unwrap();
+        let bytes = pod(&registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap())
+        .unwrap();
         assert!(bytes.len() <= MAX_REPLY);
         let native = fields(&bytes).unwrap();
         assert_eq!(native.len(), 6);
@@ -1162,7 +1223,12 @@ mod tests {
         for node in &mut snapshot.nodes {
             node.info_properties = Arc::clone(&excessive_properties);
         }
-        let error = registry(&snapshot, RegistryProjection::Full).unwrap_err();
+        let error = registry(
+            &snapshot,
+            snapshot.connection_status,
+            RegistryProjection::Full,
+        )
+        .unwrap_err();
         assert!(error.contains("POD records"), "{error}");
     }
 }

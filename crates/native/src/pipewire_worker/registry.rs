@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use pipewire::{self as pw, spa};
@@ -18,7 +18,7 @@ use pipewireao_gui::{
 };
 
 use super::{
-    ClientInfoSnapshot, GraphSnapshot, LinkSnapshot, NativeNotifier, NodeSnapshot,
+    ClientInfoSnapshot, GraphSnapshots, LinkSnapshot, NativeNotifier, NodeSnapshot,
     PipeWireGraphState, PortSnapshot, publish, sample_observation::SampleObservationState,
 };
 
@@ -239,7 +239,7 @@ pub(super) struct RegistryBindings {
     core: pw::core::CoreRc,
     nodes: Rc<RefCell<HashMap<u32, BoundNode>>>,
     model: Rc<RefCell<PipeWireGraphState>>,
-    latest: Arc<Mutex<GraphSnapshot>>,
+    latest: GraphSnapshots,
     notifier: NativeNotifier,
     _clients: Rc<RefCell<HashMap<u32, BoundClient>>>,
     _ports: Rc<RefCell<HashMap<u32, BoundPort>>>,
@@ -285,7 +285,7 @@ impl RegistryBindings {
         node_proxy_ids: Rc<RefCell<HashMap<u32, u32>>>,
         observations: Rc<SampleObservationState>,
         model: Rc<RefCell<PipeWireGraphState>>,
-        latest: Arc<Mutex<GraphSnapshot>>,
+        latest: GraphSnapshots,
         notifier: NativeNotifier,
         on_failure: Rc<dyn Fn(String)>,
     ) -> Self {
@@ -312,7 +312,7 @@ impl RegistryBindings {
         let observations_for_global = Rc::clone(&observations);
         let core_for_global = core.clone();
         let links_for_global = Rc::clone(&bound_links);
-        let latest_for_global = Arc::clone(&latest);
+        let latest_for_global = latest.clone();
         let notifier_for_global = notifier.clone();
         let model_for_remove = Rc::clone(&model);
         let bound_for_remove = Rc::clone(&bound_nodes);
@@ -322,7 +322,7 @@ impl RegistryBindings {
         let links_for_remove = Rc::clone(&bound_links);
         let observations_for_remove = Rc::clone(&observations);
         let core_for_remove = core.clone();
-        let latest_for_remove = Arc::clone(&latest);
+        let latest_for_remove = latest.clone();
         let notifier_for_remove = notifier.clone();
         let listener = registry
             .add_listener_local()
@@ -356,7 +356,7 @@ impl RegistryBindings {
                         },
                     );
                     let model_for_info = Rc::clone(&model_for_global);
-                    let latest_for_info = Arc::clone(&latest_for_global);
+                    let latest_for_info = latest_for_global.clone();
                     let notifier_for_info = notifier_for_global.clone();
                     let listener = client
                         .add_listener_local()
@@ -423,7 +423,7 @@ impl RegistryBindings {
                     let core_for_info = core_for_global.clone();
                     let observations_for_info = Rc::clone(&observations_for_global);
                     let model_for_info = Rc::clone(&model_for_global);
-                    let latest_for_info = Arc::clone(&latest_for_global);
+                    let latest_for_info = latest_for_global.clone();
                     let notifier_for_info = notifier_for_global.clone();
                     let port_id = global.id;
                     let port_name = name.clone();
@@ -554,7 +554,7 @@ impl RegistryBindings {
                         }
                     };
                     let model_for_info = Rc::clone(&model_for_global);
-                    let latest_for_info = Arc::clone(&latest_for_global);
+                    let latest_for_info = latest_for_global.clone();
                     let notifier_for_info = notifier_for_global.clone();
                     let link_id = global.id;
                     let listener = link
@@ -663,7 +663,7 @@ impl RegistryBindings {
                 );
 
                 let model_for_info = Rc::clone(&model_for_global);
-                let latest_for_info = Arc::clone(&latest_for_global);
+                let latest_for_info = latest_for_global.clone();
                 let notifier_for_info = notifier_for_global.clone();
                 let property_params = Rc::new(Cell::new(0));
                 let serial_property_params = Rc::new(Cell::new(0));
@@ -683,7 +683,7 @@ impl RegistryBindings {
                 let props_batch_for_info = Rc::clone(&props_batch);
                 let props_batch_for_param = Rc::clone(&props_batch);
                 let model_for_param = Rc::clone(&model_for_global);
-                let latest_for_param = Arc::clone(&latest_for_global);
+                let latest_for_param = latest_for_global.clone();
                 let notifier_for_param = notifier_for_global.clone();
                 let node_id = global.id;
                 let listener = node
@@ -870,7 +870,7 @@ impl RegistryBindings {
         let ports_for_done = Rc::clone(&bound_ports);
         let observations_for_done = Rc::clone(&observations);
         let model_for_done = Rc::clone(&model);
-        let latest_for_done = Arc::clone(&latest);
+        let latest_for_done = latest.clone();
         let notifier_for_done = notifier.clone();
         let core_done_listener = core
             .add_listener_local()

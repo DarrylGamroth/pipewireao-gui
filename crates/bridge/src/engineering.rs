@@ -50,6 +50,10 @@ impl EngineeringSession {
             needs_teardown: false,
         }
     }
+    pub(crate) fn allowed(&self) -> bool {
+        self.allowed
+    }
+
     pub(crate) fn has_pending_request(&self) -> bool {
         self.pending.is_some()
     }

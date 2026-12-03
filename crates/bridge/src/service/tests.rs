@@ -45,9 +45,17 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
             },
             payload: &payload,
         };
-        let reply = handle_session(&session, &snapshot, sample_path, &mut None, request, false)
-            .unwrap()
-            .unwrap();
+        let reply = handle_session(
+            &session,
+            &snapshot,
+            snapshot.generation,
+            sample_path,
+            &mut None,
+            request,
+            false,
+        )
+        .unwrap()
+        .unwrap();
         let Value::Struct(fields) = reply else {
             panic!("registry")
         };
@@ -71,7 +79,16 @@ fn registry_requests_use_endpoint_projection_and_parameters_remain_exact() {
             payload: &payload,
         };
         assert_eq!(
-            handle_session(&session, &snapshot, sample_path, &mut None, request, false).unwrap(),
+            handle_session(
+                &session,
+                &snapshot,
+                snapshot.generation,
+                sample_path,
+                &mut None,
+                request,
+                false
+            )
+            .unwrap(),
             Some(Value::Struct(vec![
                 id(3),
                 long(9),
@@ -92,6 +109,7 @@ fn rejects_unsupported_requests_and_stale_generations() {
     let worker = PipeWireWorker::for_test();
     let snapshot = worker.snapshot();
     let session = test_session(worker);
+    let peer_generation = snapshot.generation + 1;
     let payload = wire::pod(&Value::Struct(vec![])).unwrap();
     let mut subscription = None;
     for kind in [Kind::Hello, Kind::Sample, Kind::Error] {
@@ -99,7 +117,7 @@ fn rejects_unsupported_requests_and_stale_generations() {
             header: Header {
                 kind,
                 request_id: 1,
-                generation: snapshot.generation,
+                generation: peer_generation,
             },
             payload: &payload,
         };
@@ -107,6 +125,7 @@ fn rejects_unsupported_requests_and_stale_generations() {
             handle_session(
                 &session,
                 &snapshot,
+                peer_generation,
                 false,
                 &mut subscription,
                 request,
@@ -120,7 +139,7 @@ fn rejects_unsupported_requests_and_stale_generations() {
         header: Header {
             kind: Kind::Registry,
             request_id: 1,
-            generation: snapshot.generation + 1,
+            generation: snapshot.generation,
         },
         payload: &payload,
     };
@@ -128,6 +147,7 @@ fn rejects_unsupported_requests_and_stale_generations() {
         handle_session(
             &session,
             &snapshot,
+            peer_generation,
             false,
             &mut subscription,
             request,

@@ -739,7 +739,7 @@ fn shared_observation_loop_accepts_another_connection_after_attach_failure() {
 
 #[test]
 fn publishing_connection_status_discards_client_info_from_the_previous_graph() {
-    let latest = Arc::new(Mutex::new(GraphSnapshot {
+    let latest = GraphSnapshots::new(GraphSnapshot {
         generation: 1,
         revision: 4,
         clients: vec![ClientInfoSnapshot {
@@ -751,12 +751,13 @@ fn publishing_connection_status_discards_client_info_from_the_previous_graph() {
             )])),
         }],
         ..Default::default()
-    }));
+    });
     let notifications = Arc::new(AtomicUsize::new(0));
     let notifications_for_callback = Arc::clone(&notifications);
-    let latest_for_callback = Arc::clone(&latest);
+    let latest_for_callback = latest.clone();
     let notifier: NativeNotifier = Arc::new(move || {
         let snapshot = latest_for_callback
+            .0
             .try_lock()
             .expect("snapshot is unlocked before notifying its consumer");
         assert_eq!(snapshot.generation, 2);
@@ -764,11 +765,14 @@ fn publishing_connection_status_discards_client_info_from_the_previous_graph() {
         assert!(snapshot.clients.is_empty());
         notifications_for_callback.fetch_add(1, Ordering::Relaxed);
     });
+    let previous = latest.latest();
     publish_connection_status(&latest, &notifier, 2, ConnectionStatus::Connecting, None);
     assert_eq!(notifications.load(Ordering::Relaxed), 1);
-    let snapshot = latest.lock().unwrap();
+    let snapshot = latest.latest();
     assert_eq!(snapshot.generation, 2);
     assert_eq!(snapshot.revision, 5);
+    assert_eq!(previous.revision, 4);
+    assert_eq!(previous.clients.len(), 1);
     assert!(snapshot.clients.is_empty());
 }
 

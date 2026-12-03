@@ -2,7 +2,7 @@
 use crate::{
     engineering::EngineeringSession,
     native_adapter::NativeAdapter,
-    observation::{Observation, SharedObservations},
+    observation::{Observation, ObservationRegistry, SharedObservations},
     pipewire_worker::{self, ConnectionStatus, PipeWireWorker, SampleInvalidation},
 };
 use pipewireao_gui::client::{
@@ -85,41 +85,53 @@ pub struct Parameters {
 /// One exact native connection publishes discovery and accepts engineering work.
 /// Losing that connection retires it; callers must create a new session and opt in again.
 pub struct ObservationSession {
-    worker: Option<Arc<Mutex<PipeWireWorker>>>,
+    worker: Option<Arc<ObservationRegistry>>,
     shared: Arc<SharedObservations>,
     profile: Profile,
     engineering: EngineeringSession,
     credit: Arc<Mutex<CreditWindow>>,
 }
 impl super::Backend {
-    /// Open one native connection for discovery, observation admission, and engineering.
+    /// Open a typed native observation session with its own connection identity.
     /// Engineering requires host permission and an explicit Enable request.
     pub fn observation_session(&self, profile: Profile) -> Result<ObservationSession, String> {
-        self.observation_session_with_notifier(profile, true, Arc::new(|| {}))
+        let allowed = profile.full() && self.config.allow_engineering_controls;
+        let remote = self.config.remote.clone();
+        let registry = ObservationRegistry::open(|notify| {
+            if allowed {
+                PipeWireWorker::start(notify, remote)
+            } else {
+                self.observations
+                    .observation_loop()?
+                    .connect(remote, notify)
+            }
+        })?;
+        Ok(ObservationSession::new(
+            registry,
+            Arc::clone(&self.observations),
+            profile,
+            allowed,
+        ))
     }
 
-    pub(crate) fn observation_session_with_notifier(
+    pub(crate) fn web_observation_session(
         &self,
         profile: Profile,
         engineering_endpoint: bool,
-        notify: pipewire_worker::NativeNotifier,
-    ) -> Result<ObservationSession, String> {
-        let allow_engineering =
-            engineering_endpoint && profile.full() && self.config.allow_engineering_controls;
-        let remote = self.config.remote.clone();
-        let worker = if allow_engineering {
-            PipeWireWorker::start(notify, remote)?
+    ) -> Result<(ObservationSession, u64), String> {
+        if engineering_endpoint && profile.full() && self.config.allow_engineering_controls {
+            let session = self.observation_session(profile)?;
+            let generation = session.raw_snapshot()?.generation;
+            Ok((session, generation))
         } else {
-            self.observations
-                .observation_loop()?
-                .connect(remote, notify)?
-        };
-        Ok(ObservationSession::with_engineering(
-            worker,
-            Arc::clone(&self.observations),
-            profile,
-            allow_engineering,
-        ))
+            let session = ObservationSession::new(
+                self.observations.read_only_registry()?,
+                Arc::clone(&self.observations),
+                profile,
+                false,
+            );
+            Ok((session, pipewire_worker::next_connection_generation()))
+        }
     }
 }
 impl ObservationSession {
@@ -129,46 +141,55 @@ impl ObservationSession {
         shared: Arc<SharedObservations>,
         profile: Profile,
     ) -> Self {
-        Self::with_engineering(worker, shared, profile, true)
+        let worker = Arc::new(ObservationRegistry::new(
+            worker,
+            tokio::sync::watch::Sender::new(()),
+        ));
+        Self::new(worker, shared, profile, profile.full())
     }
 
-    fn with_engineering(
-        worker: PipeWireWorker,
+    fn new(
+        worker: Arc<ObservationRegistry>,
         shared: Arc<SharedObservations>,
         profile: Profile,
         allowed: bool,
     ) -> Self {
         Self {
-            worker: Some(Arc::new(Mutex::new(worker))),
+            worker: Some(worker),
             shared,
             profile,
-            engineering: EngineeringSession::new(allowed && profile.full()),
+            engineering: EngineeringSession::new(allowed),
             credit: Arc::default(),
         }
     }
-    pub(crate) fn raw_snapshot(&self) -> Result<pipewire_worker::GraphSnapshot, String> {
-        Ok(self
-            .worker
+
+    pub(crate) fn raw_snapshot(&self) -> Result<Arc<pipewire_worker::GraphSnapshot>, String> {
+        self.worker
             .as_ref()
-            .ok_or("Native observation session is retired")?
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .snapshot())
+            .map(|worker| worker.snapshot())
+            .ok_or_else(|| "Native observation session is retired".into())
     }
-    pub(crate) fn wire_snapshot(
+
+    pub(crate) fn registry_changes(&self) -> Result<tokio::sync::watch::Receiver<()>, String> {
+        self.worker
+            .as_ref()
+            .map(|worker| worker.changes())
+            .ok_or_else(|| "Native observation session is retired".into())
+    }
+
+    pub(crate) fn wire_status(
         &self,
+        snapshot: &pipewire_worker::GraphSnapshot,
         sample_path: bool,
-    ) -> Result<pipewire_worker::GraphSnapshot, String> {
-        let mut snapshot = self.raw_snapshot()?;
-        if sample_path
-            && snapshot.connection_status == ConnectionStatus::Connected
-            && !self.shared.ready(&snapshot)
+    ) -> ConnectionStatus {
+        if snapshot.connection_status == ConnectionStatus::Connected
+            && (snapshot.core_cookie.is_none() || (sample_path && !self.shared.ready(snapshot)))
         {
-            // A sample client can request a source as soon as its Registry is
-            // connected. Wait for native core and endpoint identity first.
-            snapshot.connection_status = ConnectionStatus::Connecting;
+            // Native core and source context must be available before admission.
+            ConnectionStatus::Connecting
+        } else {
+            snapshot.connection_status
         }
-        Ok(snapshot)
     }
 
     /// Return the exact outstanding sample credit, including after dropping its subscription.
@@ -252,7 +273,7 @@ impl ObservationSession {
             .as_ref()
             .ok_or("Native observation session is retired")?;
         self.engineering.request(
-            &worker.lock().unwrap_or_else(|p| p.into_inner()),
+            &worker.worker.lock().unwrap_or_else(|p| p.into_inner()),
             generation,
             id,
             request,
@@ -264,9 +285,12 @@ impl ObservationSession {
         let Some(worker) = self.worker.as_ref() else {
             return Vec::new();
         };
+        if !self.engineering.allowed() {
+            return Vec::new();
+        }
         let events = self
             .engineering
-            .poll(&worker.lock().unwrap_or_else(|p| p.into_inner()));
+            .poll(&worker.worker.lock().unwrap_or_else(|p| p.into_inner()));
         if self.engineering.needs_teardown() {
             self.worker.take();
         }
@@ -411,7 +435,7 @@ pub struct SampleDelivery {
 /// Independent bounded latest-sample credit. Polling also observes invalidation
 /// while credit is occupied. A failed or expired subscription is never rebound.
 pub struct SampleSubscription {
-    worker: Weak<Mutex<PipeWireWorker>>,
+    worker: Weak<ObservationRegistry>,
     profile: Profile,
     request: SubscriptionRequest,
     observation: Observation,
@@ -462,7 +486,7 @@ impl SampleSubscription {
                 .upgrade()
                 .ok_or_else(|| "Native observation session is retired".to_owned())
                 .and_then(|worker| {
-                    let snapshot = worker.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
+                    let snapshot = worker.snapshot();
                     validate(&snapshot)
                 }),
         };

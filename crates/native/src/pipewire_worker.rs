@@ -64,6 +64,11 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_UPDATE_RATE: Duration = pipewireao_gui::client::DEFAULT_OBSERVATION_UPDATE_RATE;
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// Allocate an identity for a native connection or a protocol peer.
+pub fn next_connection_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 struct SharedTimerFd(Arc<TimerFd>);
 
 impl AsRawFd for SharedTimerFd {
@@ -156,6 +161,28 @@ impl Default for GraphSnapshot {
             links: Vec::new(),
             diagnostic: None,
         }
+    }
+}
+
+/// A read handle for the latest immutable graph published by a native worker.
+#[derive(Clone, Default)]
+pub struct GraphSnapshots(Arc<Mutex<Arc<GraphSnapshot>>>);
+
+impl GraphSnapshots {
+    fn new(snapshot: GraphSnapshot) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(snapshot))))
+    }
+
+    pub fn latest(&self) -> Arc<GraphSnapshot> {
+        Arc::clone(&self.0.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn replace(&self, snapshot: GraphSnapshot) {
+        let previous = std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(|p| p.into_inner()),
+            Arc::new(snapshot),
+        );
+        drop(previous);
     }
 }
 
@@ -259,7 +286,7 @@ pub struct PipeWireWorker {
     requests: SyncSender<Request>,
     request_results: Receiver<NativeRequestResult>,
     result_reservations: ResultReservations,
-    latest: Arc<Mutex<GraphSnapshot>>,
+    latest: GraphSnapshots,
     samples: Arc<Mutex<LatestSamples>>,
     retirement: Option<Retirement>,
 }
@@ -277,7 +304,7 @@ struct ConnectionInputs {
     remote: String,
     requests: Receiver<Request>,
     request_results: SyncSender<NativeRequestResult>,
-    latest: Arc<Mutex<GraphSnapshot>>,
+    latest: GraphSnapshots,
     samples: Arc<Mutex<LatestSamples>>,
     notifier: NativeNotifier,
 }
@@ -291,7 +318,7 @@ impl PipeWireWorker {
             requests,
             request_results,
             result_reservations: ResultReservations::default(),
-            latest: Arc::new(Mutex::new(GraphSnapshot::default())),
+            latest: GraphSnapshots::default(),
             samples: Arc::new(Mutex::new(LatestSamples::default())),
             retirement: None,
         }
@@ -304,7 +331,7 @@ impl PipeWireWorker {
     )]
     pub fn for_test_snapshot(snapshot: GraphSnapshot) -> Self {
         let worker = Self::for_test();
-        *worker.latest.lock().unwrap() = snapshot;
+        worker.latest.replace(snapshot);
         worker
     }
 
@@ -341,11 +368,11 @@ impl PipeWireWorker {
         }
         let (requests, request_receiver) = mpsc::sync_channel(REQUEST_CAPACITY);
         let (request_result_sender, request_results) = mpsc::sync_channel(REQUEST_CAPACITY);
-        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-        let latest = Arc::new(Mutex::new(GraphSnapshot {
+        let generation = next_connection_generation();
+        let latest = GraphSnapshots::new(GraphSnapshot {
             generation,
             ..GraphSnapshot::default()
-        }));
+        });
         let samples = Arc::new(Mutex::new(LatestSamples::with_sample_byte_limit(
             sample_byte_limit,
         )?));
@@ -354,7 +381,7 @@ impl PipeWireWorker {
             remote,
             requests: request_receiver,
             request_results: request_result_sender,
-            latest: Arc::clone(&latest),
+            latest: latest.clone(),
             samples: Arc::clone(&samples),
             notifier,
         };
@@ -372,10 +399,11 @@ impl PipeWireWorker {
     }
 
     pub fn snapshot(&self) -> GraphSnapshot {
-        self.latest
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        (*self.latest.latest()).clone()
+    }
+
+    pub fn snapshots(&self) -> GraphSnapshots {
+        self.latest.clone()
     }
 
     #[cfg(test)]
@@ -769,7 +797,7 @@ fn retire_observed_engineering(
 
 fn worker_main(inputs: ConnectionInputs) {
     let generation = inputs.generation;
-    let latest = Arc::clone(&inputs.latest);
+    let latest = inputs.latest.clone();
     let notifier = Arc::clone(&inputs.notifier);
     let remote = inputs.remote.clone();
     let result = (|| {
@@ -877,7 +905,7 @@ fn attach_connection<'l>(
     arm_update_timer(&update_timer, DEFAULT_UPDATE_RATE)?;
     let finish_for_failure = Rc::clone(&finish);
     let model_for_failure = Rc::clone(&model);
-    let latest_for_failure = Arc::clone(latest);
+    let latest_for_failure = latest.clone();
     let samples_for_failure = Arc::clone(samples);
     let notifier_for_failure = notifier.clone();
     let fail_connection: Rc<dyn Fn(String)> = Rc::new(move |diagnostic| {
@@ -906,10 +934,10 @@ fn attach_connection<'l>(
     let model_for_error = Rc::clone(&model);
     let node_proxy_ids = Rc::new(RefCell::new(HashMap::<u32, u32>::new()));
     let node_proxy_ids_for_error = Rc::clone(&node_proxy_ids);
-    let latest_for_error = Arc::clone(latest);
+    let latest_for_error = latest.clone();
     let notifier_for_error = notifier.clone();
     let model_for_info = Rc::clone(&model);
-    let latest_for_info = Arc::clone(latest);
+    let latest_for_info = latest.clone();
     let notifier_for_info = notifier.clone();
     let _core_listener = core
         .add_listener_local()
@@ -951,7 +979,7 @@ fn attach_connection<'l>(
     let finish_for_done = Rc::clone(&finish);
     let core_for_done = core.clone();
     let model_for_done = Rc::clone(&model);
-    let latest_for_done = Arc::clone(latest);
+    let latest_for_done = latest.clone();
     let notifier_for_done = notifier.clone();
     let retained_for_done = Rc::clone(&retained_engineering);
     let _core_done_listener = core
@@ -979,7 +1007,7 @@ fn attach_connection<'l>(
         node_proxy_ids,
         Rc::clone(&sample_observations),
         Rc::clone(&model),
-        Arc::clone(latest),
+        latest.clone(),
         notifier.clone(),
         Rc::clone(&fail_connection),
     );
@@ -989,7 +1017,7 @@ fn attach_connection<'l>(
     let observations_for_timer = Rc::clone(&sample_observations);
     let core_for_timer = core.clone();
     let model_for_timer = Rc::clone(&model);
-    let latest_for_timer = Arc::clone(latest);
+    let latest_for_timer = latest.clone();
     let notifier_for_timer = notifier.clone();
     let request_results_for_timer = request_results.clone();
     let stopped_for_timer = Rc::clone(&stopped);
@@ -1001,7 +1029,7 @@ fn attach_connection<'l>(
     let observations_for_samples = Rc::clone(&sample_observations);
     let core_for_samples = core.clone();
     let model_for_samples = Rc::clone(&model);
-    let latest_for_samples = Arc::clone(latest);
+    let latest_for_samples = latest.clone();
     let notifier_for_samples = notifier.clone();
     let _update_timer_source = main_loop.loop_().add_io(
         SharedTimerFd(Arc::clone(&update_timer)),
@@ -1324,36 +1352,28 @@ fn arm_update_timer(timer: &TimerFd, rate: Duration) -> Result<(), String> {
 
 fn publish(
     model: &Rc<RefCell<PipeWireGraphState>>,
-    latest: &Arc<Mutex<GraphSnapshot>>,
+    latest: &GraphSnapshots,
     notifier: &NativeNotifier,
 ) {
-    let snapshot = model.borrow_mut().snapshot();
-    *latest
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot;
+    latest.replace(model.borrow_mut().snapshot());
     notifier();
 }
 
 fn publish_connection_status(
-    latest: &Arc<Mutex<GraphSnapshot>>,
+    latest: &GraphSnapshots,
     notifier: &NativeNotifier,
     generation: u64,
     connection_status: ConnectionStatus,
     diagnostic: Option<String>,
 ) {
-    let mut snapshot = latest
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    snapshot.generation = generation;
-    snapshot.core_cookie = None;
-    snapshot.revision = snapshot.revision.wrapping_add(1);
-    snapshot.connection_status = connection_status;
-    snapshot.clients.clear();
-    snapshot.nodes.clear();
-    snapshot.ports.clear();
-    snapshot.links.clear();
-    snapshot.diagnostic = diagnostic;
-    drop(snapshot);
+    let revision = latest.latest().revision.wrapping_add(1);
+    latest.replace(GraphSnapshot {
+        generation,
+        revision,
+        connection_status,
+        diagnostic,
+        ..GraphSnapshot::default()
+    });
     notifier();
 }
 

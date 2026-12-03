@@ -28,7 +28,7 @@ use pipewireao_gui::client::{
     ClientSnapshot, NdArraySelection, ObservationId, ObservationKind, PortObservation,
 };
 
-use super::{GraphSnapshot, NativeNotifier, NodeSnapshot, PipeWireGraphState, publish};
+use super::{GraphSnapshots, NativeNotifier, NodeSnapshot, PipeWireGraphState, publish};
 use capture::*;
 #[cfg(test)]
 use stream::unique_sample_port;
@@ -295,7 +295,7 @@ pub(super) fn update_sample_observations(
     core: &pw::core::CoreRc,
     observations: &SampleObservationState,
     model: &Rc<RefCell<PipeWireGraphState>>,
-    latest: &Arc<Mutex<GraphSnapshot>>,
+    latest: &GraphSnapshots,
     notifier: &NativeNotifier,
     collection_period: Duration,
 ) {

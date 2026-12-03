@@ -1,5 +1,10 @@
 //! One bounded native reader and latest owned sample per exact source.
 
+mod registry;
+
+pub(crate) use registry::ObservationRegistry;
+use registry::ReadOnlyRegistries;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex},
@@ -134,6 +139,7 @@ struct Registry {
 pub(super) struct SharedObservations {
     registry: Arc<Mutex<Registry>>,
     owner: Arc<Mutex<Option<Arc<ObservationLoop>>>>,
+    read_only: ReadOnlyRegistries,
     remote: Arc<str>,
     record: Option<Arc<RtcSessionRecord>>,
 }
@@ -173,6 +179,7 @@ impl SharedObservations {
         Self {
             registry: Arc::default(),
             owner: Arc::default(),
+            read_only: ReadOnlyRegistries::default(),
             remote: remote.into(),
             record: None,
         }
@@ -182,6 +189,7 @@ impl SharedObservations {
         Self {
             registry: Arc::clone(&self.registry),
             owner: Arc::clone(&self.owner),
+            read_only: self.read_only.clone(),
             remote: remote.into(),
             record: record.cloned().map(Arc::new),
         }
@@ -195,6 +203,13 @@ impl SharedObservations {
         let started = ObservationLoop::start()?;
         *owner = Some(Arc::clone(&started));
         Ok(started)
+    }
+
+    pub(crate) fn read_only_registry(&self) -> Result<Arc<ObservationRegistry>, String> {
+        self.read_only.open(&self.remote, |notify| {
+            self.observation_loop()?
+                .connect(self.remote.to_string(), notify)
+        })
     }
 
     fn context(&self, snapshot: &GraphSnapshot) -> Result<Context, String> {

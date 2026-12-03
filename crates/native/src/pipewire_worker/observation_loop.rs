@@ -253,7 +253,7 @@ fn run(pending: Receiver<Open>, wake: Arc<OwnedFd>, ready: SyncSender<Result<(),
             {
                 continue;
             }
-            let latest = Arc::clone(&inputs.latest);
+            let latest = inputs.latest.clone();
             let notify = Arc::clone(&inputs.notifier);
             let generation = inputs.generation;
             match attach_connection(&main_loop, &context, inputs, None) {

@@ -2,8 +2,10 @@
 
 use super::{Batch, Endpoint, POLL, Service, profile, sample_bytes, sample_metadata};
 use crate::{
-    backend::{ObservationSession, SampleDelivery, SampleSubscription},
-    pipewire_worker::{GraphSnapshot, NativeNotifier},
+    backend::{
+        ObservationSession, SampleDelivery, SampleSubscription, observation::verify_identity,
+    },
+    pipewire_worker::{ConnectionStatus, GraphSnapshot},
     wire,
 };
 use pipewire::spa::pod::Value;
@@ -13,12 +15,14 @@ use pipewireao_gui::{
     engineering,
 };
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 pub(crate) struct Observation {
     session: ObservationSession,
     subscription: Option<SampleSubscription>,
-    snapshot: GraphSnapshot,
-    published: Option<(u64, u64)>,
+    generation: u64,
+    registry_changes: watch::Receiver<()>,
+    published: Option<(u64, ConnectionStatus)>,
     sample_path: bool,
     full: bool,
 }
@@ -28,19 +32,17 @@ impl Observation {
         endpoint: Endpoint,
         service: &Service,
         full: bool,
-        notify: NativeNotifier,
     ) -> Result<(Self, Vec<u8>), String> {
         let profile = profile(full);
         let sample_path = matches!(endpoint, Endpoint::Samples { .. });
-        let session =
-            service
-                .backend
-                .observation_session_with_notifier(profile, !sample_path, notify)?;
-        let snapshot = session.raw_snapshot()?;
+        let (session, generation) = service
+            .backend
+            .web_observation_session(profile, !sample_path)?;
+        let registry_changes = session.registry_changes()?;
         let hello = wire::message(
             Kind::Hello,
             0,
-            snapshot.generation,
+            generation,
             Value::Struct(vec![
                 Value::String(endpoint.protocol().into()),
                 Value::Bool(true),
@@ -53,7 +55,8 @@ impl Observation {
             Self {
                 session,
                 subscription: None,
-                snapshot,
+                generation,
+                registry_changes,
                 published: None,
                 sample_path,
                 full,
@@ -63,8 +66,10 @@ impl Observation {
     }
 
     pub(crate) fn poll(&mut self) -> Result<Batch, String> {
-        self.snapshot = self.session.wire_snapshot(self.sample_path)?;
-        let generation = self.snapshot.generation;
+        // A publication racing the snapshot read leaves a change pending.
+        self.registry_changes.borrow_and_update();
+        let snapshot = self.session.raw_snapshot()?;
+        let generation = self.generation;
         let mut batch = Batch::default();
         for (id, event) in self.session.poll_engineering() {
             batch
@@ -79,7 +84,7 @@ impl Observation {
         }
         let now = Instant::now();
         if let Some(subscription) = &mut self.subscription {
-            match subscription.poll_snapshot(now, Some(&self.snapshot)) {
+            match subscription.poll_snapshot(now, Some(&snapshot)) {
                 Ok(delivery) => {
                     batch.sample = delivery
                         .map(|delivery| {
@@ -101,13 +106,14 @@ impl Observation {
                 }
             }
         }
-        let revision = (generation, self.snapshot.revision);
+        let status = self.session.wire_status(&snapshot, self.sample_path);
+        let revision = (snapshot.revision, status);
         if self.published != Some(revision) {
             batch.messages.push(wire::message(
                 Kind::Registry,
                 0,
                 generation,
-                registry(&self.snapshot, self.sample_path)?,
+                registry(&snapshot, status, self.sample_path)?,
             )?);
             self.published = Some(revision);
         }
@@ -122,7 +128,7 @@ impl Observation {
 
     pub(crate) fn request(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         let request = bridge_protocol::decode(bytes, wire::MAX_REQUEST)?;
-        let generation = self.snapshot.generation;
+        let generation = self.generation;
         let id = request.header.request_id;
         let reply = if request.header.kind == Kind::Engineering && self.full && !self.sample_path {
             let typed = engineering::decode_request(request.payload)?;
@@ -140,9 +146,11 @@ impl Observation {
                 .map(|event| wire::engineering_message(id, generation, &event))
                 .transpose()?
         } else {
+            let snapshot = self.session.raw_snapshot()?;
             match handle_session(
                 &self.session,
-                &self.snapshot,
+                &snapshot,
+                generation,
                 self.sample_path,
                 &mut self.subscription,
                 request,
@@ -156,8 +164,15 @@ impl Observation {
         Ok(reply.into_iter().collect())
     }
 
-    pub(crate) fn sample_changes(&mut self) -> Option<&mut tokio::sync::watch::Receiver<()>> {
-        self.subscription.as_mut().map(SampleSubscription::changes)
+    pub(crate) async fn changed(&mut self) {
+        if let Some(subscription) = &mut self.subscription {
+            tokio::select! {
+                _ = self.registry_changes.changed() => {},
+                _ = subscription.changes().changed() => {},
+            }
+        } else {
+            let _ = self.registry_changes.changed().await;
+        }
     }
 }
 
@@ -196,31 +211,41 @@ impl Sample {
 pub(super) fn handle_session(
     session: &ObservationSession,
     snapshot: &GraphSnapshot,
+    generation: u64,
     sample_path: bool,
     subscription: &mut Option<SampleSubscription>,
     request: bridge_protocol::Message<'_>,
     full: bool,
 ) -> Result<Option<Value>, String> {
     let fields = wire::fields(request.payload)?;
-    if request.header.generation != snapshot.generation {
+    if request.header.generation != generation {
         return Err("stale native connection generation".into());
     }
     match request.header.kind {
-        Kind::Registry if fields.is_empty() => Ok(Some(registry(snapshot, sample_path)?)),
+        Kind::Registry if fields.is_empty() => {
+            let status = session.wire_status(snapshot, sample_path);
+            Ok(Some(registry(snapshot, status, sample_path)?))
+        }
         Kind::Parameters => {
-            let node = wire::source(snapshot, request.header.generation, &fields)?;
-            session.parameters(NodeIdentity::with_object_serial(
-                ConnectionGeneration(snapshot.generation),
-                u64::from(node.id),
-                node.object_serial,
-            ))?;
+            let node = wire::source(snapshot, snapshot.generation, &fields)?;
+            verify_identity(
+                snapshot,
+                NodeIdentity::with_object_serial(
+                    ConnectionGeneration(snapshot.generation),
+                    u64::from(node.id),
+                    node.object_serial,
+                ),
+            )?;
             Ok(Some(wire::parameters(node, &fields)?))
         }
         Kind::Subscribe if sample_path => {
             if subscription.is_some() || session.has_outstanding() {
                 return Err("unsubscribe and acknowledge before changing source".into());
             }
-            let desired = wire::subscription(snapshot, request.header.generation, &fields, full)?;
+            if session.wire_status(snapshot, true) != ConnectionStatus::Connected {
+                return Err("Native connection identity changed or disconnected".into());
+            }
+            let desired = wire::subscription(snapshot, snapshot.generation, &fields, full)?;
             *subscription = Some(session.subscribe(desired)?);
             Ok(Some(Value::Struct(vec![])))
         }
@@ -252,9 +277,14 @@ pub(super) fn handle_session(
     }
 }
 
-fn registry(snapshot: &GraphSnapshot, sample_path: bool) -> Result<Value, String> {
+fn registry(
+    snapshot: &GraphSnapshot,
+    status: ConnectionStatus,
+    sample_path: bool,
+) -> Result<Value, String> {
     wire::registry(
         snapshot,
+        status,
         if sample_path {
             wire::RegistryProjection::Samples
         } else {
