@@ -1,10 +1,10 @@
-use pipewireao_gui::rtc::RtcResult;
+use pipewireao_gui::{event_log::EventLogEntry, rtc::RtcResult};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
 };
 
 use crate::{
@@ -73,24 +73,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
     }
 
     if !log.is_empty() {
-        let events = app
-            .log
-            .entries()
-            .rev()
-            .take(log.height.saturating_sub(2) as usize)
-            .map(|entry| {
-                let line = Line::from(format!(
-                    "{}  {}  {}",
-                    entry.timestamp,
-                    entry.source,
-                    entry.message.replace('\n', " ")
-                ));
-                if entry.error { line.red() } else { line }
-            });
-        frame.render_widget(
-            List::new(events).block(Block::bordered().title("Event log")),
-            log,
-        );
+        draw_event_log(frame, log, app.log.entries());
     }
 
     let keys = match app.page {
@@ -137,6 +120,55 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
         footer,
     );
     mouse
+}
+
+fn draw_event_log<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    entries: impl DoubleEndedIterator<Item = &'a EventLogEntry>,
+) {
+    let block = Block::bordered().title("Event log");
+    let inner = block.inner(area);
+    let header = inner.height > 1;
+    let compact = inner.width < 54;
+    let rows = entries
+        .rev()
+        .take(usize::from(inner.height.saturating_sub(u16::from(header))))
+        .map(|entry| {
+            let timestamp = if compact {
+                entry
+                    .timestamp
+                    .split_once('T')
+                    .map_or(entry.timestamp.as_str(), |(_, time)| time)
+            } else {
+                entry.timestamp.as_str()
+            };
+            let row = Row::new([
+                timestamp.into(),
+                entry.source.into(),
+                entry.message.replace('\n', " "),
+            ]);
+            if entry.error {
+                row.style(Style::new().fg(Color::Red))
+            } else {
+                row
+            }
+        });
+    let mut table = Table::new(
+        rows,
+        [
+            Constraint::Length(if compact { 13 } else { 24 }),
+            Constraint::Length(9),
+            Constraint::Fill(1),
+        ],
+    )
+    .column_spacing(2)
+    .block(block);
+    if header {
+        table =
+            table.header(Row::new(["Time (UTC)", "Source", "Message"]).style(Style::new().bold()));
+    }
+    frame.render_widget(table, area);
 }
 
 fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut MouseTargets) {
@@ -347,4 +379,49 @@ fn draw_list(
         &mut state,
     );
     mouse.list(inner, target, state.offset(), count);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn event_log_aligns_variable_timestamps_and_source_names() {
+        let entries = [
+            EventLogEntry {
+                timestamp: "2026-12-04T20:11:13.71Z".into(),
+                source: "RTC",
+                message: "Graph live".into(),
+                error: false,
+            },
+            EventLogEntry {
+                timestamp: "2026-12-04T20:11:13.765Z".into(),
+                source: "PipeWire",
+                message: "Source\nready".into(),
+                error: true,
+            },
+        ];
+        for width in [100, 42] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
+            let frame = terminal
+                .draw(|frame| draw_event_log(frame, frame.area(), entries.iter()))
+                .unwrap();
+            let row = |y| {
+                (0..width)
+                    .map(|x| frame.buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            assert!(row(1).contains("Time (UTC)"));
+            assert_eq!(
+                row(2).find("PipeWire").unwrap(),
+                row(3).find("RTC").unwrap()
+            );
+            let error_row = row(2);
+            let message = error_row.find("Source ready").unwrap();
+            assert_eq!(message, row(3).find("Graph live").unwrap());
+            let column = error_row[..message].chars().count() as u16;
+            assert_eq!(frame.buffer[(column, 2)].fg, Color::Red);
+        }
+    }
 }
