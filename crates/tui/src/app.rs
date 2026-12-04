@@ -115,7 +115,7 @@ impl App {
         }
     }
 
-    fn select(&mut self) {
+    pub fn select(&mut self) {
         if self.session.selecting() || self.write.is_some() {
             return;
         }

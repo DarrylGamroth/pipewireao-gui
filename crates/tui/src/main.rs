@@ -1,12 +1,17 @@
 use std::{io, path::PathBuf, time::Duration};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind},
+    execute,
+    style::Print,
+};
 use pipewireao_gui::operator_view::{ConfigLimits, load_and_validate};
 use ratatui::DefaultTerminal;
 
 mod app;
 mod mirror_view;
 mod mirrors;
+mod mouse;
 mod view;
 
 use app::{App, Target};
@@ -64,17 +69,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut app = App::new(binding, target);
     app.mirrors = mirrors::Mirrors::new(document);
-    ratatui::run(|terminal| run(terminal, &mut app))?;
+    ratatui::run(|terminal| {
+        let _capture = MouseCapture;
+        // Report clicks and wheel events using SGR coordinates.
+        execute!(io::stdout(), Print("\x1b[?1000h\x1b[?1006h"))?;
+        run(terminal, &mut app)
+    })?;
     Ok(())
+}
+
+struct MouseCapture;
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), Print("\x1b[?1006l\x1b[?1000l"));
+    }
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     app.refresh();
     let mut redraw = true;
+    let mut mouse = mouse::MouseTargets::default();
     loop {
         redraw |= app.poll();
         if redraw {
-            terminal.draw(|frame| view::draw(frame, app))?;
+            terminal.draw(|frame| {
+                mouse = view::draw(frame, app);
+            })?;
             redraw = false;
         }
         let interval = if app.busy() || app.mirrors.is_streaming() {
@@ -95,6 +116,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     }
                     redraw = true;
                 }
+                Event::Mouse(event) => redraw = mouse.handle(app, event),
                 Event::Resize(..) => redraw = true,
                 _ => {}
             }

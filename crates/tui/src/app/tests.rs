@@ -285,7 +285,9 @@ fn terminal_renders_shared_event_log_and_tracks_graph_focus() {
     let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
     let mut render = |app: &App| {
         let frame = terminal
-            .draw(|frame| crate::view::draw(frame, app))
+            .draw(|frame| {
+                crate::view::draw(frame, app);
+            })
             .unwrap();
         frame
             .buffer

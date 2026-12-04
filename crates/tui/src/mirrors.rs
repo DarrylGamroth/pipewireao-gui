@@ -94,11 +94,18 @@ impl Mirrors {
     pub fn switch_panel(&mut self, forward: bool) {
         let count = self.panels.len();
         if count > 1 {
-            self.selected = if forward {
+            let index = if forward {
                 (self.selected + 1) % count
             } else {
                 (self.selected + count - 1) % count
             };
+            self.select_panel(index);
+        }
+    }
+
+    pub fn select_panel(&mut self, index: usize) {
+        if index < self.panels.len() && index != self.selected {
+            self.selected = index;
             self.actuator = 0;
         }
     }

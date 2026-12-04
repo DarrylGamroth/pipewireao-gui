@@ -1,17 +1,22 @@
 use pipewireao_gui::rtc::RtcResult;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::Line,
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use crate::app::{App, Edit, Focus};
+use crate::{
+    app::{App, Edit, Focus},
+    mouse::{Button, List as MouseList, MouseTargets},
+};
 
-pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    let [header, browser, log, footer] = Layout::vertical([
+pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
+    let mut mouse = MouseTargets::default();
+    let [header, toolbar, browser, log, footer] = Layout::vertical([
         Constraint::Length(4),
+        Constraint::Length(1),
         Constraint::Fill(2),
         if app.mirrors.open {
             Constraint::Length(0)
@@ -60,10 +65,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         header,
     );
 
+    draw_toolbar(frame, toolbar, app, &mut mouse);
     if app.mirrors.open {
-        crate::mirror_view::draw(frame, browser, &app.mirrors);
+        crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
     } else {
-        draw_graph(frame, browser, app);
+        draw_graph(frame, browser, app, &mut mouse);
     }
 
     if !log.is_empty() {
@@ -121,9 +127,46 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Paragraph::new(format!("{keys}\n{instruction}\n{}", app.status)).wrap(Wrap { trim: true }),
         footer,
     );
+    mouse
 }
 
-fn draw_graph(frame: &mut Frame<'_>, browser: ratatui::layout::Rect, app: &App) {
+fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut MouseTargets) {
+    if area.is_empty() {
+        return;
+    }
+    for (label, button, active, visible) in [
+        ("[Graph]", Button::Graph, !app.mirrors.open, true),
+        ("[Mirrors]", Button::Mirrors, app.mirrors.open, true),
+        ("[Attach]", Button::Attach, false, !app.mirrors.open),
+        (
+            "[Disconnect]",
+            Button::Disconnect,
+            false,
+            app.selected.is_some(),
+        ),
+    ] {
+        if !visible {
+            continue;
+        }
+        let width = label.len() as u16;
+        if width > area.width {
+            break;
+        }
+        let bounds = Rect::new(area.x, area.y, width, 1);
+        let line = if active {
+            Line::from(label).reversed()
+        } else {
+            Line::from(label)
+        };
+        frame.render_widget(Paragraph::new(line), bounds);
+        mouse.buttons.push((bounds, button));
+        let used = width.saturating_add(1).min(area.width);
+        area.x += used;
+        area.width -= used;
+    }
+}
+
+fn draw_graph(frame: &mut Frame<'_>, browser: Rect, app: &App, mouse: &mut MouseTargets) {
     let [sessions, nodes, ports] = Layout::horizontal([
         Constraint::Percentage(30),
         Constraint::Percentage(40),
@@ -149,13 +192,14 @@ fn draw_graph(frame: &mut Frame<'_>, browser: ratatui::layout::Rect, app: &App) 
             Color::White
         }
     };
-    for (area, rows, index, focus, name) in [
+    for (area, rows, index, focus, name, target) in [
         (
             sessions,
             session_rows.collect::<Vec<_>>(),
             app.session_row,
             Focus::Sessions,
             "RTC sessions",
+            MouseList::Sessions,
         ),
         (
             nodes,
@@ -163,20 +207,23 @@ fn draw_graph(frame: &mut Frame<'_>, browser: ratatui::layout::Rect, app: &App) 
             app.node_row,
             Focus::Graph,
             "Nodes",
+            MouseList::Nodes,
         ),
     ] {
-        let selected = (!rows.is_empty()).then_some(index);
+        let count = rows.len();
+        let mut state = ListState::default().with_selected((count != 0).then_some(index));
+        let block = Block::bordered()
+            .title(name)
+            .border_style(Style::new().fg(active(focus)));
+        let inner = block.inner(area);
         frame.render_stateful_widget(
             List::new(rows)
-                .block(
-                    Block::bordered()
-                        .title(name)
-                        .border_style(Style::new().fg(active(focus))),
-                )
+                .block(block)
                 .highlight_style(Style::new().reversed()),
             area,
-            &mut ListState::default().with_selected(selected),
+            &mut state,
         );
+        mouse.list(inner, target, state.offset(), count);
     }
     let node_id = graph
         .nodes

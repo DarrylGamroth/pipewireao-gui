@@ -1,14 +1,17 @@
 use pipewireao_gui::view_panel::DeformableMirrorSample;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Color,
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
-use crate::mirrors::Mirrors;
+use crate::{
+    mirrors::Mirrors,
+    mouse::{List as MouseList, MouseTargets},
+};
 
-pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors) {
+pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
     let [navigation, panel] =
         Layout::horizontal([Constraint::Percentage(30), Constraint::Fill(1)]).areas(area);
     let titles = mirrors.titles().collect::<Vec<_>>();
@@ -19,10 +22,18 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors) {
     );
     let mut selected =
         ListState::default().with_selected((!titles.is_empty()).then_some(mirrors.selected()));
+    let navigation_block = Block::bordered().title("Panels");
+    let navigation_inner = navigation_block.inner(navigation);
     let list = List::new(titles.iter().map(String::as_str))
-        .block(Block::bordered().title("Panels"))
+        .block(navigation_block)
         .highlight_style(ratatui::style::Style::new().reversed());
     frame.render_stateful_widget(list, navigation, &mut selected);
+    mouse.list(
+        navigation_inner,
+        MouseList::Mirrors,
+        selected.offset(),
+        titles.len(),
+    );
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 
@@ -46,50 +57,100 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors) {
         "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}\nRMS {rms:.4e} · Min {minimum:.4e} · Max {maximum:.4e} {units}\nBlue −{limit:.3e} · White 0 · Red +{limit:.3e} · Yellow selected",
         mirrors.actuator + 1
     )), details);
-    draw_grid(frame, grid, &sample, mirrors.actuator, limit);
+    if let Some(grid) = Grid::new(grid, &sample, mirrors.actuator) {
+        draw_grid(frame, &grid, &sample, mirrors.actuator, limit);
+        mouse.grid = Some(grid);
+    }
+}
+
+pub struct Grid {
+    pub area: Rect,
+    first_column: usize,
+    first_row: usize,
+    rows: usize,
+}
+
+impl Grid {
+    fn new(available: Rect, sample: &DeformableMirrorSample<'_>, selected: usize) -> Option<Self> {
+        if available.is_empty() {
+            return None;
+        }
+        let [columns, rows] = sample.layout.grid_shape();
+        let [column, row] = sample.layout.command_positions()[selected];
+        let width = columns.min(usize::from(available.width));
+        let height = rows.min(usize::from(available.height) * 2);
+        let rows_on_screen = height.div_ceil(2) as u16;
+        Some(Self {
+            area: Rect::new(
+                available.x + (available.width - width as u16) / 2,
+                available.y + (available.height - rows_on_screen) / 2,
+                width as u16,
+                rows_on_screen,
+            ),
+            first_column: (column - 1).saturating_sub(width / 2).min(columns - width),
+            first_row: (row - 1).saturating_sub(height / 2).min(rows - height),
+            rows: height,
+        })
+    }
+
+    fn cell(&self, [column, row]: [usize; 2]) -> Option<(Position, usize)> {
+        let column = (column - 1).checked_sub(self.first_column)?;
+        let row = (row - 1).checked_sub(self.first_row)?;
+        if column >= usize::from(self.area.width) || row >= self.rows {
+            return None;
+        }
+        Some((
+            Position::new(self.area.x + column as u16, self.area.y + (row / 2) as u16),
+            row % 2,
+        ))
+    }
+
+    pub fn actuator_at(
+        &self,
+        position: Position,
+        positions: &[[usize; 2]],
+        selected: usize,
+    ) -> Option<usize> {
+        let mut hits = [None; 2];
+        for (index, &source) in positions.iter().enumerate() {
+            if let Some((cell, half)) = self.cell(source)
+                && cell == position
+            {
+                hits[half] = Some(index);
+            }
+        }
+        match hits {
+            [Some(upper), Some(lower)] if selected == upper => Some(lower),
+            [upper, lower] => upper.or(lower),
+        }
+    }
 }
 
 fn draw_grid(
     frame: &mut Frame<'_>,
-    area: Rect,
+    grid: &Grid,
     sample: &DeformableMirrorSample<'_>,
     selected: usize,
     limit: f64,
 ) {
-    if area.is_empty() {
-        return;
-    }
-    let [columns, rows] = sample.layout.grid_shape();
-    let [column, row] = sample.layout.command_positions()[selected];
-    let width = columns.min(usize::from(area.width));
-    let height = rows.min(usize::from(area.height) * 2);
-    let first_column = (column - 1).saturating_sub(width / 2).min(columns - width);
-    let first_row = (row - 1).saturating_sub(height / 2).min(rows - height);
-    let x = area.x + (area.width - width as u16) / 2;
-    let y = area.y + (area.height - height.div_ceil(2) as u16) / 2;
     let buffer = frame.buffer_mut();
-    for (index, (&[column, row], &value)) in sample
+    for (index, (&source, &value)) in sample
         .layout
         .command_positions()
         .iter()
         .zip(sample.values)
         .enumerate()
     {
-        let (column, row) = (column - 1, row - 1);
-        if !(first_column..first_column + width).contains(&column)
-            || !(first_row..first_row + height).contains(&row)
-        {
+        let Some((position, half)) = grid.cell(source) else {
             continue;
-        }
-        let left = x + (column - first_column) as u16;
-        let top = y + ((row - first_row) / 2) as u16;
-        let cell = &mut buffer[(left, top)];
+        };
+        let cell = &mut buffer[position];
         let color = if index == selected {
             Color::Yellow
         } else {
             actuator_color(value, limit)
         };
-        if (row - first_row).is_multiple_of(2) {
+        if half == 0 {
             if cell.symbol() == "▄" {
                 cell.set_bg(cell.fg);
             }

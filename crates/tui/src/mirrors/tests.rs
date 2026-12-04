@@ -200,7 +200,14 @@ fn terminal_draws_command_order_units_and_measurements() {
     apply_intents(&mut mirrors, &mut model, true);
     let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
     let frame = terminal
-        .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors))
+        .draw(|frame| {
+            crate::mirror_view::draw(
+                frame,
+                frame.area(),
+                &mirrors,
+                &mut crate::mouse::MouseTargets::default(),
+            )
+        })
         .unwrap();
     let text = frame
         .buffer
@@ -228,4 +235,49 @@ fn terminal_draws_command_order_units_and_measurements() {
     assert_eq!(mirrors.actuator, 0);
     mirrors.switch_panel(false);
     assert_eq!(mirrors.selected(), 1);
+}
+
+#[test]
+fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut app = crate::app::App::new(None, None);
+    app.mirrors = mirrors();
+    app.mirrors.open = true;
+    let (mut model, [demanded, _]) = model();
+    apply_intents(&mut app.mirrors, &mut model, true);
+    publish(
+        &mut model,
+        demanded,
+        DEMANDED_PDM_COMMAND_V1,
+        1,
+        [-2.0, 1.0, 0.0],
+    );
+    apply_intents(&mut app.mirrors, &mut model, true);
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    let mut mouse = crate::mouse::MouseTargets::default();
+    terminal
+        .draw(|frame| {
+            mouse = crate::view::draw(frame, &app);
+        })
+        .unwrap();
+    let grid = mouse.grid.as_ref().unwrap().area;
+    let click = |app: &mut crate::app::App, column, row| {
+        mouse.handle(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::empty(),
+            },
+        )
+    };
+    assert!(click(&mut app, grid.x + 1, grid.y));
+    assert_eq!(app.mirrors.actuator, 1);
+    assert!(click(&mut app, grid.x + 1, grid.y));
+    assert_eq!(app.mirrors.actuator, 0);
+    assert!(click(&mut app, grid.x, grid.y));
+    assert_eq!(app.mirrors.actuator, 2);
 }
