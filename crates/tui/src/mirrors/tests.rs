@@ -3,10 +3,13 @@ use pipewireao_gui::{
     client::{
         AdapterEvent, AdapterRequest, ClientModel, ConnectionGeneration, ConnectionStatus,
         GraphSnapshot, NdArrayElementType, NdArrayFrameSnapshot, NdArrayLayout, NodeIdentity,
-        NodeSnapshot, SampleBytes, SampleSnapshot, ViewBinding,
+        NodeSnapshot, SampleBytes, SampleHeader, SampleSnapshot, ViewBinding,
     },
     operator_view::parse_and_validate,
-    schemas::{APPLIED_DM_COMMAND_OPD_UM_V1, DEMANDED_PDM_COMMAND_V1},
+    schemas::{
+        APPLIED_DM_COMMAND_OPD_UM_V1, DEMANDED_PDM_COMMAND_V1, PDM_CONSTRAINT_FEEDBACK_V1,
+        PDM_CORRECTION_ROLE_V1,
+    },
 };
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 use std::sync::Arc;
@@ -16,12 +19,17 @@ fn mirrors() -> Mirrors {
 }
 
 fn mirrors_with_grid(columns: usize, rows: usize) -> Mirrors {
+    mirror_fixture(columns, rows, "[[2, 2], [2, 1], [1, 1]]", "")
+}
+
+fn mirror_fixture(columns: usize, rows: usize, positions: &str, feedback: &str) -> Mirrors {
     let config = format!(
         r#"schema_version: 11
 view:
 - id: dm
   title: Test mirror
   kind: deformable_mirror_actuator_map
+{feedback}
   native_demanded:
     units: µm OPD
     expected_schema: {DEMANDED_PDM_COMMAND_V1}
@@ -32,7 +40,7 @@ view:
       command_order: Declared
       axis_labels: [column, row]
       grid_shape: [{columns}, {rows}]
-      command_positions: [[2, 2], [2, 1], [1, 1]]
+      command_positions: {positions}
   native_applied:
     units: µm OPD
     expected_schema: {APPLIED_DM_COMMAND_OPD_UM_V1}
@@ -46,12 +54,15 @@ view:
 }
 
 fn model() -> (ClientModel, [NodeIdentity; 2]) {
+    model_with_sources([("dm.demanded", "demand"), ("dm.applied", "applied")])
+}
+
+fn model_with_sources<const N: usize>(
+    bindings: [(&str, &str); N],
+) -> (ClientModel, [NodeIdentity; N]) {
     let mut model = ClientModel::default();
     let generation = ConnectionGeneration(1);
-    let sources = [
-        NodeIdentity::new(generation, 10),
-        NodeIdentity::new(generation, 11),
-    ];
+    let sources = std::array::from_fn(|index| NodeIdentity::new(generation, 10 + index as u64));
     model.reduce_event(AdapterEvent::Graph {
         generation,
         revision: 1,
@@ -59,7 +70,7 @@ fn model() -> (ClientModel, [NodeIdentity; 2]) {
             connection_status: ConnectionStatus::Connected,
             nodes: sources
                 .into_iter()
-                .zip([("dm.demanded", "demand"), ("dm.applied", "applied")])
+                .zip(bindings)
                 .map(|(identity, (name, media_name))| NodeSnapshot {
                     identity: Some(identity),
                     name: name.into(),
@@ -97,28 +108,193 @@ fn publish(
     revision: u64,
     values: [f32; 3],
 ) {
+    publish_array(
+        model,
+        source,
+        schema,
+        revision,
+        None,
+        NdArrayElementType::F32Le,
+        values.into_iter().flat_map(f32::to_le_bytes).collect(),
+    );
+}
+
+fn publish_array(
+    model: &mut ClientModel,
+    source: NodeIdentity,
+    schema: &str,
+    revision: u64,
+    header: Option<SampleHeader>,
+    element_type: NdArrayElementType,
+    bytes: Vec<u8>,
+) {
+    let element_size = if element_type == NdArrayElementType::U8 {
+        1
+    } else {
+        4
+    };
+    let count = (bytes.len() / element_size) as u32;
     model.reduce_event(AdapterEvent::Sample {
         generation: source.connection_generation,
         sample: SampleSnapshot::NdArray(NdArrayFrameSnapshot {
             source,
             sample_revision: revision,
-            header: None,
+            header,
             metadata_records: Vec::new(),
             acquisition: None,
             trigger_classification: None,
             optical_classification: None,
-            native_shape: vec![3],
+            native_shape: vec![count],
             native_rank: 1,
             rows: 1,
-            columns: 3,
-            element_type: NdArrayElementType::F32Le,
+            columns: count,
+            element_type,
             layout: NdArrayLayout::RowMajor,
             schema: schema.into(),
-            bytes: Arc::new(SampleBytes::new(
-                values.into_iter().flat_map(f32::to_le_bytes).collect(),
-            )),
+            bytes: Arc::new(SampleBytes::new(bytes)),
         }),
     });
+}
+
+#[test]
+fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
+    for (side, count) in [(11, 97), (48, 2304)] {
+        let positions = (0..side * side)
+            .rev()
+            .take(count)
+            .map(|i| [i % side + 1, i / side + 1])
+            .collect::<Vec<_>>();
+        let lower = vec![-1.0; count];
+        let upper = vec![1.0; count];
+        let feedback = format!(
+            r#"  native_feedback:
+    frame_association: spa_header_sequence
+    units: µm OPD
+    correction_role:
+      source: {{ node_name: dm.roles, media_name: roles }}
+      expected_schema: {PDM_CORRECTION_ROLE_V1}
+    constraint_feedback:
+      source: {{ node_name: dm.constraints, media_name: constraints }}
+      expected_schema: {PDM_CONSTRAINT_FEEDBACK_V1}
+    limiter: {{ kind: amplitude, lower: {lower:?}, upper: {upper:?} }}"#
+        );
+        let mut mirrors = mirror_fixture(side, side, &format!("{positions:?}"), &feedback);
+        let (mut model, [demand, roles, constraints]) = model_with_sources([
+            ("dm.demanded", "demand"),
+            ("dm.roles", "roles"),
+            ("dm.constraints", "constraints"),
+        ]);
+        assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 3);
+        let actuator = count - 1;
+        let mut publish = |mirrors: &mut Mirrors, revision, residual| {
+            let header = Some(SampleHeader {
+                sequence: revision,
+                timestamp_nanoseconds: Some(revision as i64 * 20_000_000),
+                flags: 0,
+                offset: 0,
+                discontinuity: false,
+                corrupted: false,
+            });
+            let mut demanded = vec![0.0_f32; count];
+            demanded[actuator] = 1.0;
+            let mut constraint = vec![0.0_f32; count];
+            constraint[actuator] = residual;
+            let floats = |values: Vec<f32>| values.into_iter().flat_map(f32::to_le_bytes).collect();
+            for (source, schema, element_type, bytes) in [
+                (
+                    demand,
+                    DEMANDED_PDM_COMMAND_V1,
+                    NdArrayElementType::F32Le,
+                    floats(demanded),
+                ),
+                (
+                    roles,
+                    PDM_CORRECTION_ROLE_V1,
+                    NdArrayElementType::U8,
+                    vec![1; count],
+                ),
+                (
+                    constraints,
+                    PDM_CONSTRAINT_FEEDBACK_V1,
+                    NdArrayElementType::F32Le,
+                    floats(constraint),
+                ),
+            ] {
+                publish_array(
+                    &mut model,
+                    source,
+                    schema,
+                    revision,
+                    header,
+                    element_type,
+                    bytes,
+                );
+            }
+            apply_intents(mirrors, &mut model, true);
+        };
+        let level = |mirrors: &Mirrors| mirrors.sample().unwrap().clipping_level(actuator);
+        let mut terminal = Terminal::new(TestBackend::new(65, 28)).unwrap();
+        let mut painted = |mirrors: &Mirrors, color| {
+            terminal
+                .draw(|frame| {
+                    crate::mirror_view::draw(
+                        frame,
+                        frame.area(),
+                        mirrors,
+                        &mut crate::mouse::MouseTargets::default(),
+                    )
+                })
+                .unwrap()
+                .buffer
+                .content
+                .iter()
+                .any(|cell| {
+                    matches!(cell.symbol(), "▀" | "▄") && (cell.fg == color || cell.bg == color)
+                })
+        };
+
+        mirrors.actuator = actuator;
+        publish(&mut mirrors, 1, 0.0);
+        assert!(!mirrors.update_clipping(0.0));
+        publish(&mut mirrors, 2, 0.25);
+        assert!(mirrors.update_clipping(0.04));
+        assert!((level(&mirrors) - 0.5).abs() < 1e-5);
+        assert!(painted(&mirrors, Color::Rgb(255, 128, 128)));
+        assert!(mirrors.update_clipping(0.08));
+        assert_eq!(level(&mirrors), 1.0);
+        assert!(painted(&mirrors, Color::Rgb(255, 0, 255)));
+        publish(&mut mirrors, 3, 0.0);
+        assert_eq!(
+            mirrors
+                .sample()
+                .unwrap()
+                .feedback(actuator)
+                .unwrap()
+                .clipping,
+            None
+        );
+        for step in 9..32 {
+            assert!(mirrors.update_clipping(f64::from(step) * 0.01));
+            assert_eq!(level(&mirrors), 1.0);
+        }
+        for step in 32..=175 {
+            mirrors.update_clipping(f64::from(step) * 0.01);
+            if step == 102 {
+                assert!((level(&mirrors) - 0.5).abs() < 0.01);
+            }
+        }
+        assert_eq!(level(&mirrors), 0.0);
+        assert!(!mirrors.update_clipping(1.76));
+        assert!(painted(&mirrors, Color::Rgb(255, 255, 0)));
+
+        publish(&mut mirrors, 4, 0.25);
+        assert!(mirrors.update_clipping(1.8));
+        apply_intents(&mut mirrors, &mut model, false);
+        assert!(mirrors.update_clipping(1.81));
+        assert!(!mirrors.clipping_animating());
+        apply_intents(&mut mirrors, &mut model, true);
+        assert!(!mirrors.update_clipping(1.82));
+    }
 }
 
 #[test]
@@ -223,7 +399,7 @@ fn terminal_draws_command_order_units_and_measurements() {
         .buffer
         .content
         .iter()
-        .filter(|cell| cell.bg == Color::Yellow)
+        .filter(|cell| cell.bg == Color::Rgb(255, 255, 0))
         .count();
     assert_eq!(
         selected, 1,

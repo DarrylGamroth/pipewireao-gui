@@ -115,6 +115,7 @@ impl NativeDmData {
             values: &self.values,
             units: &self.binding.units,
             data: self,
+            clipping_levels: &[],
         })
     }
 

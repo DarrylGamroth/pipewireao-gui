@@ -32,10 +32,10 @@ command order. The colour bar sits beside the map when there is space and
 moves above it in a narrow pane. The panel shows the selected actuator value,
 minimum, maximum, and RMS in the native units. The colour scale uses published
 mirror limits when available and otherwise follows the observed values.
-On **Demanded**, magenta marks currently clipped actuators and the readout
-shows the selected actuator's correction role and clipping side when matching
-feedback is available. Click **Correction roles** or press `v` to colour the
-map by role.
+On **Demanded**, clipping highlights build up, hold and fade with the same
+timing as in the graphical viewer. The readout shows the selected actuator's
+correction role and current clipping side when matching feedback is available.
+Click **Correction roles** or press `v` to colour the map by role.
 
 Editing is opt-in for one scalar on a graph declared under `session.graphs`
 in the view configuration.

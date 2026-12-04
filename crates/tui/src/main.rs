@@ -98,7 +98,9 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             })?;
             redraw = false;
         }
-        let interval = if app.busy() || app.mirrors.is_streaming() {
+        let interval = if app.mirrors.clipping_animating() {
+            16
+        } else if app.busy() || app.mirrors.is_streaming() {
             50
         } else {
             250

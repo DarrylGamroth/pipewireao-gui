@@ -359,6 +359,9 @@ impl App {
             changed = true;
         }
         changed
+            | self
+                .mirrors
+                .update_clipping(self.started.elapsed().as_secs_f64())
     }
 
     fn graph_matches(&self) -> bool {

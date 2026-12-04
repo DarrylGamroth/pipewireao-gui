@@ -593,6 +593,13 @@ impl ViewPanel {
         self.dm()?.native_sample(product)
     }
 
+    /// Advance the demanded mirror's clipping markers for a host without egui repaint scheduling.
+    /// Returns whether the animation still needs frames.
+    pub fn update_dm_clipping(&mut self, time_seconds: f64) -> bool {
+        self.dm_mut()
+            .is_some_and(|mirror| mirror.update_native_clipping(time_seconds))
+    }
+
     /// Whether this product has a configured tab, even before an instrument resolves.
     pub fn has_dm_product_panel(&self, product: DeformableMirrorValues) -> bool {
         let ViewState::DeformableMirror { spec, .. } = &self.state else {

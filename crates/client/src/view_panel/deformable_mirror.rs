@@ -65,6 +65,7 @@ pub struct DeformableMirrorSample<'a> {
     pub values: &'a [f32],
     pub units: &'a str,
     data: &'a live_data::NativeDmData,
+    clipping_levels: &'a [f32],
 }
 
 /// Published feedback matched to one demanded actuator value.
@@ -89,6 +90,11 @@ impl DeformableMirrorSample<'_> {
     /// Whether the demanded product declares correction roles and constraint feedback.
     pub fn feedback_declared(&self) -> bool {
         self.data.feedback_declared
+    }
+
+    /// Current intensity of the clipping marker, including attack, hold and fade.
+    pub fn clipping_level(&self, index: usize) -> f32 {
+        self.clipping_levels.get(index).copied().unwrap_or(0.0)
     }
 
     /// Correction role and current clipping of one actuator from the same owner frame.
@@ -545,7 +551,16 @@ impl DeformableMirrorPanel {
         &self,
         product: DeformableMirrorValues,
     ) -> Option<DeformableMirrorSample<'_>> {
-        self.native_product(product)?.sample()
+        let mut sample = self.native_product(product)?.sample()?;
+        sample.clipping_levels = self.surface(product).clipping.actuator_levels();
+        Some(sample)
+    }
+
+    pub(super) fn update_native_clipping(&mut self, time_seconds: f64) -> bool {
+        self.native
+            .as_ref()
+            .filter(|data| data.has_sample() && data.feedback_declared)
+            .is_some_and(|data| self.demanded.clipping.update(time_seconds, &data.clipping))
     }
 
     pub(super) fn native_values_status(

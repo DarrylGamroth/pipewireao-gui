@@ -13,6 +13,7 @@ pub struct Mirrors {
     selected: usize,
     pub actuator: usize,
     show_correction_roles: bool,
+    clipping_animating: bool,
     checked_instrument: bool,
     instrument_error: Option<String>,
 }
@@ -45,6 +46,7 @@ impl Mirrors {
             .collect();
         self.active = None;
         self.actuator = 0;
+        self.clipping_animating = false;
         self.checked_instrument = false;
         self.instrument_error = None;
     }
@@ -157,6 +159,20 @@ impl Mirrors {
 
     pub fn is_streaming(&self) -> bool {
         self.active.is_some() && self.sample().is_some()
+    }
+
+    pub fn update_clipping(&mut self, time_seconds: f64) -> bool {
+        let animating = self.active.is_some_and(|index| {
+            let (view, product) = self.panels[index];
+            product == DeformableMirrorValues::Demanded
+                && self.views[view].update_dm_clipping(time_seconds)
+        });
+        // Paint once more when the last marker reaches zero or its panel retires.
+        std::mem::replace(&mut self.clipping_animating, animating) || animating
+    }
+
+    pub fn clipping_animating(&self) -> bool {
+        self.clipping_animating
     }
 }
 

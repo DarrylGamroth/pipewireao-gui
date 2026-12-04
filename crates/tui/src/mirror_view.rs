@@ -1,6 +1,4 @@
-use pipewireao_gui::view_panel::{
-    ActuatorCorrectionRole, ActuatorFeedback, ClipSide, DeformableMirrorSample,
-};
+use pipewireao_gui::view_panel::{ActuatorCorrectionRole, ClipSide, DeformableMirrorSample};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
@@ -14,7 +12,8 @@ use crate::{
     mouse::{List as MouseList, MouseTargets},
 };
 
-const CLIPPED_COLOR: Color = Color::Magenta;
+const CLIPPED: [u8; 3] = [255, 0, 255];
+const SELECTED: [u8; 3] = [255, 255, 0];
 
 pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
     let [navigation, panel] =
@@ -100,15 +99,15 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
                 ActuatorCorrectionRole::NoCorrection,
             ]
             .into_iter()
-            .map(|role| Span::raw(format!("  {}", role.label())).fg(role_color(role)))
+            .map(|role| Span::raw(format!("  {}", role.label())).fg(rgb(role_color(role))))
             .collect::<Vec<_>>(),
         ));
     } else if !side_colorbar {
         lines.push(horizontal_colorbar(limit, details.width));
     }
-    let mut legend = vec![Span::raw("■ Selected").yellow()];
-    if feedback.is_some() {
-        legend.push(Span::raw("  ■ Clipped").fg(CLIPPED_COLOR));
+    let mut legend = vec![Span::raw("■ Selected").fg(rgb(SELECTED))];
+    if feedback.is_some() || mirrors.clipping_animating() {
+        legend.push(Span::raw("  ■ Clipped").fg(rgb(CLIPPED)));
     }
     lines.push(Line::from(legend));
     frame.render_widget(Paragraph::new(lines), details);
@@ -133,7 +132,7 @@ fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, l
     let x = grid.area.right() + 1;
     let y = grid.area.y;
     let last = 2.0 * f32::from(grid.area.height) - 1.0;
-    let color = |step: f32| value_color((1.0 - 2.0 * step / last) * limit, limit);
+    let color = |step: f32| rgb(value_color((1.0 - 2.0 * step / last) * limit, limit));
     let buffer = frame.buffer_mut();
     for row in 0..grid.area.height {
         let step = 2.0 * f32::from(row);
@@ -165,7 +164,7 @@ fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
         } else {
             (2.0 * step as f32 / (steps - 1) as f32 - 1.0) * limit
         };
-        Span::raw("█").fg(value_color(value, limit))
+        Span::raw("█").fg(rgb(value_color(value, limit)))
     }));
     spans.push(Span::raw(upper));
     Line::from(spans)
@@ -254,12 +253,20 @@ fn draw_grid(
             continue;
         };
         let cell = &mut buffer[position];
+        let role = if show_roles {
+            sample
+                .feedback(index)
+                .and_then(|feedback| feedback.correction_role)
+        } else {
+            None
+        };
         let color = actuator_color(
             value,
             limit,
             index == selected,
             show_roles,
-            sample.feedback(index),
+            role,
+            sample.clipping_level(index),
         );
         if half == 0 {
             if cell.symbol() == "▄" {
@@ -279,41 +286,41 @@ fn actuator_color(
     limit: f32,
     selected: bool,
     show_roles: bool,
-    feedback: Option<ActuatorFeedback>,
+    role: Option<ActuatorCorrectionRole>,
+    clipping: f32,
 ) -> Color {
-    if feedback
-        .as_ref()
-        .is_some_and(|feedback| feedback.clipping.is_some())
-    {
-        CLIPPED_COLOR
-    } else if selected {
-        Color::Yellow
+    let color = if selected {
+        SELECTED
     } else if show_roles {
-        feedback
-            .and_then(|feedback| feedback.correction_role)
-            .map_or(Color::Gray, role_color)
+        role.map_or([192; 3], role_color)
     } else {
         value_color(value, limit)
-    }
+    };
+    rgb(std::array::from_fn(|channel| {
+        let base = f32::from(color[channel]);
+        (base + clipping * (f32::from(CLIPPED[channel]) - base)).round() as u8
+    }))
 }
 
-fn value_color(value: f32, limit: f32) -> Color {
+fn rgb([red, green, blue]: [u8; 3]) -> Color {
+    Color::Rgb(red, green, blue)
+}
+
+fn value_color(value: f32, limit: f32) -> [u8; 3] {
     let fraction = (value.abs() / limit).min(1.0);
     let end: [u8; 3] = if value < 0.0 {
         [55, 112, 211]
     } else {
         [221, 69, 51]
     };
-    let [r, g, b] =
-        end.map(|channel| (232.0 + fraction * (f32::from(channel) - 232.0)).round() as u8);
-    Color::Rgb(r, g, b)
+    end.map(|channel| (232.0 + fraction * (f32::from(channel) - 232.0)).round() as u8)
 }
 
-fn role_color(role: ActuatorCorrectionRole) -> Color {
+fn role_color(role: ActuatorCorrectionRole) -> [u8; 3] {
     match role {
-        ActuatorCorrectionRole::DirectlyControlled => Color::Green,
-        ActuatorCorrectionRole::Extrapolated => Color::Cyan,
-        ActuatorCorrectionRole::NoCorrection => Color::DarkGray,
+        ActuatorCorrectionRole::DirectlyControlled => [0, 255, 0],
+        ActuatorCorrectionRole::Extrapolated => [0, 255, 255],
+        ActuatorCorrectionRole::NoCorrection => [128; 3],
     }
 }
 
@@ -326,17 +333,8 @@ mod tests {
         for show_roles in [false, true] {
             for selected in [false, true] {
                 assert_eq!(
-                    actuator_color(
-                        0.25,
-                        0.8,
-                        selected,
-                        show_roles,
-                        Some(ActuatorFeedback {
-                            correction_role: None,
-                            clipping: Some(ClipSide::Upper),
-                        })
-                    ),
-                    CLIPPED_COLOR
+                    actuator_color(0.25, 0.8, selected, show_roles, None, 1.0),
+                    rgb(CLIPPED)
                 );
             }
         }
@@ -346,13 +344,14 @@ mod tests {
                 0.8,
                 false,
                 true,
-                Some(ActuatorFeedback {
-                    correction_role: Some(ActuatorCorrectionRole::Extrapolated),
-                    clipping: None,
-                })
+                Some(ActuatorCorrectionRole::Extrapolated),
+                0.0,
             ),
-            Color::Cyan
+            Color::Rgb(0, 255, 255)
         );
-        assert_ne!(actuator_color(0.8, 0.8, false, false, None), CLIPPED_COLOR);
+        assert_eq!(
+            actuator_color(0.25, 0.8, true, false, None, 0.5),
+            Color::Rgb(255, 128, 128)
+        );
     }
 }
