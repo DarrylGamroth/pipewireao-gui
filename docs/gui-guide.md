@@ -15,6 +15,13 @@ Use the arrow keys to select a session and Enter to attach. Tab moves
 between sessions and nodes. Press `r` to discover sessions again, `s`
 to refresh RTC status, and `d` to disconnect.
 
+To inspect live deformable mirrors, pass the same view configuration you use
+in the GUI after `-- --view-config`. Attach to the RTC and press `m` to open
+the mirror panels. Use left and right to switch products and up and down to
+inspect actuators in command order. Each panel shows the actuator map in its
+declared source-grid coordinates, the selected value, and the minimum,
+maximum, and RMS in the native units. Press `m` again to return to the graph.
+
 Editing is opt-in for one scalar on a graph declared under `session.graphs`
 in the view configuration.
 

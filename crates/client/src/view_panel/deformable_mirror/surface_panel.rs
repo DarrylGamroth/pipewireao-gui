@@ -1226,7 +1226,7 @@ fn subtract_tip_tilt(values: &mut [f32], layout: &ActuatorMapLayout) -> bool {
     true
 }
 
-fn readout_targets(values: &[f32]) -> Option<[f64; 3]> {
+pub(super) fn readout_targets(values: &[f32]) -> Option<[f64; 3]> {
     let mut finite = values
         .iter()
         .copied()

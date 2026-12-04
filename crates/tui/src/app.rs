@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    client::{AdapterConfiguration, ClientAdapter, ClientModel, PropertyKey},
+    client::{AdapterConfiguration, AdapterRequest, ClientAdapter, ClientModel, PropertyKey},
     event_log::EventLog,
     operator_view::SessionBinding,
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
@@ -10,12 +10,15 @@ use pipewireao_gui::{
         RtcCommand, RtcLastOutcome, RtcModel, RtcRequest, RtcResult, RtcScalar, RtcSelectedSession,
         RtcSessionEntry,
     },
+    workspace::reduce_observation_event,
 };
 use pipewireao_gui_native::{
     native_adapter::NativeAdapter,
     rtc_adapter::{RtcAdapter, RtcDiscovery},
     rtc_session::{NativeRtcSession, SubmitError, graph_session_matches},
 };
+
+use crate::mirrors::Mirrors;
 
 pub struct Target {
     pub graph: String,
@@ -50,6 +53,7 @@ pub struct App {
     pub rtc: RtcModel,
     pub graph: ClientModel,
     pub log: EventLog,
+    pub mirrors: Mirrors,
     pub session_row: usize,
     pub node_row: usize,
     pub focus: Focus,
@@ -72,6 +76,7 @@ impl App {
             rtc: RtcModel::new(),
             graph: ClientModel::default(),
             log: EventLog::default(),
+            mirrors: Mirrors::default(),
             session_row: 0,
             node_row: 0,
             focus: Focus::default(),
@@ -139,6 +144,7 @@ impl App {
         self.observation = None;
         self.observed_remote = None;
         self.graph = ClientModel::default();
+        self.mirrors.reset();
         self.log.observe_pipewire(self.graph.snapshot());
         if self.edit.take().is_some() {
             self.status = "Edit cancelled.".into();
@@ -228,11 +234,43 @@ impl App {
         {
             self.error(error);
         }
+        let mirror_session_matches = self.selected.as_ref().is_some_and(|selected| {
+            self.binding
+                .as_ref()
+                .is_none_or(|binding| binding.label == selected.record.label)
+                && self.rtc.snapshot_ref().session_id.as_deref()
+                    == Some(selected.record.session_id.as_str())
+        });
+        if mirror_session_matches && self.rtc.snapshot_ref().fresh_status {
+            self.mirrors.resolve_instrument(|| {
+                self.session
+                    .active
+                    .as_ref()
+                    .and_then(RtcAdapter::instrument_definition)
+                    .unwrap_or_else(|| Err("Instrument definition unavailable".into()))
+            });
+        }
         if let Some(adapter) = self.observation.as_mut() {
             let events = adapter.poll();
             changed |= !events.is_empty();
             for event in events {
-                self.graph.reduce_event(event);
+                let requests = reduce_observation_event(
+                    &mut self.graph,
+                    event,
+                    None,
+                    false,
+                    &mut self.mirrors.views,
+                );
+                submit_observations(&mut self.graph, adapter, requests);
+            }
+            let requests = self.graph.reconcile_observations();
+            submit_observations(&mut self.graph, adapter, requests);
+            let intents = self
+                .mirrors
+                .observe(self.graph.snapshot(), mirror_session_matches);
+            for intent in intents {
+                let requests = self.graph.reduce_intent(intent);
+                submit_observations(&mut self.graph, adapter, requests);
             }
             self.log.observe_pipewire(self.graph.snapshot());
             if let Some(target) = &self.target {
@@ -494,6 +532,7 @@ impl App {
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('m') => self.mirrors.open = !self.mirrors.open,
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
@@ -510,7 +549,13 @@ impl App {
                     );
                 }
             }
-            KeyCode::Enter if self.focus == Focus::Sessions => self.select(),
+            KeyCode::Left | KeyCode::Right if self.mirrors.open => {
+                self.mirrors.switch_panel(key == KeyCode::Right);
+            }
+            KeyCode::Up | KeyCode::Down if self.mirrors.open => {
+                self.mirrors.select_actuator(key == KeyCode::Down);
+            }
+            KeyCode::Enter if !self.mirrors.open && self.focus == Focus::Sessions => self.select(),
             KeyCode::Tab => {
                 self.focus = if self.focus == Focus::Sessions {
                     Focus::Graph
@@ -533,6 +578,21 @@ impl App {
             _ => {}
         }
         false
+    }
+}
+
+fn submit_observations(
+    model: &mut ClientModel,
+    adapter: &mut impl ClientAdapter,
+    requests: Vec<AdapterRequest>,
+) {
+    for request in requests {
+        match adapter.submit(request.clone()) {
+            Ok(()) => model.adapter_submission_succeeded(&request),
+            Err(error) => {
+                model.adapter_submission_failed(&request, error);
+            }
+        }
     }
 }
 

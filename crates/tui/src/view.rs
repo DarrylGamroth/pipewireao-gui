@@ -13,16 +13,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let [header, browser, log, footer] = Layout::vertical([
         Constraint::Length(4),
         Constraint::Fill(2),
-        Constraint::Fill(1),
+        if app.mirrors.open {
+            Constraint::Length(0)
+        } else {
+            Constraint::Fill(1)
+        },
         Constraint::Length(4),
     ])
     .areas(frame.area());
-    let [sessions, nodes, ports] = Layout::horizontal([
-        Constraint::Percentage(30),
-        Constraint::Percentage(40),
-        Constraint::Percentage(30),
-    ])
-    .areas(browser);
 
     let rtc = app.rtc.snapshot_ref();
     let session = app
@@ -62,6 +60,78 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         header,
     );
 
+    if app.mirrors.open {
+        crate::mirror_view::draw(frame, browser, &app.mirrors);
+    } else {
+        draw_graph(frame, browser, app);
+    }
+
+    if !log.is_empty() {
+        let events = app
+            .log
+            .entries()
+            .rev()
+            .take(log.height.saturating_sub(2) as usize)
+            .map(|entry| {
+                let line = Line::from(format!(
+                    "{}  {}  {}",
+                    entry.timestamp,
+                    entry.source,
+                    entry.message.replace('\n', " ")
+                ));
+                if entry.error { line.red() } else { line }
+            });
+        frame.render_widget(
+            List::new(events).block(Block::bordered().title("Event log")),
+            log,
+        );
+    }
+
+    let keys = if app.mirrors.open {
+        "←→ Panel  ↑↓ Actuator  m Graph  s Status  d Disconnect  q Quit"
+    } else {
+        "Tab Focus  ↑↓ Select  Enter Attach  m Mirrors  r Discover  s Status  d Disconnect  q Quit"
+    };
+    let instruction = match &app.edit {
+        Some(Edit::Input(text)) => format!("Value: {text}  ·  Enter Stage  Esc Cancel"),
+        Some(Edit::Confirm(drafts)) => drafts
+            .changes()
+            .next()
+            .map_or_else(String::new, |(_, base, value)| {
+                format!("{} → {value:?}  ·  y Submit  n Cancel", base.value_text())
+            }),
+        Some(Edit::Checking { .. }) => "Esc Cancel".into(),
+        None => app.target.as_ref().map_or_else(
+            || "Read-only".into(),
+            |target| {
+                let value = rtc
+                    .properties
+                    .get(&target.graph)
+                    .and_then(|values| values.get(&target.property));
+                format!(
+                    "{} / {} = {}  ·  e Edit",
+                    target.graph,
+                    target.property,
+                    value.map_or("Unavailable".into(), |value| value.value_text())
+                )
+            },
+        ),
+    };
+    frame.render_widget(
+        Paragraph::new(format!("{keys}\n{instruction}\n{}", app.status)).wrap(Wrap { trim: true }),
+        footer,
+    );
+}
+
+fn draw_graph(frame: &mut Frame<'_>, browser: ratatui::layout::Rect, app: &App) {
+    let [sessions, nodes, ports] = Layout::horizontal([
+        Constraint::Percentage(30),
+        Constraint::Percentage(40),
+        Constraint::Percentage(30),
+    ])
+    .areas(browser);
+
+    let graph = app.graph.snapshot();
     let session_rows = app.entries.iter().map(|entry| {
         ListItem::new(entry.record.as_ref().map_or_else(
             || entry.detail.clone(),
@@ -121,55 +191,5 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     frame.render_widget(
         List::new(port_rows).block(Block::bordered().title("Ports")),
         ports,
-    );
-
-    let events = app
-        .log
-        .entries()
-        .rev()
-        .take(log.height.saturating_sub(2) as usize)
-        .map(|entry| {
-            let line = Line::from(format!(
-                "{}  {}  {}",
-                entry.timestamp,
-                entry.source,
-                entry.message.replace('\n', " ")
-            ));
-            if entry.error { line.red() } else { line }
-        });
-    frame.render_widget(
-        List::new(events).block(Block::bordered().title("Event log")),
-        log,
-    );
-
-    let keys = "Tab Focus  ↑↓ Select  Enter Attach  r Discover  s Status  d Disconnect  q Quit";
-    let instruction = match &app.edit {
-        Some(Edit::Input(text)) => format!("Value: {text}  ·  Enter Stage  Esc Cancel"),
-        Some(Edit::Confirm(drafts)) => drafts
-            .changes()
-            .next()
-            .map_or_else(String::new, |(_, base, value)| {
-                format!("{} → {value:?}  ·  y Submit  n Cancel", base.value_text())
-            }),
-        Some(Edit::Checking { .. }) => "Esc Cancel".into(),
-        None => app.target.as_ref().map_or_else(
-            || "Read-only".into(),
-            |target| {
-                let value = rtc
-                    .properties
-                    .get(&target.graph)
-                    .and_then(|values| values.get(&target.property));
-                format!(
-                    "{} / {} = {}  ·  e Edit",
-                    target.graph,
-                    target.property,
-                    value.map_or("Unavailable".into(), |value| value.value_text())
-                )
-            },
-        ),
-    };
-    frame.render_widget(
-        Paragraph::new(format!("{keys}\n{instruction}\n{}", app.status)).wrap(Wrap { trim: true }),
-        footer,
     );
 }

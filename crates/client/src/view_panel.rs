@@ -19,7 +19,9 @@ mod time_series;
 mod video_source;
 mod wfs_overlay;
 
-pub use deformable_mirror::{DeformableMirrorPresentation, DeformableMirrorValues};
+pub use deformable_mirror::{
+    DeformableMirrorPresentation, DeformableMirrorSample, DeformableMirrorValues,
+};
 pub use layout::{
     PanelArea, PanelContent, SettingsLayout, ShelfArea, ShelfLayout, ShelfOptions,
     ShelfOrientation, ShelfSide,
@@ -580,6 +582,14 @@ impl ViewPanel {
     /// Product status from its independent owned observation.
     pub fn native_dm_status(&self, product: DeformableMirrorValues) -> Option<&'static str> {
         self.dm()?.native_values_status(product)
+    }
+
+    /// Return the validated vector displayed by the mirror product.
+    pub fn native_dm_sample(
+        &self,
+        product: DeformableMirrorValues,
+    ) -> Option<DeformableMirrorSample<'_>> {
+        self.dm()?.native_sample(product)
     }
 
     /// Whether this product has a configured tab, even before an instrument resolves.

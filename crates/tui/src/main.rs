@@ -5,9 +5,17 @@ use pipewireao_gui::operator_view::{ConfigLimits, load_and_validate};
 use ratatui::DefaultTerminal;
 
 mod app;
+mod mirror_view;
+mod mirrors;
 mod view;
 
 use app::{App, Target};
+
+const VIEW_LIMITS: ConfigLimits = ConfigLimits {
+    max_views: std::num::NonZeroUsize::new(64).unwrap(),
+    max_identifier_bytes: std::num::NonZeroUsize::new(96).unwrap(),
+    max_title_bytes: std::num::NonZeroUsize::new(160).unwrap(),
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -38,19 +46,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("Unsupported option {option:?}").into()),
         }
     }
-    let binding = config
+    let document = config
         .as_deref()
-        .map(|path| {
-            load_and_validate(
-                path,
-                ConfigLimits {
-                    max_views: 64.try_into().unwrap(),
-                    max_identifier_bytes: 96.try_into().unwrap(),
-                    max_title_bytes: 160.try_into().unwrap(),
-                },
-            )
-        })
-        .transpose()?
+        .map(|path| load_and_validate(path, VIEW_LIMITS))
+        .transpose()?;
+    let binding = document
+        .as_ref()
         .and_then(|document| document.session().cloned());
     if let Some(target) = &target
         && !binding
@@ -62,6 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut app = App::new(binding, target);
+    app.mirrors = mirrors::Mirrors::new(document);
     ratatui::run(|terminal| run(terminal, &mut app))?;
     Ok(())
 }
@@ -75,7 +77,11 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             terminal.draw(|frame| view::draw(frame, app))?;
             redraw = false;
         }
-        let interval = if app.busy() { 50 } else { 250 };
+        let interval = if app.busy() || app.mirrors.is_streaming() {
+            50
+        } else {
+            250
+        };
         if event::poll(Duration::from_millis(interval))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {

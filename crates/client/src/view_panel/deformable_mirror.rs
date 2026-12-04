@@ -19,7 +19,7 @@ use fixture::DeformableMirrorFixture;
 
 use super::{PanelContent, finite_panel_extent};
 
-/// Deformable-mirror value projected by the local panel fixture.
+/// Independently observed deformable-mirror product.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeformableMirrorValues {
@@ -30,7 +30,7 @@ pub enum DeformableMirrorValues {
 }
 
 impl DeformableMirrorValues {
-    const ALL: [Self; 4] = [
+    pub const ALL: [Self; 4] = [
         Self::Demanded,
         Self::Applied,
         Self::EngineeringOffset,
@@ -46,13 +46,27 @@ impl DeformableMirrorValues {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Demanded => "Demanded",
             Self::Applied => "Applied",
             Self::EngineeringOffset => "Offset",
             Self::Residual => "Residual",
         }
+    }
+}
+
+/// Borrowed owner values in the declared actuator command order.
+pub struct DeformableMirrorSample<'a> {
+    pub layout: &'a crate::actuator_layout::ActuatorLayout,
+    pub values: &'a [f32],
+    pub units: &'a str,
+}
+
+impl DeformableMirrorSample<'_> {
+    /// Minimum, maximum, and RMS of the observed values in their native units.
+    pub fn measurements(&self) -> Option<[f64; 3]> {
+        surface_panel::readout_targets(self.values)
     }
 }
 
@@ -486,6 +500,18 @@ impl DeformableMirrorPanel {
                 feedback.apply(data);
             }
         }
+    }
+
+    pub(super) fn native_sample(
+        &self,
+        product: DeformableMirrorValues,
+    ) -> Option<DeformableMirrorSample<'_>> {
+        let data = self.native_product(product)?;
+        data.has_sample().then_some(DeformableMirrorSample {
+            layout: &data.binding.layout,
+            values: &data.values,
+            units: &data.binding.units,
+        })
     }
 
     pub(super) fn native_values_status(
