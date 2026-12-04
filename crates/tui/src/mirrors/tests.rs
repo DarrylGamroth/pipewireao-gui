@@ -12,6 +12,10 @@ use ratatui::{Terminal, backend::TestBackend, style::Color};
 use std::sync::Arc;
 
 fn mirrors() -> Mirrors {
+    mirrors_with_grid(2, 2)
+}
+
+fn mirrors_with_grid(columns: usize, rows: usize) -> Mirrors {
     let config = format!(
         r#"schema_version: 11
 view:
@@ -27,7 +31,7 @@ view:
       name: Test mirror
       command_order: Declared
       axis_labels: [column, row]
-      grid_shape: [2, 2]
+      grid_shape: [{columns}, {rows}]
       command_positions: [[2, 2], [2, 1], [1, 1]]
   native_applied:
     units: µm OPD
@@ -214,7 +218,7 @@ fn terminal_draws_command_order_units_and_measurements() {
     assert!(text.contains("Actuator 1 / 3 · column 2, row 2"));
     assert!(text.contains("-2.0000e0 µm OPD"));
     assert!(text.contains("RMS 1.2910e0"));
-    assert!(text.contains("-2.000e0 █████████████████████████ +2.000e0 µm OPD"));
+    assert!(text.contains("-2.000e0 █████████████████████████ +2.000e0"));
     let selected = frame
         .buffer
         .content
@@ -232,6 +236,46 @@ fn terminal_draws_command_order_units_and_measurements() {
     assert_eq!(mirrors.actuator, 0);
     mirrors.switch_panel(false);
     assert_eq!(mirrors.selected(), 1);
+}
+
+#[test]
+fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
+    let mut mirrors = mirrors_with_grid(24, 10);
+    let (mut model, [demanded, _]) = model();
+    apply_intents(&mut mirrors, &mut model, true);
+    publish(
+        &mut model,
+        demanded,
+        DEMANDED_PDM_COMMAND_V1,
+        1,
+        [-2.0, 1.0, 0.0],
+    );
+    apply_intents(&mut mirrors, &mut model, true);
+
+    for (width, beside) in [(110, true), (42, false)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 28)).unwrap();
+        let mut mouse = crate::mouse::MouseTargets::default();
+        let frame = terminal
+            .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+            .unwrap();
+        let grid = mouse.grid.unwrap().area;
+        assert_eq!((grid.width, grid.height), (24, 5));
+        let top = &frame.buffer[(grid.right() + 1, grid.y)];
+        let bottom = &frame.buffer[(grid.right() + 1, grid.bottom() - 1)];
+        if beside {
+            assert_eq!(top.symbol(), "▀");
+            assert_eq!(top.fg, Color::Rgb(221, 69, 51));
+            assert_eq!(bottom.bg, Color::Rgb(55, 112, 211));
+            assert_eq!(frame.buffer[(grid.right() + 4, grid.y)].symbol(), "+");
+            assert_eq!(
+                frame.buffer[(grid.right() + 4, grid.bottom() - 1)].symbol(),
+                "-"
+            );
+        } else {
+            assert_eq!(top.symbol(), " ");
+            assert!(frame.buffer.content.iter().any(|cell| cell.symbol() == "█"));
+        }
+    }
 }
 
 #[test]

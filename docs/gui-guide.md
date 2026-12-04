@@ -28,7 +28,8 @@ to switch products, then click an actuator to see its value. Repeated clicks
 cycle between the two actuators when they share a terminal cell. The wheel
 moves the selection in the list or map under the pointer. You can also use
 left and right to switch products and up and down to inspect actuators in
-command order. The map shows a colour bar, the selected actuator value, and
+command order. The colour bar sits beside the map when there is space and
+moves above it in a narrow pane. The panel shows the selected actuator value,
 minimum, maximum, and RMS in the native units. The colour scale uses published
 mirror limits when available and otherwise follows the observed values.
 On **Demanded**, magenta marks currently clipped actuators and the readout

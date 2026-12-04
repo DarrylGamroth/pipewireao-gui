@@ -49,7 +49,7 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
         );
         return;
     };
-    let [details, grid] =
+    let [details, map] =
         Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(inner);
     let [minimum, maximum, rms] = sample.measurements().expect("validated mirror sample");
     let limit = sample.symmetric_limit();
@@ -60,6 +60,11 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
     let units = sample.units;
     let feedback = sample.feedback(mirrors.actuator);
     let show_roles = mirrors.show_correction_roles() && feedback.is_some();
+    let mut grid = Grid::new(map, &sample, mirrors.actuator);
+    let side_colorbar = !show_roles
+        && grid
+            .as_mut()
+            .is_some_and(|grid| draw_side_colorbar(frame, map, grid, limit));
     let mut lines = vec![
         Line::from(format!(
             "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}",
@@ -87,8 +92,8 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
     } else if sample.feedback_declared() {
         lines.push(Line::from("Correction roles and clipping unavailable"));
     }
-    lines.push(if show_roles {
-        Line::from(
+    if show_roles {
+        lines.push(Line::from(
             [
                 ActuatorCorrectionRole::DirectlyControlled,
                 ActuatorCorrectionRole::Extrapolated,
@@ -97,26 +102,61 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
             .into_iter()
             .map(|role| Span::raw(format!("  {}", role.label())).fg(role_color(role)))
             .collect::<Vec<_>>(),
-        )
-    } else {
-        colorbar(limit, units, details.width)
-    });
+        ));
+    } else if !side_colorbar {
+        lines.push(horizontal_colorbar(limit, details.width));
+    }
     let mut legend = vec![Span::raw("■ Selected").yellow()];
     if feedback.is_some() {
         legend.push(Span::raw("  ■ Clipped").fg(CLIPPED_COLOR));
     }
     lines.push(Line::from(legend));
     frame.render_widget(Paragraph::new(lines), details);
-    if let Some(grid) = Grid::new(grid, &sample, mirrors.actuator) {
+    if let Some(grid) = grid {
         draw_grid(frame, &grid, &sample, mirrors.actuator, limit, show_roles);
         mouse.grid = Some(grid);
     }
 }
 
-fn colorbar(limit: f32, units: &str, width: u16) -> Line<'static> {
+fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, limit: f32) -> bool {
+    let upper = format!("{limit:+.3e}");
+    let lower = format!("{:+.3e}", -limit);
+    let label_width = upper.len().max(lower.len()) as u16;
+    let bar_width = 2;
+    let extra_width = bar_width + 2 + label_width;
+    if grid.area.height < 2 || available.width - grid.area.width < extra_width {
+        return false;
+    }
+
+    // Center the pair without changing the visible actuator window.
+    grid.area.x -= extra_width / 2;
+    let x = grid.area.right() + 1;
+    let y = grid.area.y;
+    let last = 2.0 * f32::from(grid.area.height) - 1.0;
+    let color = |step: f32| value_color((1.0 - 2.0 * step / last) * limit, limit);
+    let buffer = frame.buffer_mut();
+    for row in 0..grid.area.height {
+        let step = 2.0 * f32::from(row);
+        for column in 0..bar_width {
+            buffer[(x + column, y + row)]
+                .set_char('▀')
+                .set_fg(color(step))
+                .set_bg(color(step + 1.0));
+        }
+    }
+    let label_x = x + bar_width + 1;
+    frame.render_widget(Line::from(upper), Rect::new(label_x, y, label_width, 1));
+    frame.render_widget(
+        Line::from(lower),
+        Rect::new(label_x, grid.area.bottom() - 1, label_width, 1),
+    );
+    true
+}
+
+fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
     let lower = format!("{:+.3e} ", -limit);
-    let upper = format!(" {limit:+.3e} {units}");
-    let label_width = lower.chars().count() + upper.chars().count();
+    let upper = format!(" {limit:+.3e}");
+    let label_width = lower.len() + upper.len();
     let steps = usize::from(width).saturating_sub(label_width).min(25);
     let mut spans = vec![Span::raw(lower)];
     spans.extend((0..steps).map(|step| {
