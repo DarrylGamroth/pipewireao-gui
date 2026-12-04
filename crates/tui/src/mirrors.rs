@@ -12,6 +12,7 @@ pub struct Mirrors {
     active: Option<usize>,
     selected: usize,
     pub actuator: usize,
+    show_correction_roles: bool,
     checked_instrument: bool,
     instrument_error: Option<String>,
 }
@@ -122,6 +123,14 @@ impl Mirrors {
 
     pub fn has_panels(&self) -> bool {
         !self.panels.is_empty()
+    }
+
+    pub fn show_correction_roles(&self) -> bool {
+        self.show_correction_roles
+    }
+
+    pub fn toggle_correction_roles(&mut self) {
+        self.show_correction_roles = !self.show_correction_roles;
     }
 
     pub fn selected(&self) -> usize {

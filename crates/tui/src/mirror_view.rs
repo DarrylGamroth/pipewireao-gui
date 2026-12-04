@@ -1,8 +1,11 @@
-use pipewireao_gui::view_panel::DeformableMirrorSample;
+use pipewireao_gui::view_panel::{
+    ActuatorCorrectionRole, ActuatorFeedback, ClipSide, DeformableMirrorSample,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
-    style::Color,
+    style::{Color, Stylize},
+    text::{Line, Span},
     widgets::{Block, List, ListState, Paragraph, Wrap},
 };
 
@@ -10,6 +13,8 @@ use crate::{
     mirrors::Mirrors,
     mouse::{List as MouseList, MouseTargets},
 };
+
+const CLIPPED_COLOR: Color = Color::Magenta;
 
 pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
     let [navigation, panel] =
@@ -45,22 +50,85 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
         return;
     };
     let [details, grid] =
-        Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(inner);
+        Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(inner);
     let [minimum, maximum, rms] = sample.measurements().expect("validated mirror sample");
-    let limit = maximum.abs().max(minimum.abs());
+    let limit = sample.symmetric_limit();
     let [column, row] = sample.layout.command_positions()[mirrors.actuator];
     let [horizontal, vertical] = sample.layout.axis_labels();
     let value = sample.values[mirrors.actuator];
     let count = sample.values.len();
     let units = sample.units;
-    frame.render_widget(Paragraph::new(format!(
-        "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}\nRMS {rms:.4e} · Min {minimum:.4e} · Max {maximum:.4e} {units}\nBlue −{limit:.3e} · White 0 · Red +{limit:.3e} · Yellow selected",
-        mirrors.actuator + 1
-    )), details);
+    let feedback = sample.feedback(mirrors.actuator);
+    let show_roles = mirrors.show_correction_roles() && feedback.is_some();
+    let mut lines = vec![
+        Line::from(format!(
+            "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}",
+            mirrors.actuator + 1
+        )),
+        Line::from(format!(
+            "RMS {rms:.4e} · Min {minimum:.4e} · Max {maximum:.4e} {units}"
+        )),
+    ];
+    if let Some(feedback) = &feedback {
+        let clipped = (0..count)
+            .filter(|&index| {
+                sample
+                    .feedback(index)
+                    .is_some_and(|feedback| feedback.clipping.is_some())
+            })
+            .count();
+        let side = feedback.clipping.map_or("None", ClipSide::label);
+        let role = feedback
+            .correction_role
+            .map_or("Correction role unavailable", ActuatorCorrectionRole::label);
+        lines.push(Line::from(format!(
+            "{role} · Clipping {side} · {clipped} clipped",
+        )));
+    } else if sample.feedback_declared() {
+        lines.push(Line::from("Correction roles and clipping unavailable"));
+    }
+    lines.push(if show_roles {
+        Line::from(
+            [
+                ActuatorCorrectionRole::DirectlyControlled,
+                ActuatorCorrectionRole::Extrapolated,
+                ActuatorCorrectionRole::NoCorrection,
+            ]
+            .into_iter()
+            .map(|role| Span::raw(format!("  {}", role.label())).fg(role_color(role)))
+            .collect::<Vec<_>>(),
+        )
+    } else {
+        colorbar(limit, units, details.width)
+    });
+    let mut legend = vec![Span::raw("■ Selected").yellow()];
+    if feedback.is_some() {
+        legend.push(Span::raw("  ■ Clipped").fg(CLIPPED_COLOR));
+    }
+    lines.push(Line::from(legend));
+    frame.render_widget(Paragraph::new(lines), details);
     if let Some(grid) = Grid::new(grid, &sample, mirrors.actuator) {
-        draw_grid(frame, &grid, &sample, mirrors.actuator, limit);
+        draw_grid(frame, &grid, &sample, mirrors.actuator, limit, show_roles);
         mouse.grid = Some(grid);
     }
+}
+
+fn colorbar(limit: f32, units: &str, width: u16) -> Line<'static> {
+    let lower = format!("{:+.3e} ", -limit);
+    let upper = format!(" {limit:+.3e} {units}");
+    let label_width = lower.chars().count() + upper.chars().count();
+    let steps = usize::from(width).saturating_sub(label_width).min(25);
+    let mut spans = vec![Span::raw(lower)];
+    spans.extend((0..steps).map(|step| {
+        let value = if steps == 1 {
+            0.0
+        } else {
+            (2.0 * step as f32 / (steps - 1) as f32 - 1.0) * limit
+        };
+        Span::raw("█").fg(value_color(value, limit))
+    }));
+    spans.push(Span::raw(upper));
+    Line::from(spans)
 }
 
 pub struct Grid {
@@ -131,7 +199,8 @@ fn draw_grid(
     grid: &Grid,
     sample: &DeformableMirrorSample<'_>,
     selected: usize,
-    limit: f64,
+    limit: f32,
+    show_roles: bool,
 ) {
     let buffer = frame.buffer_mut();
     for (index, (&source, &value)) in sample
@@ -145,11 +214,13 @@ fn draw_grid(
             continue;
         };
         let cell = &mut buffer[position];
-        let color = if index == selected {
-            Color::Yellow
-        } else {
-            actuator_color(value, limit)
-        };
+        let color = actuator_color(
+            value,
+            limit,
+            index == selected,
+            show_roles,
+            sample.feedback(index),
+        );
         if half == 0 {
             if cell.symbol() == "▄" {
                 cell.set_bg(cell.fg);
@@ -163,18 +234,85 @@ fn draw_grid(
     }
 }
 
-fn actuator_color(value: f32, limit: f64) -> Color {
-    let fraction = if limit > 0.0 {
-        f64::from(value).abs() / limit
+fn actuator_color(
+    value: f32,
+    limit: f32,
+    selected: bool,
+    show_roles: bool,
+    feedback: Option<ActuatorFeedback>,
+) -> Color {
+    if feedback
+        .as_ref()
+        .is_some_and(|feedback| feedback.clipping.is_some())
+    {
+        CLIPPED_COLOR
+    } else if selected {
+        Color::Yellow
+    } else if show_roles {
+        feedback
+            .and_then(|feedback| feedback.correction_role)
+            .map_or(Color::Gray, role_color)
     } else {
-        0.0
-    };
-    let end = if value < 0.0 {
+        value_color(value, limit)
+    }
+}
+
+fn value_color(value: f32, limit: f32) -> Color {
+    let fraction = (value.abs() / limit).min(1.0);
+    let end: [u8; 3] = if value < 0.0 {
         [55, 112, 211]
     } else {
         [221, 69, 51]
     };
     let [r, g, b] =
-        end.map(|channel| (232.0 + fraction * (f64::from(channel) - 232.0)).round() as u8);
+        end.map(|channel| (232.0 + fraction * (f32::from(channel) - 232.0)).round() as u8);
     Color::Rgb(r, g, b)
+}
+
+fn role_color(role: ActuatorCorrectionRole) -> Color {
+    match role {
+        ActuatorCorrectionRole::DirectlyControlled => Color::Green,
+        ActuatorCorrectionRole::Extrapolated => Color::Cyan,
+        ActuatorCorrectionRole::NoCorrection => Color::DarkGray,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipping_stays_visible_in_both_maps_and_on_the_selected_actuator() {
+        for show_roles in [false, true] {
+            for selected in [false, true] {
+                assert_eq!(
+                    actuator_color(
+                        0.25,
+                        0.8,
+                        selected,
+                        show_roles,
+                        Some(ActuatorFeedback {
+                            correction_role: None,
+                            clipping: Some(ClipSide::Upper),
+                        })
+                    ),
+                    CLIPPED_COLOR
+                );
+            }
+        }
+        assert_eq!(
+            actuator_color(
+                0.0,
+                0.8,
+                false,
+                true,
+                Some(ActuatorFeedback {
+                    correction_role: Some(ActuatorCorrectionRole::Extrapolated),
+                    clipping: None,
+                })
+            ),
+            Color::Cyan
+        );
+        assert_ne!(actuator_color(0.8, 0.8, false, false, None), CLIPPED_COLOR);
+    }
 }

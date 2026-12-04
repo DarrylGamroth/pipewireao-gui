@@ -91,6 +91,11 @@ impl CorrectionLoops {
         &self.bindings
     }
 
+    /// The current owner-observed closed property of this configured loop.
+    pub fn closed(&self, binding: &CorrectionLoopBinding, snapshot: &RtcSnapshot) -> Option<bool> {
+        observed_loop(binding, snapshot, self.session_matches)
+    }
+
     /// Candidate intents in display order, subject to command validation.
     pub fn intents(
         &self,
@@ -98,7 +103,7 @@ impl CorrectionLoops {
         snapshot: &RtcSnapshot,
     ) -> Vec<(&'static str, LoopIntent)> {
         let mut intents = Vec::new();
-        if let Some(closed) = observed_loop(binding, snapshot, self.session_matches) {
+        if let Some(closed) = self.closed(binding, snapshot) {
             intents.push((
                 if closed { "Open" } else { "Close" },
                 LoopIntent::Set(!closed),
@@ -135,7 +140,7 @@ impl CorrectionLoops {
         if self.updates_pending
             || snapshot.pending.is_some()
             || snapshot.state != Some(RtcState::Running)
-            || observed_loop(binding, snapshot, self.session_matches).is_none()
+            || self.closed(binding, snapshot).is_none()
         {
             return Err("Fresh matching correction-loop observation is required".into());
         }

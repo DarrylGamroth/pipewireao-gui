@@ -6,7 +6,7 @@ use pipewireao_gui::{
 
 #[cfg(test)]
 use pipewireao_gui::rtc::RtcEvent;
-use pipewireao_gui_native::rtc_session::SubmitError;
+use pipewireao_gui_native::rtc_session::{SubmitError, recovery_clock_ns};
 
 const MAX_RTC_SESSION_ENTRIES: usize = 128;
 
@@ -740,17 +740,6 @@ impl PipeWireAoApp {
         }
         self.update_rtc_panels();
     }
-}
-
-// Native owner evidence uses the same host CLOCK_MONOTONIC epoch. No wall-clock
-// conversion or browser approximation can authorize recovery controls.
-fn recovery_clock_ns() -> Option<u64> {
-    use nix::time::{ClockId, clock_gettime};
-    let now = clock_gettime(ClockId::CLOCK_MONOTONIC).ok()?;
-    u64::try_from(now.tv_sec())
-        .ok()?
-        .checked_mul(1_000_000_000)?
-        .checked_add(u64::try_from(now.tv_nsec()).ok()?)
 }
 
 #[cfg(test)]

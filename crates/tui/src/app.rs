@@ -1,21 +1,21 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{AdapterConfiguration, AdapterRequest, ClientAdapter, ClientModel, PropertyKey},
     event_log::EventLog,
-    operator_view::SessionBinding,
+    operator_view::{CorrectionLoopBinding, SessionBinding},
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
     rtc::{
-        RtcCommand, RtcLastOutcome, RtcModel, RtcRequest, RtcResult, RtcScalar, RtcSelectedSession,
-        RtcSessionEntry,
+        CorrectionLoops, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh, RtcRequest,
+        RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState,
     },
     workspace::reduce_observation_event,
 };
 use pipewireao_gui_native::{
     native_adapter::NativeAdapter,
     rtc_adapter::{RtcAdapter, RtcDiscovery},
-    rtc_session::{NativeRtcSession, SubmitError, graph_session_matches},
+    rtc_session::{NativeRtcSession, SubmitError, graph_session_matches, recovery_clock_ns},
 };
 
 use crate::mirrors::Mirrors;
@@ -36,6 +36,8 @@ pub enum Edit {
 
 struct Write {
     request: RtcRequest,
+    graph: String,
+    property: String,
     expected: RtcScalar,
     reading_back: bool,
 }
@@ -57,6 +59,7 @@ pub struct App {
     pub mirrors: Mirrors,
     pub session_row: usize,
     pub node_row: usize,
+    pub loop_row: usize,
     pub page: Page,
     pub status: String,
     pub target: Option<Target>,
@@ -67,10 +70,21 @@ pub struct App {
     observation: Option<NativeAdapter>,
     observed_remote: Option<String>,
     write: Option<Write>,
+    loops: CorrectionLoops,
+    loop_graphs: Vec<String>,
+    refresh: RtcRefresh,
+    started: Instant,
 }
 
 impl App {
     pub fn new(binding: Option<SessionBinding>, target: Option<Target>) -> Self {
+        let loop_graphs = binding
+            .iter()
+            .flat_map(|binding| &binding.correction_loops)
+            .map(|binding| binding.graph.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         Self {
             entries: Vec::new(),
             selected: None,
@@ -80,6 +94,7 @@ impl App {
             mirrors: Mirrors::default(),
             session_row: 0,
             node_row: 0,
+            loop_row: 0,
             page: Page::default(),
             status: String::new(),
             target,
@@ -90,6 +105,10 @@ impl App {
             observation: None,
             observed_remote: None,
             write: None,
+            loops: CorrectionLoops::default(),
+            loop_graphs,
+            refresh: RtcRefresh::default(),
+            started: Instant::now(),
         }
     }
 
@@ -143,6 +162,8 @@ impl App {
         self.log.observe_rtc(self.rtc.snapshot_ref(), None);
         self.selected = None;
         self.page = Page::Sessions;
+        self.refresh = RtcRefresh::default();
+        self.loops.update_session(self.rtc.snapshot_ref());
         self.observation = None;
         self.observed_remote = None;
         self.graph = ClientModel::default();
@@ -155,6 +176,14 @@ impl App {
     }
 
     fn submit(&mut self, command: RtcCommand) -> Result<RtcRequest, String> {
+        self.submit_request(command, false)
+    }
+
+    fn submit_request(
+        &mut self,
+        command: RtcCommand,
+        observation: bool,
+    ) -> Result<RtcRequest, String> {
         self.session
             .submit(
                 &mut self.rtc,
@@ -162,7 +191,7 @@ impl App {
                 self.selected.as_ref(),
                 command,
                 None,
-                false,
+                observation,
             )
             .map_err(|error| match error {
                 SubmitError::Admission(detail) | SubmitError::NotSent(detail) => detail,
@@ -207,6 +236,7 @@ impl App {
         for event in events {
             self.log
                 .apply_rtc(&mut self.rtc, event, self.selected.as_ref());
+            self.update_loops();
             verified |= matches!(
                 self.rtc.snapshot_ref().last.as_ref(),
                 Some(RtcLastOutcome::Accepted {
@@ -310,7 +340,91 @@ impl App {
             self.disconnect();
             return true;
         }
-        changed | self.finish_check() | self.finish_write()
+        changed |= self.finish_check() | self.finish_write();
+        self.update_loops();
+        let refresh_loops = self.page == Page::Sessions
+            && !self.busy()
+            && self.edit.is_none()
+            && self.write.is_none()
+            && self.graph_matches();
+        if let Some(command) = self.refresh.next_command(
+            self.rtc.snapshot_ref(),
+            &self.loop_graphs,
+            self.started.elapsed().as_secs_f64(),
+            refresh_loops,
+        ) {
+            if let Err(error) = self.submit_request(command, true) {
+                self.error(error);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn graph_matches(&self) -> bool {
+        graph_session_matches(
+            self.binding.as_ref(),
+            self.selected.as_ref(),
+            self.rtc.snapshot_ref(),
+            self.observed_remote.as_deref(),
+            self.graph.snapshot(),
+        )
+    }
+
+    fn update_loops(&mut self) {
+        let matches = self.graph_matches();
+        let snapshot = self.rtc.snapshot_ref();
+        self.loops.update_session(snapshot);
+        self.loops.configure(
+            self.binding
+                .as_ref()
+                .map_or(&[], |binding| binding.correction_loops.as_slice()),
+            matches,
+            self.write.is_some(),
+        );
+        if matches {
+            self.loops.update_recovery(snapshot, recovery_clock_ns());
+        }
+    }
+
+    pub fn correction_loops(&self) -> &[CorrectionLoopBinding] {
+        self.loops.bindings()
+    }
+
+    pub fn loop_closed(&self, row: usize) -> Option<bool> {
+        let binding = self.correction_loops().get(row)?;
+        self.loops.closed(binding, self.rtc.snapshot_ref())
+    }
+
+    pub fn loop_controls_available(&self) -> bool {
+        !self.busy()
+            && self.write.is_none()
+            && self.edit.is_none()
+            && self.rtc.snapshot_ref().state == Some(RtcState::Running)
+    }
+
+    pub fn set_loop(&mut self, row: usize, closed: bool) {
+        if self.page != Page::Sessions
+            || !self.loop_controls_available()
+            || self.loop_closed(row) != Some(!closed)
+        {
+            return;
+        }
+        let binding = &self.correction_loops()[row];
+        let (id, property) = (binding.id.clone(), binding.property.clone());
+        self.loop_row = row;
+        let result = self
+            .loops
+            .resolve_loop_intent(
+                &id,
+                &LoopIntent::Set(closed),
+                self.rtc.snapshot_ref(),
+                recovery_clock_ns(),
+            )
+            .and_then(|command| self.submit_write(command, property));
+        if let Err(error) = result {
+            self.error(error);
+        }
     }
 
     fn matches(&self) -> bool {
@@ -327,14 +441,7 @@ impl App {
                         definition.is_ok_and(|definition| definition.id() == id)
                     })
             });
-        instrument_matches
-            && graph_session_matches(
-                self.binding.as_ref(),
-                self.selected.as_ref(),
-                self.rtc.snapshot_ref(),
-                self.observed_remote.as_deref(),
-                self.graph.snapshot(),
-            )
+        instrument_matches && self.graph_matches()
     }
 
     fn stage(&self, text: &str) -> Result<RtcPropertyDrafts, String> {
@@ -401,23 +508,30 @@ impl App {
         let result = (|| {
             let target = self.target.as_ref().expect("an edit has a target");
             let command = self.write_command(target, &drafts)?;
-            let RtcCommand::PropertiesSet { values, .. } = &command else {
-                unreachable!("scalar drafts produce PropertiesSet");
-            };
-            let expected = values[&target.property].clone();
-            let request = self.submit(command)?;
-            self.write = Some(Write {
-                request,
-                expected,
-                reading_back: false,
-            });
-            Ok::<(), String>(())
+            self.submit_write(command, target.property.clone())
         })();
-        match result {
-            Ok(()) => self.status = "Write submitted. Waiting for RTC reply…".into(),
-            Err(error) => self.error(error),
+        if let Err(error) = result {
+            self.error(error);
         }
         true
+    }
+
+    fn submit_write(&mut self, command: RtcCommand, property: String) -> Result<(), String> {
+        let RtcCommand::PropertiesSet { graph, values } = &command else {
+            unreachable!("scalar writes use PropertiesSet");
+        };
+        let graph = graph.clone();
+        let expected = values[&property].clone();
+        let request = self.submit(command)?;
+        self.write = Some(Write {
+            request,
+            graph,
+            property,
+            expected,
+            reading_back: false,
+        });
+        self.status = "Write submitted. Waiting for RTC reply…".into();
+        Ok(())
     }
 
     fn outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
@@ -453,9 +567,8 @@ impl App {
                 result: RtcResult::Properties { graph, values },
                 ..
             }) if write.reading_back => {
-                let target = self.target.as_ref().expect("a write has a target");
-                let readback = (graph == &target.graph)
-                    .then(|| values.get(&target.property))
+                let readback = (graph == &write.graph)
+                    .then(|| values.get(&write.property))
                     .flatten();
                 if readback == Some(&write.expected) {
                     format!("Readback confirmed {}", write.expected.value_text())
@@ -464,10 +577,9 @@ impl App {
                 }
             }
             Some(RtcLastOutcome::Accepted { .. }) if !write.reading_back => {
-                if self.matches() {
-                    let target = self.target.as_ref().expect("a write has a target");
+                if self.graph_matches() {
                     match self.submit(RtcCommand::Properties {
-                        graph: target.graph.clone(),
+                        graph: write.graph.clone(),
                     }) {
                         Ok(request) => {
                             write.request = request;
@@ -564,6 +676,18 @@ impl App {
             }
             KeyCode::Left | KeyCode::Right if self.page == Page::Mirrors => {
                 self.mirrors.switch_panel(key == KeyCode::Right);
+            }
+            KeyCode::Left if self.page == Page::Sessions => {
+                self.loop_row = self.loop_row.saturating_sub(1);
+            }
+            KeyCode::Right if self.page == Page::Sessions => {
+                self.loop_row =
+                    (self.loop_row + 1).min(self.correction_loops().len().saturating_sub(1));
+            }
+            KeyCode::Char('o') => self.set_loop(self.loop_row, false),
+            KeyCode::Char('l') => self.set_loop(self.loop_row, true),
+            KeyCode::Char('v') if self.page == Page::Mirrors => {
+                self.mirrors.toggle_correction_roles()
             }
             KeyCode::Up | KeyCode::Down if self.page == Page::Mirrors => {
                 self.mirrors.select_actuator(key == KeyCode::Down);

@@ -11,6 +11,8 @@ pub enum Button {
     Page(Page),
     Attach,
     Disconnect,
+    SetLoop(usize, bool),
+    CorrectionRoles,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +55,8 @@ impl MouseTargets {
                 Button::Page(page) => app.page = *page,
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
+                Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
+                Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
             }
             return true;
         }

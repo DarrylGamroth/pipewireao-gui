@@ -20,7 +20,8 @@ mod video_source;
 mod wfs_overlay;
 
 pub use deformable_mirror::{
-    DeformableMirrorPresentation, DeformableMirrorSample, DeformableMirrorValues,
+    ActuatorCorrectionRole, ActuatorFeedback, ClipSide, DeformableMirrorPresentation,
+    DeformableMirrorSample, DeformableMirrorValues,
 };
 pub use layout::{
     PanelArea, PanelContent, SettingsLayout, ShelfArea, ShelfLayout, ShelfOptions,

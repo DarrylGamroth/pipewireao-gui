@@ -47,13 +47,13 @@ impl ActuatorRange {
 
 /// Side of the inclusive actuator range exceeded by a demanded position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ClipSide {
+pub enum ClipSide {
     Lower,
     Upper,
 }
 
 impl ClipSide {
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Lower => "lower",
             Self::Upper => "upper",

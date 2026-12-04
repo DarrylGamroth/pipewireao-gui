@@ -214,6 +214,7 @@ fn terminal_draws_command_order_units_and_measurements() {
     assert!(text.contains("Actuator 1 / 3 · column 2, row 2"));
     assert!(text.contains("-2.0000e0 µm OPD"));
     assert!(text.contains("RMS 1.2910e0"));
+    assert!(text.contains("-2.000e0 █████████████████████████ +2.000e0 µm OPD"));
     let selected = frame
         .buffer
         .content

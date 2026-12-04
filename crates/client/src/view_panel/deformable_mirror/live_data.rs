@@ -109,6 +109,27 @@ impl NativeDmData {
         self.revision.is_some()
     }
 
+    pub(super) fn sample(&self) -> Option<super::DeformableMirrorSample<'_>> {
+        self.has_sample().then_some(super::DeformableMirrorSample {
+            layout: &self.binding.layout,
+            values: &self.values,
+            units: &self.binding.units,
+            data: self,
+        })
+    }
+
+    pub(super) fn mirror_limit(&self) -> Option<f32> {
+        let crate::operator_view::NativeDeformableMirrorLimiter::Amplitude { lower, upper } =
+            self.binding.limiter.as_ref()?;
+        let extent = lower
+            .iter()
+            .chain(upper)
+            .copied()
+            .map(f32::abs)
+            .fold(0.0, f32::max);
+        (extent.is_finite() && extent > 0.0).then_some(extent)
+    }
+
     pub(super) fn sample_revision(&self) -> Option<u64> {
         self.revision
     }

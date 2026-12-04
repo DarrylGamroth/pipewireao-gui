@@ -19,6 +19,9 @@ use fixture::DeformableMirrorFixture;
 
 use super::{PanelContent, finite_panel_extent};
 
+pub use fixture::ClipSide;
+pub use input::ActuatorCorrectionRole;
+
 /// Independently observed deformable-mirror product.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,12 +64,48 @@ pub struct DeformableMirrorSample<'a> {
     pub layout: &'a crate::actuator_layout::ActuatorLayout,
     pub values: &'a [f32],
     pub units: &'a str,
+    data: &'a live_data::NativeDmData,
+}
+
+/// Published feedback matched to one demanded actuator value.
+pub struct ActuatorFeedback {
+    pub correction_role: Option<ActuatorCorrectionRole>,
+    pub clipping: Option<ClipSide>,
 }
 
 impl DeformableMirrorSample<'_> {
     /// Minimum, maximum, and RMS of the observed values in their native units.
     pub fn measurements(&self) -> Option<[f64; 3]> {
         surface_panel::readout_targets(self.values)
+    }
+
+    /// Symmetric colour scale in the sample's units, using published limits when available.
+    pub fn symmetric_limit(&self) -> f32 {
+        self.data
+            .mirror_limit()
+            .unwrap_or_else(|| render::automatic_symmetric_limit(self.values))
+    }
+
+    /// Whether the demanded product declares correction roles and constraint feedback.
+    pub fn feedback_declared(&self) -> bool {
+        self.data.feedback_declared
+    }
+
+    /// Correction role and current clipping of one actuator from the same owner frame.
+    pub fn feedback(&self, index: usize) -> Option<ActuatorFeedback> {
+        if self.data.correction_roles_matched && self.data.constraint_feedback_matched {
+            Some(ActuatorFeedback {
+                correction_role: self
+                    .data
+                    .surface_layout
+                    .actuators
+                    .get(index)?
+                    .correction_role,
+                clipping: self.data.clipping.get(index)?.side,
+            })
+        } else {
+            None
+        }
     }
 }
 
@@ -506,12 +545,7 @@ impl DeformableMirrorPanel {
         &self,
         product: DeformableMirrorValues,
     ) -> Option<DeformableMirrorSample<'_>> {
-        let data = self.native_product(product)?;
-        data.has_sample().then_some(DeformableMirrorSample {
-            layout: &data.binding.layout,
-            values: &data.values,
-            units: &data.binding.units,
-        })
+        self.native_product(product)?.sample()
     }
 
     pub(super) fn native_values_status(

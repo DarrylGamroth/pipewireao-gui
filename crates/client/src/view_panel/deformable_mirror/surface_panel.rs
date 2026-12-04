@@ -90,16 +90,7 @@ impl SurfaceData<'_> {
                 .flat_map(|range| [range.lower(), range.upper()])
                 .map(f32::abs)
                 .fold(0.0_f32, f32::max),
-            Self::Native { data, .. } => {
-                let crate::operator_view::NativeDeformableMirrorLimiter::Amplitude { lower, upper } =
-                    data.binding.limiter.as_ref()?;
-                lower
-                    .iter()
-                    .chain(upper)
-                    .copied()
-                    .map(f32::abs)
-                    .fold(0.0_f32, f32::max)
-            }
+            Self::Native { data, .. } => return data.mirror_limit(),
         };
         (extent.is_finite() && extent > 0.0).then_some(extent)
     }

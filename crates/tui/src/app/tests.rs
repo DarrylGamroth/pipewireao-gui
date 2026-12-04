@@ -234,6 +234,120 @@ fn queued_write_ack_is_preserved_when_readback_cannot_start() {
 }
 
 #[test]
+fn correction_loop_actions_follow_owner_readback_and_never_replay() {
+    use crate::mouse::Button;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    const CLOSED: &str = "controller:closed";
+    let (mut app, peer) = app();
+    app.target = None;
+    app.binding
+        .as_mut()
+        .unwrap()
+        .correction_loops
+        .push(CorrectionLoopBinding {
+            id: "correction".into(),
+            title: "Correction".into(),
+            graph: GRAPH.into(),
+            property: CLOSED.into(),
+        });
+    let property_reply = |request, closed| {
+        reply(
+            &peer,
+            request,
+            RtcResult::Properties {
+                graph: GRAPH.into(),
+                values: [(CLOSED.into(), RtcScalar::Bool(closed))].into(),
+            },
+        );
+    };
+    app.poll();
+    app.key(KeyCode::Char('l'));
+    assert!(peer.take_request().is_none());
+    let read = app
+        .submit(RtcCommand::Properties {
+            graph: GRAPH.into(),
+        })
+        .unwrap();
+    assert_eq!(read, peer.take_request().unwrap());
+    property_reply(read, false);
+    app.poll();
+    assert_eq!(app.loop_closed(0), Some(false));
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    let mut targets = crate::mouse::MouseTargets::default();
+    terminal
+        .draw(|frame| targets = crate::view::draw(frame, &app))
+        .unwrap();
+    let (close, _) = targets
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::SetLoop(0, true)))
+        .expect("Close was shown for the observed open loop");
+    assert!(targets.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: close.x,
+            row: close.y,
+            modifiers: KeyModifiers::empty(),
+        }
+    ));
+    let request = peer.take_request().unwrap();
+    assert_eq!(
+        request.command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(CLOSED.into(), RtcScalar::Bool(true))].into(),
+        }
+    );
+    assert_eq!(app.loop_closed(0), Some(false));
+    app.key(KeyCode::Char('l'));
+    assert!(peer.take_request().is_none());
+    reply(
+        &peer,
+        request,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    assert_eq!(app.loop_closed(0), None);
+    let read = peer.take_request().unwrap();
+    assert_eq!(
+        read.command,
+        RtcCommand::Properties {
+            graph: GRAPH.into()
+        }
+    );
+    property_reply(read, true);
+    app.poll();
+    assert_eq!(app.loop_closed(0), Some(true));
+    assert!(app.status.starts_with("Readback confirmed"));
+
+    app.key(KeyCode::Char('o'));
+    let request = peer.take_request().unwrap();
+    assert_eq!(
+        request.command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(CLOSED.into(), RtcScalar::Bool(false))].into(),
+        }
+    );
+    peer.send(RtcEvent::ConnectionLost {
+        generation: request.generation,
+        detail: "fixture disconnected".into(),
+    });
+    app.poll();
+    assert_eq!(app.loop_closed(0), None);
+    assert!(app.status.starts_with("Write outcome unknown"));
+    app.key(KeyCode::Char('o'));
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
 fn changed_value_or_metadata_cancels_confirmation() {
     let (mut app, peer) = app();
     stage(&mut app, &peer);

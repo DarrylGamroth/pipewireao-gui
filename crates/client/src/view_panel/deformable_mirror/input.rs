@@ -5,14 +5,14 @@
 /// roles. Native assignment comes from its scientific owner, never from actuator
 /// value, geometry, or device health.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::view_panel) enum ActuatorCorrectionRole {
+pub enum ActuatorCorrectionRole {
     DirectlyControlled,
     Extrapolated,
     NoCorrection,
 }
 
 impl ActuatorCorrectionRole {
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::DirectlyControlled => "Directly controlled",
             Self::Extrapolated => "Extrapolated",

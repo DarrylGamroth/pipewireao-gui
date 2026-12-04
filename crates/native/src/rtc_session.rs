@@ -140,3 +140,13 @@ pub fn graph_session_matches(
                 && observed_remote == Some(selected.record.remote.as_str())
         })
 }
+
+/// Same host monotonic epoch as owner recovery evidence.
+pub fn recovery_clock_ns() -> Option<u64> {
+    use nix::time::{ClockId, clock_gettime};
+    let now = clock_gettime(ClockId::CLOCK_MONOTONIC).ok()?;
+    u64::try_from(now.tv_sec())
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(now.tv_nsec()).ok()?)
+}

@@ -22,6 +22,7 @@ use pipewireao_gui::{
     rtc::*,
     rtc_bridge::{self, Action, Event, Response},
 };
+use pipewireao_gui_native::rtc_session::recovery_clock_ns;
 
 // Full browser clients already share a bounded sixteen-connection session
 // broker. Give their active/retiring RTC attachments the same host-wide bound;
@@ -439,8 +440,12 @@ impl Attachment {
                 }
                 let snapshot = self.update_loops(self.model.snapshot());
                 let mut candidate = self.loops.clone();
-                let command =
-                    candidate.resolve_loop_intent(&loop_id, &intent, &snapshot, host_clock_ns())?;
+                let command = candidate.resolve_loop_intent(
+                    &loop_id,
+                    &intent,
+                    &snapshot,
+                    recovery_clock_ns(),
+                )?;
                 if command != browser.command {
                     return Err(
                         "Recovery proof or loop command changed; inspect the current state".into(),
@@ -561,7 +566,7 @@ impl Attachment {
 
     fn loop_controls(&self, snapshot: &RtcSnapshot) -> Vec<rtc_bridge::LoopControl> {
         let mut controls =
-            rtc_bridge::LoopControl::from_observations(&self.loops, snapshot, host_clock_ns());
+            rtc_bridge::LoopControl::from_observations(&self.loops, snapshot, recovery_clock_ns());
         for (control, binding) in controls.iter_mut().zip(self.loops.bindings()) {
             if let Some(identity) = self.loop_graphs.get(&binding.graph) {
                 for choice in &mut control.choices {
@@ -583,7 +588,7 @@ impl Attachment {
             self.selected.is_some() && self.graph.connection_status == ConnectionStatus::Connected,
             false,
         );
-        self.loops.update_recovery(&snapshot, host_clock_ns());
+        self.loops.update_recovery(&snapshot, recovery_clock_ns());
         if let Some(registry) = &self.control.registry {
             if let Some(selected) = &self.selected
                 && snapshot.fresh_status
@@ -872,16 +877,6 @@ fn limits() -> ConfigLimits {
 
 #[cfg(test)]
 mod tests;
-
-/// Same host epoch as owner recovery evidence; remote clocks never authorize it.
-fn host_clock_ns() -> Option<u64> {
-    use nix::time::{ClockId, clock_gettime};
-    let now = clock_gettime(ClockId::CLOCK_MONOTONIC).ok()?;
-    u64::try_from(now.tv_sec())
-        .ok()?
-        .checked_mul(1_000_000_000)?
-        .checked_add(u64::try_from(now.tv_nsec()).ok()?)
-}
 
 impl Drop for Attachment {
     fn drop(&mut self) {

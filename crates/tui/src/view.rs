@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
@@ -94,10 +94,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
     }
 
     let keys = match app.page {
-        Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
-        Page::Mirrors => {
-            "←→ Panel  ↑↓ Actuator  c Sessions  g Graph  s Status  d Disconnect  q Quit"
+        Page::Sessions if !app.correction_loops().is_empty() => {
+            "↑↓ Session  Enter Attach  ←→ Loop  o Open  l Close  s Status  q Quit"
         }
+        Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
+        Page::Mirrors => "←→ Panel  ↑↓ Actuator  v Correction roles  c Sessions  g Graph  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
@@ -110,7 +111,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
             }),
         Some(Edit::Checking { .. }) => "Esc Cancel".into(),
         None => app.target.as_ref().map_or_else(
-            || "Read-only".into(),
+            || {
+                if app.correction_loops().is_empty() {
+                    "Read-only".into()
+                } else {
+                    String::new()
+                }
+            },
             |target| {
                 let value = rtc
                     .properties
@@ -167,6 +174,12 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             false,
             app.selected.is_some(),
         ),
+        (
+            "[Correction roles]",
+            Button::CorrectionRoles,
+            app.mirrors.show_correction_roles(),
+            app.page == Page::Mirrors,
+        ),
     ] {
         if !visible {
             continue;
@@ -190,6 +203,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
 }
 
 fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let loop_rows = app.correction_loops().len();
+    let [sessions, loops] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(if loop_rows == 0 {
+            0
+        } else {
+            (loop_rows + 2).min(usize::from(area.height) / 2) as u16
+        }),
+    ])
+    .areas(area);
     let rows = app
         .entries
         .iter()
@@ -202,13 +225,68 @@ fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mouse
         .collect();
     draw_list(
         frame,
-        area,
+        sessions,
         "RTC sessions",
         rows,
         app.session_row,
         MouseList::Sessions,
         mouse,
     );
+    if !loops.is_empty() {
+        draw_loops(frame, loops, app, mouse);
+    }
+}
+
+fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let block = Block::bordered().title("Loop controls");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let visible = usize::from(inner.height);
+    let first = (app.loop_row + 1).saturating_sub(visible);
+    for (index, binding) in app
+        .correction_loops()
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+    {
+        let row = Rect::new(inner.x, inner.y + (index - first) as u16, inner.width, 1);
+        let [label, state, action] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(10),
+            Constraint::Length(8),
+        ])
+        .areas(row);
+        let title = Span::raw(binding.title.as_str());
+        let title = if app.loop_row == index {
+            title.reversed()
+        } else {
+            title
+        };
+        frame.render_widget(Line::from(title), label);
+        let closed = app.loop_closed(index);
+        frame.render_widget(
+            Line::from(match closed {
+                Some(true) => "Closed",
+                Some(false) => "Open",
+                None => "Unknown",
+            }),
+            state,
+        );
+        if let Some(closed) = closed {
+            let text = Span::raw(if closed { "[Open]" } else { "[Close]" });
+            let enabled = app.loop_controls_available();
+            frame.render_widget(
+                Line::from(if enabled { text.cyan() } else { text.dim() }),
+                action,
+            );
+            if enabled {
+                mouse
+                    .buttons
+                    .push((action, Button::SetLoop(index, !closed)));
+            }
+        }
+    }
 }
 
 fn draw_graph(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {

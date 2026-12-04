@@ -1143,6 +1143,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(ClipSide::Lower), None, Some(ClipSide::Upper)]
         );
+        let sample = data.sample().unwrap();
+        let actuator = sample.feedback(2).unwrap();
+        assert_eq!(actuator.correction_role, None);
+        assert_eq!(actuator.clipping, Some(ClipSide::Upper));
+        assert!(sample.feedback(3).is_none());
         for mismatch_timestamp in [false, true] {
             let frame = snapshot
                 .ndarray_frames
@@ -1164,6 +1169,7 @@ mod tests {
             assert!(!data.constraint_feedback_matched);
             assert!(data.clipping.iter().all(|clip| clip.side.is_none()));
             assert!(!data.correction_roles_matched);
+            assert!(data.sample().unwrap().feedback(0).is_none());
         }
     }
     #[test]

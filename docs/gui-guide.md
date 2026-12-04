@@ -16,6 +16,11 @@ the arrow keys and press Enter. Press `r` to discover sessions again, `s` to
 refresh RTC status, and `d` to disconnect. The **Graph** page shows PipeWire
 nodes and ports for troubleshooting.
 
+With a view configuration that declares correction loops, **Sessions** shows
+the loop state and offers **Open** or **Close** once the RTC has been verified.
+Use the left and right arrows to select a loop, then press `o` to open it or
+`l` to close it. The state updates after readback from the RTC.
+
 To inspect live deformable mirrors, pass the same view configuration you use
 in the GUI after `-- --view-config`. Attaching to the configured RTC opens
 **Mirrors** when the configuration declares mirror panels. Click a panel name
@@ -23,9 +28,13 @@ to switch products, then click an actuator to see its value. Repeated clicks
 cycle between the two actuators when they share a terminal cell. The wheel
 moves the selection in the list or map under the pointer. You can also use
 left and right to switch products and up and down to inspect actuators in
-command order. Each panel shows the actuator
-map in its declared source-grid coordinates, the selected value, and the minimum,
-maximum, and RMS in the native units.
+command order. The map shows a colour bar, the selected actuator value, and
+minimum, maximum, and RMS in the native units. The colour scale uses published
+mirror limits when available and otherwise follows the observed values.
+On **Demanded**, magenta marks currently clipped actuators and the readout
+shows the selected actuator's correction role and clipping side when matching
+feedback is available. Click **Correction roles** or press `v` to colour the
+map by role.
 
 Editing is opt-in for one scalar on a graph declared under `session.graphs`
 in the view configuration.
