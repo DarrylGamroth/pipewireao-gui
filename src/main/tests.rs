@@ -316,7 +316,7 @@ fn preview_cannot_connect_or_submit_rtc_controls() {
         RtcPanelAction::Connect("/tmp/not-an-rtc-service".into()),
         RtcPanelAction::Command(RtcCommand::SessionStart),
     ]);
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert!(!app.rtc_model.snapshot().connected);
     assert!(app.rtc_model.snapshot().pending.is_none());
 }
@@ -334,11 +334,11 @@ fn native_tiles_are_default_and_survive_leaving_preview_without_connecting() {
     assert!(app.tiles_workspace.is_some());
     assert!(!app.panel_visible(&PanelTab::RtcSession));
     assert!(!app.panel_preview);
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     let restored = PipeWireAoApp::new(example_config(), Some(&storage), false);
     assert!(restored.tiles_workspace.is_some());
     assert!(!restored.panel_visible(&PanelTab::RtcSession));
-    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+    assert!(restored.adapter.is_none() && restored.rtc_session.active.is_none());
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn tiled_config_reload_preserves_hidden_panels_settings_and_exact_focus() {
     assert!(!app.panel_visible(&PanelTab::Graph));
     assert_eq!(app.active_settings_target(), Some(PanelTab::RtcSession));
     assert_eq!(app.settings_layout, layout);
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     assert!(!app.panel_preview);
 }
 
@@ -403,7 +403,7 @@ fn rtc_session_panel_is_inert_in_preview() {
     app.set_panel_visibility(PanelTab::RtcSession, true);
     let context = egui::Context::default();
     let _ = context.run_test_ui(Default::default(), |ui| app.show_dock_area(ui));
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), Default::default());
 }
 
@@ -552,7 +552,7 @@ fn invalid_standalone_remote_startup_never_auto_selects_an_rtc_session() {
         let app = PipeWireAoApp::new(*config, None, false);
         assert!(!app.rtc_auto_select);
         assert!(!app.direct_engineering_access);
-        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+        assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     }
 }
 
@@ -588,5 +588,5 @@ fn session_label_startup_keeps_native_auto_selection_and_verification() {
     assert!(!app.rtc_selected_status_fresh);
     assert!(!app.direct_engineering_access);
     assert!(app.rtc_selected_session.is_none());
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
 }

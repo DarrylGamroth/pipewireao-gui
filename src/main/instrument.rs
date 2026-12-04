@@ -15,7 +15,7 @@ impl PipeWireAoApp {
             // when a failed operation requires refreshing mutation authority.
             && ((rtc.fresh_status && self.rtc_selected_status_fresh)
                 || self.instrument_generation == Some(rtc.generation))
-            && self.rtc_adapter.as_ref().is_some_and(|a| a.is_verified())
+            && self.rtc_session.active.as_ref().is_some_and(|a| a.is_verified())
             && self.rtc_selected_session.as_ref().is_some_and(|selected| {
                 rtc.session_id.as_deref() == Some(selected.record.session_id.as_str())
                     && self
@@ -35,7 +35,8 @@ impl PipeWireAoApp {
         );
         self.submit_requests(requests);
         let resolved = generation.map(|_| {
-            self.rtc_adapter
+            self.rtc_session
+                .active
                 .as_ref()
                 .and_then(|adapter| adapter.instrument_definition())
                 .unwrap_or_else(|| {
@@ -148,10 +149,11 @@ view:
         metadata: Option<Result<InstrumentDefinition, String>>,
     ) {
         let generation = app.rtc_model.connect();
-        app.rtc_adapter = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(
+        app.rtc_session.active = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(
             app.rtc_model.snapshot().generation,
         ));
-        app.rtc_adapter
+        app.rtc_session
+            .active
             .as_ref()
             .unwrap()
             .set_test_instrument(metadata);
@@ -503,7 +505,8 @@ view:
         app.reconcile_instrument_views();
         assert!(app.views[0].dm_shape_control_binding().is_none());
         // Later metadata must not silently adopt into an already-bound session.
-        app.rtc_adapter
+        app.rtc_session
+            .active
             .as_ref()
             .unwrap()
             .set_test_instrument(Some(Ok(definition())));

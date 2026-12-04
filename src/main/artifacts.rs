@@ -645,7 +645,7 @@ mod tests {
         assert_eq!(app.artifact_import.shared.catalog.items.len(), 1);
         assert!(app.artifact_import.staged.is_empty());
         assert!(app.rtc_model.snapshot().pending.is_none());
-        assert!(app.rtc_adapter.is_none());
+        assert!(app.rtc_session.active.is_none());
     }
     #[test]
     fn mixed_preflight_rejects_a_missing_second_payload_without_sending_the_first() {
@@ -746,7 +746,7 @@ mod tests {
         let result = app.prepare_updates(None, vec![selection.clone(), missing]);
         assert!(matches!(result, Err(error) if error.contains("not prepared")));
         assert_eq!(app.rtc_model.snapshot(), before);
-        assert!(app.rtc_adapter.is_none());
+        assert!(app.rtc_session.active.is_none());
         assert!(app.update_batch.is_none());
         // A later observation-remote change stops a prepared sequence before dispatch.
         app.update_batch = Some(app.prepare_updates(None, vec![selection]).unwrap());

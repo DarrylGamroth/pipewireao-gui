@@ -1,0 +1,540 @@
+use std::sync::Arc;
+
+use crossterm::event::KeyCode;
+use pipewireao_gui::{
+    client::{AdapterConfiguration, ClientAdapter, ClientModel, PropertyKey},
+    event_log::EventLog,
+    operator_view::SessionBinding,
+    property_editor::{RtcPropertyDrafts, rtc_graph_controls},
+    rtc::{
+        RtcCommand, RtcLastOutcome, RtcModel, RtcRequest, RtcResult, RtcScalar, RtcSelectedSession,
+        RtcSessionEntry,
+    },
+};
+use pipewireao_gui_native::{
+    native_adapter::NativeAdapter,
+    rtc_adapter::{RtcAdapter, RtcDiscovery},
+    rtc_session::{NativeRtcSession, SubmitError, graph_session_matches},
+};
+
+pub struct Target {
+    pub graph: String,
+    pub property: String,
+}
+
+pub enum Edit {
+    Input(String),
+    Confirm(RtcPropertyDrafts),
+    Checking {
+        request: RtcRequest,
+        drafts: RtcPropertyDrafts,
+    },
+}
+
+struct Write {
+    request: RtcRequest,
+    expected: RtcScalar,
+    reading_back: bool,
+}
+
+#[derive(Default, PartialEq)]
+pub enum Focus {
+    #[default]
+    Sessions,
+    Graph,
+}
+
+pub struct App {
+    pub entries: Vec<RtcSessionEntry>,
+    pub selected: Option<RtcSelectedSession>,
+    pub rtc: RtcModel,
+    pub graph: ClientModel,
+    pub log: EventLog,
+    pub session_row: usize,
+    pub node_row: usize,
+    pub focus: Focus,
+    pub status: String,
+    pub target: Option<Target>,
+    pub edit: Option<Edit>,
+    binding: Option<SessionBinding>,
+    discovery: Option<RtcDiscovery>,
+    session: NativeRtcSession,
+    observation: Option<NativeAdapter>,
+    observed_remote: Option<String>,
+    write: Option<Write>,
+}
+
+impl App {
+    pub fn new(binding: Option<SessionBinding>, target: Option<Target>) -> Self {
+        Self {
+            entries: Vec::new(),
+            selected: None,
+            rtc: RtcModel::new(),
+            graph: ClientModel::default(),
+            log: EventLog::default(),
+            session_row: 0,
+            node_row: 0,
+            focus: Focus::default(),
+            status: String::new(),
+            target,
+            edit: None,
+            binding,
+            discovery: None,
+            session: NativeRtcSession::default(),
+            observation: None,
+            observed_remote: None,
+            write: None,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.discovery.is_some()
+            || self.session.selecting()
+            || self.rtc.snapshot_ref().pending.is_some()
+    }
+
+    fn error(&mut self, error: String) {
+        self.log.error("GUI", &error);
+        self.status = error;
+    }
+
+    pub fn refresh(&mut self) {
+        if self.discovery.is_none() {
+            match RtcDiscovery::start() {
+                Ok(worker) => {
+                    self.discovery = Some(worker);
+                    self.status = "Discovering RTC sessions…".into();
+                }
+                Err(error) => self.error(error),
+            }
+        }
+    }
+
+    fn select(&mut self) {
+        if self.session.selecting() || self.write.is_some() {
+            return;
+        }
+        let Some(record) = self
+            .entries
+            .get(self.session_row)
+            .and_then(|row| row.record.clone())
+        else {
+            return;
+        };
+        match RtcAdapter::select(record, self.rtc.snapshot_ref().generation.wrapping_add(1)) {
+            Ok(candidate) => {
+                self.session.stage_selection(candidate);
+                self.status = "Verifying RTC session…".into();
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        self.session
+            .detach(&mut self.rtc, &mut self.log, self.selected.as_ref());
+        self.rtc.disconnect();
+        self.log.observe_rtc(self.rtc.snapshot_ref(), None);
+        self.selected = None;
+        self.observation = None;
+        self.observed_remote = None;
+        self.graph = ClientModel::default();
+        self.log.observe_pipewire(self.graph.snapshot());
+        if self.edit.take().is_some() {
+            self.status = "Edit cancelled.".into();
+        }
+        self.finish_write();
+    }
+
+    fn submit(&mut self, command: RtcCommand) -> Result<RtcRequest, String> {
+        self.session
+            .submit(
+                &mut self.rtc,
+                &mut self.log,
+                self.selected.as_ref(),
+                command,
+                None,
+                false,
+            )
+            .map_err(|error| match error {
+                SubmitError::Admission(detail) | SubmitError::NotSent(detail) => detail,
+            })
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(result) = self.discovery.as_ref().and_then(RtcDiscovery::poll) {
+            self.discovery = None;
+            match result {
+                Ok(entries) => {
+                    self.entries = entries;
+                    self.session_row = self.session_row.min(self.entries.len().saturating_sub(1));
+                    self.status.clear();
+                }
+                Err(error) => self.error(error),
+            }
+            changed = true;
+        }
+        if let Some(result) = self.session.poll_selection() {
+            match result {
+                Ok((adapter, selected)) => {
+                    self.disconnect();
+                    self.rtc.connect();
+                    self.session.active = Some(adapter);
+                    self.selected = Some(selected);
+                    self.log
+                        .observe_rtc(self.rtc.snapshot_ref(), self.selected.as_ref());
+                    self.status.clear();
+                    if let Err(error) = self.submit(RtcCommand::Status) {
+                        self.error(error);
+                    }
+                }
+                Err(entry) => self.error(entry.detail),
+            }
+            changed = true;
+        }
+        let events = self.session.poll(self.rtc.snapshot_ref().generation);
+        changed |= !events.is_empty();
+        let mut verified = false;
+        for event in events {
+            self.log
+                .apply_rtc(&mut self.rtc, event, self.selected.as_ref());
+            verified |= matches!(
+                self.rtc.snapshot_ref().last.as_ref(),
+                Some(RtcLastOutcome::Accepted {
+                    result: RtcResult::Status { .. },
+                    ..
+                })
+            );
+        }
+        if let Some(selected) = &self.selected
+            && self.rtc.snapshot_ref().fresh_status
+            && self.observed_remote.is_none()
+        {
+            let remote = selected.record.remote.clone();
+            self.observed_remote = Some(remote.clone());
+            match NativeAdapter::start(Arc::new(|| {}), remote) {
+                Ok(adapter) => self.observation = Some(adapter),
+                Err(error) => self.error(error),
+            }
+            changed = true;
+        }
+        if verified
+            && self.rtc.snapshot_ref().fresh_status
+            && let Some(target) = &self.target
+            && let Err(error) = self.submit(RtcCommand::Properties {
+                graph: target.graph.clone(),
+            })
+        {
+            self.error(error);
+        }
+        if let Some(adapter) = self.observation.as_mut() {
+            let events = adapter.poll();
+            changed |= !events.is_empty();
+            for event in events {
+                self.graph.reduce_event(event);
+            }
+            self.log.observe_pipewire(self.graph.snapshot());
+            if let Some(target) = &self.target {
+                // Selected inspector metadata supplies the exact advertised scalar constraints.
+                let mut nodes = self
+                    .graph
+                    .snapshot()
+                    .nodes
+                    .iter()
+                    .filter(|node| node.name == target.graph);
+                let inspector = nodes
+                    .next()
+                    .and_then(|node| node.identity)
+                    .filter(|_| nodes.next().is_none());
+                if let Err(error) = adapter.configure(AdapterConfiguration {
+                    selected_inspector: inspector,
+                    ..Default::default()
+                }) && self.status != error
+                {
+                    self.error(error);
+                    changed = true;
+                }
+            }
+        }
+        if !self.rtc.snapshot_ref().connected && self.selected.is_some() {
+            self.disconnect();
+            return true;
+        }
+        changed | self.finish_check() | self.finish_write()
+    }
+
+    fn matches(&self) -> bool {
+        let instrument_matches = self
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.instrument.as_deref())
+            .is_none_or(|id| {
+                self.session
+                    .active
+                    .as_ref()
+                    .and_then(RtcAdapter::instrument_definition)
+                    .is_some_and(|definition| {
+                        definition.is_ok_and(|definition| definition.id() == id)
+                    })
+            });
+        instrument_matches
+            && graph_session_matches(
+                self.binding.as_ref(),
+                self.selected.as_ref(),
+                self.rtc.snapshot_ref(),
+                self.observed_remote.as_deref(),
+                self.graph.snapshot(),
+            )
+    }
+
+    fn stage(&self, text: &str) -> Result<RtcPropertyDrafts, String> {
+        let target = self.target.as_ref().ok_or("No edit target configured")?;
+        let controls = rtc_graph_controls(self.graph.snapshot(), &target.graph)
+            .ok_or("Waiting for advertised graph properties")?;
+        let mut drafts = RtcPropertyDrafts::default();
+        drafts.reconcile(
+            &target.graph,
+            controls,
+            self.rtc.snapshot_ref(),
+            self.matches(),
+        );
+        drafts.stage_text(
+            &PropertyKey::Name(target.property.clone()),
+            text,
+            controls,
+            self.rtc.snapshot_ref(),
+        )?;
+        Ok(drafts)
+    }
+
+    fn confirm(&mut self, drafts: RtcPropertyDrafts) -> Result<(), String> {
+        let target = self.target.as_ref().ok_or("No edit target configured")?;
+        self.write_command(target, &drafts)?;
+        let request = self.submit(RtcCommand::Properties {
+            graph: target.graph.clone(),
+        })?;
+        self.edit = Some(Edit::Checking { request, drafts });
+        self.status = "Checking the current value…".into();
+        Ok(())
+    }
+
+    fn write_command(
+        &self,
+        target: &Target,
+        drafts: &RtcPropertyDrafts,
+    ) -> Result<RtcCommand, String> {
+        let controls = rtc_graph_controls(self.graph.snapshot(), &target.graph)
+            .ok_or("The graph's property metadata disappeared")?;
+        drafts.command(controls, self.rtc.snapshot_ref(), self.matches())
+    }
+
+    fn finish_check(&mut self) -> bool {
+        let Some(Edit::Checking { request, .. }) = &self.edit else {
+            return false;
+        };
+        if self.rtc.snapshot_ref().pending.as_ref() == Some(request) {
+            return false;
+        }
+        let Some(Edit::Checking { request, drafts }) = self.edit.take() else {
+            unreachable!("edit was awaiting a read");
+        };
+        if !matches!(
+            self.outcome(&request),
+            Some(RtcLastOutcome::Accepted {
+                result: RtcResult::Properties { .. },
+                ..
+            }),
+        ) {
+            self.error("Could not verify the current value. Edit cancelled.".into());
+            return true;
+        }
+        let result = (|| {
+            let target = self.target.as_ref().expect("an edit has a target");
+            let command = self.write_command(target, &drafts)?;
+            let RtcCommand::PropertiesSet { values, .. } = &command else {
+                unreachable!("scalar drafts produce PropertiesSet");
+            };
+            let expected = values[&target.property].clone();
+            let request = self.submit(command)?;
+            self.write = Some(Write {
+                request,
+                expected,
+                reading_back: false,
+            });
+            Ok::<(), String>(())
+        })();
+        match result {
+            Ok(()) => self.status = "Write submitted. Waiting for RTC reply…".into(),
+            Err(error) => self.error(error),
+        }
+        true
+    }
+
+    fn outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
+        self.rtc
+            .snapshot_ref()
+            .history
+            .iter()
+            .rev()
+            .find(|entry| match entry {
+                RtcLastOutcome::Accepted {
+                    request: recorded, ..
+                }
+                | RtcLastOutcome::Rejected {
+                    request: recorded, ..
+                }
+                | RtcLastOutcome::Unknown {
+                    request: recorded, ..
+                } => recorded == request,
+            })
+    }
+
+    fn finish_write(&mut self) -> bool {
+        let Some(mut write) = self.write.take() else {
+            return false;
+        };
+        let rtc = self.rtc.snapshot_ref();
+        if rtc.pending.as_ref() == Some(&write.request) {
+            self.write = Some(write);
+            return false;
+        }
+        self.status = match self.outcome(&write.request) {
+            Some(RtcLastOutcome::Accepted {
+                result: RtcResult::Properties { graph, values },
+                ..
+            }) if write.reading_back => {
+                let target = self.target.as_ref().expect("a write has a target");
+                let readback = (graph == &target.graph)
+                    .then(|| values.get(&target.property))
+                    .flatten();
+                if readback == Some(&write.expected) {
+                    format!("Readback confirmed {}", write.expected.value_text())
+                } else {
+                    format!("Readback differs from {}", write.expected.value_text())
+                }
+            }
+            Some(RtcLastOutcome::Accepted { .. }) if !write.reading_back => {
+                if self.matches() {
+                    let target = self.target.as_ref().expect("a write has a target");
+                    match self.submit(RtcCommand::Properties {
+                        graph: target.graph.clone(),
+                    }) {
+                        Ok(request) => {
+                            write.request = request;
+                            write.reading_back = true;
+                            self.write = Some(write);
+                            "Write acknowledged. Reading back…".into()
+                        }
+                        Err(error) => format!("Write acknowledged. Readback unavailable — {error}"),
+                    }
+                } else {
+                    "Write acknowledged. Readback unavailable".into()
+                }
+            }
+            _ if write.reading_back => "Write acknowledged. Readback unavailable".into(),
+            Some(RtcLastOutcome::Rejected {
+                accepted: false,
+                rejection,
+                ..
+            }) => rejection.message.clone(),
+            Some(RtcLastOutcome::Rejected { rejection, .. }) => {
+                format!("Write outcome unknown. {}", rejection.message)
+            }
+            _ => "Write outcome unknown. Reconnect and read the value.".into(),
+        };
+        true
+    }
+
+    pub fn key(&mut self, key: KeyCode) -> bool {
+        match self.edit.take() {
+            Some(Edit::Input(mut text)) => {
+                match key {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => match self.stage(&text) {
+                        Ok(drafts) => self.edit = Some(Edit::Confirm(drafts)),
+                        Err(error) => {
+                            self.error(error);
+                            self.edit = Some(Edit::Input(text));
+                        }
+                    },
+                    key => {
+                        match key {
+                            KeyCode::Char(character) if text.len() < 256 => text.push(character),
+                            KeyCode::Backspace => {
+                                text.pop();
+                            }
+                            _ => {}
+                        }
+                        self.edit = Some(Edit::Input(text));
+                    }
+                }
+                return false;
+            }
+            Some(Edit::Confirm(drafts)) => {
+                match key {
+                    KeyCode::Char('y') => {
+                        if let Err(error) = self.confirm(drafts) {
+                            self.error(error);
+                        }
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {}
+                    _ => self.edit = Some(Edit::Confirm(drafts)),
+                }
+                return false;
+            }
+            Some(check @ Edit::Checking { .. }) => match key {
+                KeyCode::Esc => self.status = "Edit cancelled.".into(),
+                KeyCode::Char('d') => self.disconnect(),
+                KeyCode::Char('q') => return true,
+                _ => self.edit = Some(check),
+            },
+            None => {}
+        }
+        match key {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('d') => self.disconnect(),
+            KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
+                if let Err(error) = self.submit(RtcCommand::Status) {
+                    self.error(error);
+                }
+            }
+            KeyCode::Char('e') if self.target.is_some() && self.write.is_none() && !self.busy() => {
+                if self.matches() {
+                    self.status.clear();
+                    self.edit = Some(Edit::Input(String::new()));
+                } else {
+                    self.error(
+                        "Attach to the configured RTC and wait for its status and graph.".into(),
+                    );
+                }
+            }
+            KeyCode::Enter if self.focus == Focus::Sessions => self.select(),
+            KeyCode::Tab => {
+                self.focus = if self.focus == Focus::Sessions {
+                    Focus::Graph
+                } else {
+                    Focus::Sessions
+                };
+            }
+            KeyCode::Up | KeyCode::Down => {
+                let (row, count) = if self.focus == Focus::Sessions {
+                    (&mut self.session_row, self.entries.len())
+                } else {
+                    (&mut self.node_row, self.graph.snapshot().nodes.len())
+                };
+                *row = if key == KeyCode::Up {
+                    row.saturating_sub(1)
+                } else {
+                    (*row + 1).min(count.saturating_sub(1))
+                };
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests;

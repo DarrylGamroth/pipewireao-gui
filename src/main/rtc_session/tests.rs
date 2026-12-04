@@ -324,7 +324,7 @@ fn offset_action_revalidates_binding_session_and_generation_before_staging_or_su
             before,
             "case {case}: rejection must not submit"
         );
-        assert!(app.rtc_adapter.is_none());
+        assert!(app.rtc_session.active.is_none());
         assert!(!cache.exists(), "case {case}: rejection must not stage");
     }
     let (mut app, binding) = ready_app();
@@ -385,7 +385,7 @@ fn offset_action_revalidates_binding_session_and_generation_before_staging_or_su
 #[test]
 fn admitted_live_offset_preserves_verified_edit_access_while_native_request_is_pending() {
     let (mut app, binding) = ready_app();
-    app.rtc_adapter = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(
+    app.rtc_session.active = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(
         app.rtc_model.snapshot().generation,
     ));
     let generation = app.rtc_model.snapshot().generation;
@@ -446,7 +446,7 @@ fn open_transaction_reveals_workspace_without_contacting_rtc() {
     assert!(app.panel_visible(&tab));
     assert_eq!(app.active_settings_target(), Some(tab.clone()));
     assert!(!tab.has_settings());
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), before);
 }
 
@@ -1023,7 +1023,7 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
                 }
                 adapter.queue_test_event(event);
             }
-            app.rtc_adapter = Some(adapter);
+            app.rtc_session.active = Some(adapter);
             if switch {
                 let mut next = app.rtc_selected_session.clone().unwrap();
                 next.record.session_id = "87654321-4321-4321-4321-cba987654321".into();
@@ -1044,7 +1044,7 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
                 );
             } else {
                 app.disconnect();
-                assert!(app.rtc_adapter.is_none());
+                assert!(app.rtc_session.active.is_none());
             }
             let snapshot = app.rtc_model.snapshot();
             assert!(!snapshot.fresh_status);
@@ -1097,13 +1097,13 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
 fn failed_candidate_preserves_active_session_and_pending_request() {
     let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
     app.rtc_model.connect_generation(7);
-    app.rtc_adapter = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(7));
+    app.rtc_session.active = Some(crate::rtc_adapter::RtcAdapter::pending_test_adapter(7));
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
     let before = app.rtc_model.snapshot();
     app.stage_rtc_selection(crate::rtc_adapter::RtcAdapter::start("\0".into(), 8), None);
-    assert!(app.pending_rtc_adapter.is_some());
+    assert!(app.rtc_session.selecting());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while app.pending_rtc_adapter.is_some() {
+    while app.rtc_session.selecting() {
         app.poll_pending_rtc_selection();
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1113,6 +1113,6 @@ fn failed_candidate_preserves_active_session_and_pending_request() {
         app.rtc_model.snapshot_ref().pending.as_ref(),
         Some(&request)
     );
-    assert!(app.rtc_adapter.is_some());
+    assert!(app.rtc_session.active.is_some());
     assert!(app.rtc_discovery_error.is_some());
 }

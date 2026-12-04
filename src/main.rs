@@ -37,7 +37,7 @@ mod navigation;
 mod panel_settings;
 #[path = "main/port_observation.rs"]
 mod port_observation;
-use pipewireao_gui_native::rtc_adapter;
+use pipewireao_gui_native::{rtc_adapter, rtc_session::NativeRtcSession};
 #[path = "main/rtc_session.rs"]
 mod rtc_session;
 #[path = "main/rtc_updates.rs"]
@@ -122,8 +122,7 @@ fn main() -> eframe::Result {
 struct PipeWireAoApp {
     wayland: bool,
     adapter: Option<NativeAdapter>,
-    rtc_adapter: Option<rtc_adapter::RtcAdapter>,
-    pending_rtc_adapter: Option<rtc_adapter::RtcAdapter>,
+    rtc_session: NativeRtcSession,
     last_rtc_session: Option<pipewireao_gui::rtc::RtcSessionRecord>,
     artifact_import: artifacts::ArtifactImport,
     simulator_client: simulator::SimulatorClient,
@@ -192,7 +191,8 @@ impl PipeWireAoApp {
             return Some(Duration::from_millis(50));
         }
         let rtc = self
-            .rtc_adapter
+            .rtc_session
+            .active
             .as_ref()
             .map(|_| Duration::from_millis(250));
         let discovery = (self.rtc_auto_select && !self.panel_preview)
@@ -232,8 +232,7 @@ impl PipeWireAoApp {
         let mut app = Self {
             wayland: false,
             adapter: None,
-            rtc_adapter: None,
-            pending_rtc_adapter: None,
+            rtc_session: NativeRtcSession::default(),
             last_rtc_session: None,
             artifact_import: artifacts::ArtifactImport::new(config.document.parameters().to_vec()),
             simulator_client: simulator::SimulatorClient::default(),
@@ -645,19 +644,15 @@ impl PipeWireAoApp {
     }
 
     fn graph_session_matches(&self) -> bool {
-        let rtc = self.rtc_model.snapshot();
         !self.panel_preview
-            && rtc.connected
-            && rtc.fresh_status
-            && self.rtc_selected_session.as_ref().is_some_and(|selected| {
-                self.session_binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.label == selected.record.label)
-                    && rtc.session_id.as_deref() == Some(selected.record.session_id.as_str())
-                    && self.rtc_graph_remote.as_deref() == Some(selected.record.remote.as_str())
-                    && self.remote == selected.record.remote
-                    && self.client_model.snapshot().connection_status == ConnectionStatus::Connected
-            })
+            && self.rtc_graph_remote.as_deref() == Some(self.remote.as_str())
+            && pipewireao_gui_native::rtc_session::graph_session_matches(
+                self.session_binding.as_ref(),
+                self.rtc_selected_session.as_ref(),
+                self.rtc_model.snapshot_ref(),
+                self.rtc_graph_remote.as_deref(),
+                self.client_model.snapshot(),
+            )
     }
 
     fn show_dock_area(&mut self, ui: &mut egui::Ui) {

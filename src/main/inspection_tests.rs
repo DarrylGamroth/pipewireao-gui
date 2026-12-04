@@ -42,7 +42,7 @@ fn select_shwfs(harness: &mut Harness<'_, PipeWireAoApp>) {
 fn assert_preview_is_inert(app: &PipeWireAoApp) {
     assert!(app.panel_preview);
     assert!(app.adapter.is_none());
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), Default::default());
 }
 

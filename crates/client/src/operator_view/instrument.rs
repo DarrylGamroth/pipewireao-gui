@@ -315,6 +315,12 @@ pub(super) fn extract_bindings(
 }
 
 impl InstrumentDefinition {
+    /// Scientific instrument identity declared by the owner.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.document.id
+    }
+
     /// Exact owner-published UTF-8 JSON, preserved after bounded validation.
     #[must_use]
     pub fn exact_json(&self) -> &str {

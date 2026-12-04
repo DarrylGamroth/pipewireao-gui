@@ -134,7 +134,7 @@ fn disconnect_or_intervening_selection_cancels_deferred_replacement_reconnect() 
             app.simulator_client.reconnect.is_some(),
             "discovery must finish before selection"
         );
-        assert!(app.rtc_adapter.is_none());
+        assert!(app.rtc_session.active.is_none());
         match change {
             0 => app.disconnect_rtc(),
             1 => app.rtc_selection_pending = Some("intervening-selection".into()),
@@ -145,7 +145,7 @@ fn disconnect_or_intervening_selection_cancels_deferred_replacement_reconnect() 
         app.rtc_discovery = None;
         app.finish_simulator_reconnect();
         assert!(app.simulator_client.reconnect.is_none());
-        assert!(app.rtc_adapter.is_none());
+        assert!(app.rtc_session.active.is_none());
         assert!(!app.rtc_attach_pending);
         assert!(app.rtc_selected_session.is_none());
     }

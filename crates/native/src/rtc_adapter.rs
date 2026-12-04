@@ -226,6 +226,23 @@ struct QueuedRequest {
     // Drop the immutable artifact before releasing native operation admission.
     admission: Option<Admission>,
 }
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestRtcPeer {
+    receiver: mpsc::Receiver<QueuedRequest>,
+    sender: mpsc::SyncSender<RtcEvent>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestRtcPeer {
+    pub fn take_request(&self) -> Option<RtcRequest> {
+        self.receiver.try_recv().ok().map(|queued| queued.request)
+    }
+
+    pub fn send(&self, event: RtcEvent) {
+        self.sender.try_send(event).expect("empty test event slot");
+    }
+}
+
 impl RtcAdapter {
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)] // Used by the bridge binary's host tests.
@@ -244,20 +261,23 @@ impl RtcAdapter {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_test_adapter(generation: u64) -> Self {
-        let (requests, receiver) = mpsc::sync_channel(1);
-        let (_, events) = mpsc::channel();
-        let (_, selection) = mpsc::channel();
-        // Keep the queued request until adapter retirement, without a native
-        // peer completing it. This exercises the actual GUI admission path.
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let worker = thread::spawn(move || {
+        let (mut adapter, peer) = Self::test_peer(generation);
+        let stopped = adapter.stop.clone();
+        adapter.worker = Some(thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(2));
             }
-            drop(receiver);
-        });
-        Self {
+            drop(peer);
+        }));
+        adapter
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_peer(generation: u64) -> (Self, TestRtcPeer) {
+        let (requests, receiver) = mpsc::sync_channel(1);
+        let (sender, events) = mpsc::sync_channel(1);
+        let (_, selection) = mpsc::channel();
+        let adapter = Self {
             generation,
             instrument: Arc::new(Mutex::new(None)),
             requests,
@@ -265,11 +285,13 @@ impl RtcAdapter {
             selection,
             busy: AtomicBool::new(false),
             ready: AtomicBool::new(true),
-            stop,
-            worker: Some(worker),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
             join_on_drop: false,
-        }
+        };
+        (adapter, TestRtcPeer { receiver, sender })
     }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn queue_test_event(&mut self, event: RtcEvent) {
         let (sender, receiver) = mpsc::sync_channel(1);

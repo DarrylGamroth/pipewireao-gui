@@ -199,7 +199,7 @@ fn tile_tab_click_retargets_settings_in_the_same_frame_but_hover_does_not() {
     let output = render(&mut app, &ctx, click(pos));
     assert_eq!(app.active_settings_target(), Some(calibrated));
     assert!(has_text(&output, "Layers"));
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     assert!(app.client_model.snapshot().observations.is_empty());
 }
 
@@ -217,7 +217,7 @@ fn detached_shape_control_keeps_its_local_editor_and_docked_settings_target() {
     let output = render(&mut app, &ctx, vec![]);
     assert!(has_text(&output, "Shape contributions"));
     assert!(has_text(&output, "Layers"));
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn settings_geometry_and_exact_focus_restore_without_connection_or_access() {
         restored.active_settings_target(),
         app.active_settings_target()
     );
-    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+    assert!(restored.adapter.is_none() && restored.rtc_session.active.is_none());
     assert!(!restored.direct_engineering_access);
 }
 
@@ -288,7 +288,7 @@ fn rtc_session_uses_the_shared_settings_shelf_at_its_persisted_width() {
         .expect("Session controls explanation is in Settings during preview");
     assert!(controls_message.x >= settings_heading.x);
     assert!(controls_message.y > settings_heading.y);
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), Default::default());
 }
 

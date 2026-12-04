@@ -1,0 +1,15 @@
+[package]
+name = "pipewireao-tui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+crossterm = "0.29"
+pipewireao-gui = { path = "../client" }
+pipewireao-gui-native = { path = "../native" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+[dev-dependencies]
+pipewireao-gui-native = { path = "../native", features = ["test-support"] }

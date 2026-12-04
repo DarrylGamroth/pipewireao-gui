@@ -54,7 +54,7 @@ name = "pipewireao-gui"
 path = "src/main.rs"
 
 [workspace]
-members = ["crates/client", "crates/native", "crates/bridge", "modules/bridge"]
-default-members = [".", "crates/client", "crates/native", "crates/bridge", "modules/bridge"]
+members = ["crates/client", "crates/native", "crates/bridge", "crates/tui", "modules/bridge"]
+default-members = [".", "crates/client", "crates/native", "crates/bridge", "crates/tui", "modules/bridge"]
 exclude = ["browser", "tools/browser-review"]
 resolver = "2"

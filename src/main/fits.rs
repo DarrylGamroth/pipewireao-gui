@@ -165,7 +165,7 @@ mod tests {
             texts.iter().any(|text| text == "3.5000e0"),
             "decoded matrix mean: {texts:?}"
         );
-        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+        assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
         assert!(app.client_model.snapshot().observations.is_empty());
         assert!(app.rtc_model.snapshot().pending.is_none());
         let mut presentation = app.fits_inspection.presentation();

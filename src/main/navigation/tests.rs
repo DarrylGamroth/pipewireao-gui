@@ -64,7 +64,7 @@ fn pyramid_and_configured_sensor_views_share_scientific_navigation() {
         &PanelTab::PyramidDifferentialSignalPreview
     ));
     assert!(!groups.iter().any(|group| group.title.contains("preview")));
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn differential_study_is_not_synthesized_without_configured_pyramid_pixels() {
             .iter()
             .all(|(tab, _)| tab != &PanelTab::PyramidDifferentialSignalPreview)
     );
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn yaml_can_add_another_sensor_and_mirror_without_rust_panel_definitions() {
         panel_row(&groups, &first).unwrap().id,
         panel_row(&groups, &second).unwrap().id
     );
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     assert!(app.client_model.snapshot().observations.is_empty());
 }
 
@@ -215,7 +215,7 @@ fn retired_layout_is_not_registered_or_revealed_by_navigation() {
         ]);
         assert!(!app.panel_visible(&tab));
         assert!(!contains_panel(&app.navigation_groups(), &tab));
-        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+        assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
         assert_eq!(app.client_model.snapshot().revision, before_client.revision);
         assert_eq!(
             app.client_model.snapshot().observations,
@@ -314,7 +314,7 @@ fn dock_tab_click_updates_tree_selection_without_rtc_requests() {
     let _ = context.run_test_ui(pointer_click(position), |ui| app.show_dock_area(ui));
     assert_eq!(app.navigation.selected(), Some(&PanelTab::RtcSession));
     assert_eq!(app.rtc_model.snapshot(), before_rtc);
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn workspace_actions_preserve_pending_rtc_and_view_state() {
             .collect::<Vec<_>>(),
         before_presentations
     );
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -513,7 +513,7 @@ fn navigator_click_opens_without_connecting_or_mutating_models() {
     let _ = context.run_test_ui(pointer_click(position), |ui| app.show_panel_navigation(ui));
     assert_eq!(app.navigation.selected(), Some(&tab));
     assert!(app.panel_visible(&tab));
-    assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     assert_eq!(app.client_model.snapshot().revision, before_client.revision);
     assert_eq!(
         app.client_model.snapshot().observations,
@@ -640,7 +640,7 @@ fn long_panel_titles_truncate_and_remain_clickable_at_narrow_widths() {
                     },
                 );
                 assert_eq!(app.active_settings_target(), Some(tab.clone()));
-                assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+                assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
                 assert_eq!(app.client_model.snapshot().revision, before_client.revision);
                 assert_eq!(
                     app.client_model.snapshot().observations,

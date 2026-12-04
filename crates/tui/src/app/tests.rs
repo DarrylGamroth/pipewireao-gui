@@ -1,0 +1,312 @@
+use super::*;
+use pipewireao_gui::{
+    client::{
+        AdapterEvent, ConnectionGeneration, ConnectionStatus, GraphSnapshot, IntegerConstraint,
+        IntegerStorage, NodeIdentity, NodeSnapshot, PropInfoSnapshot, PropertyRole, PropertyShape,
+        SourceControlObservation,
+    },
+    rtc::{RtcEvent, RtcOutcome, RtcReply, RtcSessionLifecycle, RtcSessionRecord, RtcState},
+};
+use pipewireao_gui_native::rtc_adapter::TestRtcPeer;
+use ratatui::{Terminal, backend::TestBackend};
+
+const GRAPH: &str = "fixture-graph";
+const PROPERTY: &str = "filter:count";
+
+fn app() -> (App, TestRtcPeer) {
+    let mut app = App::new(
+        Some(SessionBinding {
+            label: "fixture".into(),
+            graphs: vec![GRAPH.into()],
+            instrument: None,
+            correction_loops: Vec::new(),
+        }),
+        Some(Target {
+            graph: GRAPH.into(),
+            property: PROPERTY.into(),
+        }),
+    );
+    app.selected = Some(RtcSelectedSession {
+        record: RtcSessionRecord {
+            label: "fixture".into(),
+            session_id: "fixture-id".into(),
+            owner_pid: 5,
+            incarnation: 7,
+            remote: "fixture-remote".into(),
+            node_name: "fixture-session".into(),
+        },
+        global_id: 10,
+        object_serial: 42,
+        query_token: 12,
+        lifecycle: RtcSessionLifecycle::Running,
+    });
+    let (adapter, peer) = RtcAdapter::test_peer(app.rtc.connect());
+    app.session.active = Some(adapter);
+    app.observed_remote = Some("fixture-remote".into());
+    update_graph(&mut app, 1);
+    app.submit(RtcCommand::Status).unwrap();
+    let request = peer.take_request().unwrap();
+    reply(
+        &peer,
+        request,
+        RtcResult::Status {
+            lifecycle_state: RtcState::Running,
+            running: true,
+            owned_nodes: 1,
+            owned_links: 0,
+            discarded_buffers: 0,
+        },
+    );
+    assert!(app.poll());
+    assert_properties(&peer, 2);
+    assert!(app.poll());
+    (app, peer)
+}
+
+fn update_graph(app: &mut App, revision: u64) {
+    let generation = ConnectionGeneration(1);
+    let source = NodeIdentity::with_object_serial(generation, 12, Some(23));
+    app.graph.reduce_event(AdapterEvent::Graph {
+        generation,
+        revision,
+        snapshot: GraphSnapshot {
+            connection_status: ConnectionStatus::Connected,
+            nodes: vec![NodeSnapshot {
+                identity: Some(source),
+                has_controls: true,
+                name: GRAPH.into(),
+                ..Default::default()
+            }],
+            controls: vec![SourceControlObservation {
+                source,
+                prop_info_revision: revision,
+                properties: vec![PropInfoSnapshot {
+                    key: PropertyKey::Name(PROPERTY.into()),
+                    name: PROPERTY.into(),
+                    display_name: None,
+                    description: None,
+                    group: None,
+                    visibility: None,
+                    shape: PropertyShape::Integer {
+                        storage: IntegerStorage::Int,
+                        constraint: IntegerConstraint {
+                            default: 2,
+                            minimum: Some(0),
+                            maximum: Some(8),
+                            step: Some(2),
+                        },
+                    },
+                    writable: true,
+                    role: PropertyRole::Value,
+                }],
+                props: None,
+                diagnostic: None,
+            }],
+            ..Default::default()
+        },
+    });
+}
+
+fn reply(peer: &TestRtcPeer, request: RtcRequest, result: RtcResult) {
+    peer.send(RtcEvent::Reply {
+        generation: request.generation,
+        reply: RtcReply {
+            accepted: Some(true),
+            id: request.id,
+            session_id: Some("fixture-id".into()),
+            state: Some(RtcState::Running),
+            response: Ok((
+                if request.command.is_mutation() {
+                    RtcOutcome::Submitted
+                } else {
+                    RtcOutcome::Observed
+                },
+                result,
+            )),
+        },
+    });
+}
+
+fn assert_properties(peer: &TestRtcPeer, value: i32) {
+    let request = peer.take_request().expect("a Properties query");
+    assert_eq!(
+        request.command,
+        RtcCommand::Properties {
+            graph: GRAPH.into()
+        }
+    );
+    reply(
+        peer,
+        request,
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [(PROPERTY.into(), RtcScalar::Int(value))].into(),
+        },
+    );
+}
+
+fn stage(app: &mut App, peer: &TestRtcPeer) {
+    app.key(KeyCode::Char('e'));
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    assert!(matches!(app.edit, Some(Edit::Confirm(_))), "{}", app.status);
+    assert!(peer.take_request().is_none());
+}
+
+fn request_write(app: &mut App, peer: &TestRtcPeer) -> RtcRequest {
+    stage(app, peer);
+    app.key(KeyCode::Char('y'));
+    assert_properties(peer, 2);
+    app.poll();
+    let write = peer
+        .take_request()
+        .expect("write after the current value was checked");
+    assert_eq!(
+        write.command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
+        }
+    );
+    write
+}
+
+#[test]
+fn scalar_write_is_confirmed_and_retains_queued_readback_on_disconnect() {
+    let (mut app, peer) = app();
+    let request = request_write(&mut app, &peer);
+    reply(
+        &peer,
+        request,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    assert!(app.status.contains("Reading back"));
+    assert_properties(&peer, 4);
+    app.key(KeyCode::Char('d'));
+    assert_eq!(app.status, "Readback confirmed 4");
+    assert!(!app.rtc.snapshot_ref().connected);
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn loss_after_submission_leaves_an_unknown_outcome_without_replay() {
+    let (mut app, peer) = app();
+    let request = request_write(&mut app, &peer);
+    peer.send(RtcEvent::ConnectionLost {
+        generation: request.generation,
+        detail: "fixture disconnected".into(),
+    });
+    app.poll();
+    assert!(app.status.starts_with("Write outcome unknown"));
+    assert!(matches!(
+        app.outcome(&request),
+        Some(RtcLastOutcome::Unknown { .. })
+    ));
+    assert!(!app.poll());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn queued_write_ack_is_preserved_when_readback_cannot_start() {
+    let (mut app, peer) = app();
+    let request = request_write(&mut app, &peer);
+    reply(
+        &peer,
+        request.clone(),
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.disconnect();
+    assert_eq!(app.status, "Write acknowledged. Readback unavailable");
+    assert!(matches!(
+        app.outcome(&request),
+        Some(RtcLastOutcome::Accepted { .. })
+    ));
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn changed_value_or_metadata_cancels_confirmation() {
+    let (mut app, peer) = app();
+    stage(&mut app, &peer);
+    app.key(KeyCode::Char('y'));
+    assert_properties(&peer, 6);
+    app.poll();
+    assert!(app.status.contains("changed"), "{}", app.status);
+    assert!(peer.take_request().is_none());
+
+    stage(&mut app, &peer);
+    update_graph(&mut app, 2);
+    app.key(KeyCode::Char('y'));
+    assert!(app.edit.is_none());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn disabled_edit_invalid_value_and_cancel_never_submit() {
+    let (mut app, peer) = app();
+    app.key(KeyCode::Char('e'));
+    app.key(KeyCode::Char('3'));
+    app.key(KeyCode::Enter);
+    assert!(matches!(app.edit, Some(Edit::Input(_))));
+    app.key(KeyCode::Backspace);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('n'));
+    assert!(app.edit.is_none());
+
+    stage(&mut app, &peer);
+    app.key(KeyCode::Char('y'));
+    assert_properties(&peer, 2);
+    app.key(KeyCode::Esc);
+    app.poll();
+    assert!(peer.take_request().is_none());
+    app.disconnect();
+    app.key(KeyCode::Char('e'));
+    assert!(app.edit.is_none());
+}
+
+#[test]
+fn terminal_renders_shared_event_log_and_tracks_graph_focus() {
+    let (mut app, peer) = app();
+    app.log.error("GUI", "fixture message");
+    app.key(KeyCode::Tab);
+    app.key(KeyCode::Down);
+    assert!(app.focus == Focus::Graph);
+    assert_eq!(app.node_row, 0);
+    let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
+    let mut render = |app: &App| {
+        let frame = terminal
+            .draw(|frame| crate::view::draw(frame, app))
+            .unwrap();
+        frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let screen = render(&app);
+    for text in [
+        "RTC fixture",
+        "Running",
+        "Event log",
+        "fixture message",
+        GRAPH,
+        PROPERTY,
+    ] {
+        assert!(screen.contains(text), "{text}");
+    }
+    stage(&mut app, &peer);
+    assert!(render(&app).contains("y Submit"));
+    app.key(KeyCode::Char('y'));
+    assert!(render(&app).contains("Checking the current value"));
+}

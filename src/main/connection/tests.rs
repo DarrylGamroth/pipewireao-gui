@@ -97,7 +97,7 @@ fn connection_action_is_visible_in_preview_and_disconnected_mode() {
         assert_eq!(app.panel_preview, preview);
         assert_eq!(app.rtc_model.snapshot(), before_rtc);
         assert_eq!(app.client_model.snapshot().revision, before_client.revision);
-        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+        assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     }
 }
 
@@ -158,7 +158,7 @@ fn opening_and_cancelling_either_dialog_preserves_preview_and_models() {
                     .collect::<Vec<_>>(),
                 presentations
             );
-            assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+            assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
             assert!(!app.direct_engineering_access);
         }
     }
@@ -188,7 +188,7 @@ fn escape_dismisses_without_attaching_and_preserves_pending_request() {
     );
     assert!(app.connection_dialog.is_none());
     assert_eq!(app.rtc_model.snapshot(), before);
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn blank_connection_does_not_leave_preview() {
     let mut app = app(true);
     app.connect_session("  ".into());
     assert!(app.panel_preview);
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert!(app.rtc_model.snapshot().pending.is_none());
 }
 
@@ -252,7 +252,7 @@ fn dialog_button_explicitly_connects_without_a_lifecycle_request() {
         |ui| app.show_connection_dialog(ui),
     );
     assert!(app.panel_preview);
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
     let button = text_position(&output, "Connect to session");
     let _ = context.run_test_ui(click(button), |ui| app.show_connection_dialog(ui));
@@ -362,7 +362,7 @@ fn selected_endpoint_does_not_claim_a_live_rtc_connection() {
                 "RTC endpoint selected · status required"
             }
         );
-        assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+        assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
     }
 }
 
@@ -382,7 +382,7 @@ fn pipewire_dialog_connects_only_the_observer_on_explicit_click() {
     assert!(!app.panel_preview);
     assert!(app.adapter.is_some());
     assert!(app.connection_dialog.is_none());
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), before_rtc);
     assert!(!app.direct_engineering_access);
     app.disconnect();

@@ -1,5 +1,5 @@
 [alias]
-fmt-project = "fmt --package pipewireao-gui --package pipewireao-gui-desktop --package pipewireao-gui-native --package pipewireao-bridge --package pipewireao-module-protocol-web"
+fmt-project = "fmt --package pipewireao-gui --package pipewireao-gui-desktop --package pipewireao-gui-native --package pipewireao-bridge --package pipewireao-module-protocol-web --package pipewireao-tui"
 check-wasm = "check -p pipewireao-gui --lib --target wasm32-unknown-unknown"
 check-browser = "check --manifest-path tools/browser-review/Cargo.toml --target wasm32-unknown-unknown"
 check-browser-live = "check --manifest-path browser/Cargo.toml --target wasm32-unknown-unknown"

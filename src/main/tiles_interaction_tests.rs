@@ -26,7 +26,7 @@ fn native_graph_renders_without_connecting_or_preview_data() {
     );
     assert!(harness.state().tiles_workspace.is_some());
     assert!(!harness.state().panel_preview);
-    assert!(harness.state().adapter.is_none() && harness.state().rtc_adapter.is_none());
+    assert!(harness.state().adapter.is_none() && harness.state().rtc_session.active.is_none());
     assert!(harness.state().client_model.snapshot().nodes.is_empty());
     harness.state_mut().reveal_panel(PanelTab::RtcSession);
     harness.run_steps(4);
@@ -80,7 +80,7 @@ fn assert_inert(app: &PipeWireAoApp) {
     assert!(app.panel_preview);
     assert!(app.tiles_workspace.is_some());
     assert!(app.adapter.is_none());
-    assert!(app.rtc_adapter.is_none());
+    assert!(app.rtc_session.active.is_none());
     assert_eq!(app.rtc_model.snapshot(), Default::default());
 }
 

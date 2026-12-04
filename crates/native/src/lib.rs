@@ -11,6 +11,7 @@ pub mod native_property;
 pub mod native_rtc;
 pub mod pipewire_worker;
 pub mod rtc_adapter;
+pub mod rtc_session;
 
 #[cfg(test)]
 mod test_ui;

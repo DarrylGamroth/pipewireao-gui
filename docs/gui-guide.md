@@ -2,6 +2,31 @@
 
 Copy an example from [config/](../config/) and use source selectors advertised by your graph.
 
+## Terminal client
+
+The Ratatui prototype attaches to a local RTC and shows its status, the
+PipeWire nodes and ports, and the Event log.
+
+```sh
+cargo run --locked -p pipewireao-tui
+```
+
+Use the arrow keys to select a session and Enter to attach. Tab moves
+between sessions and nodes. Press `r` to discover sessions again, `s`
+to refresh RTC status, and `d` to disconnect.
+
+Editing is opt-in for one scalar on a graph declared under `session.graphs`
+in the view configuration.
+
+```sh
+cargo run --locked -p pipewireao-tui -- --view-config views.yaml --edit GRAPH NODE:PROPERTY
+```
+
+Press `e` to enter a value, Enter to stage it, and `y` to confirm. The
+client checks the current value before submitting and reads it back after
+the RTC acknowledges the write. If the connection drops before the reply,
+reconnect and read the value to resolve the outcome.
+
 ## Operator-view configuration
 
 Load a view file from **File > Open view configuration…** or provide

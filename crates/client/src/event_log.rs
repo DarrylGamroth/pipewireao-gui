@@ -13,15 +13,15 @@ use crate::{
 const MAX_ENTRIES: usize = 256;
 const ROW_HEIGHT: f32 = 28.0;
 
-struct Entry {
-    timestamp: String,
-    source: &'static str,
-    message: String,
-    error: bool,
+pub struct EventLogEntry {
+    pub timestamp: String,
+    pub source: &'static str,
+    pub message: String,
+    pub error: bool,
 }
 
 pub struct EventLog {
-    entries: VecDeque<Entry>,
+    entries: VecDeque<EventLogEntry>,
     pipewire: (ConnectionStatus, Option<ConnectionGeneration>),
     pipewire_error: Option<String>,
     rtc_connection: Option<(u64, String)>,
@@ -45,6 +45,10 @@ impl Default for EventLog {
 }
 
 impl EventLog {
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &EventLogEntry> + ExactSizeIterator {
+        self.entries.iter()
+    }
+
     pub fn observe_pipewire(&mut self, snapshot: &ClientSnapshot) {
         let status = snapshot.connection_status;
         let connection = (status, snapshot.connection_generation);
@@ -184,7 +188,7 @@ impl EventLog {
         if self.entries.len() == MAX_ENTRIES {
             self.entries.pop_front();
         }
-        self.entries.push_back(Entry {
+        self.entries.push_back(EventLogEntry {
             timestamp,
             source,
             message: message.into(),
@@ -240,7 +244,7 @@ impl EventLog {
     }
 }
 
-struct EventTable<'a>(&'a VecDeque<Entry>);
+struct EventTable<'a>(&'a VecDeque<EventLogEntry>);
 
 impl TableDelegate for EventTable<'_> {
     fn header_cell_ui(&mut self, ui: &mut egui::Ui, cell: &HeaderCellInfo) {

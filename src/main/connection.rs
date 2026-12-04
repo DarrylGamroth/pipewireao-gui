@@ -109,7 +109,7 @@ impl PipeWireAoApp {
         })
         .is_some();
         if !keep_open {
-            self.pending_rtc_adapter = None;
+            self.rtc_session.cancel_selection();
             self.rtc_attach_pending = false;
             self.rtc_selection_pending = None;
             self.connection_dialog = None;

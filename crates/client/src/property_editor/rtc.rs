@@ -3,11 +3,23 @@
 use std::collections::BTreeMap;
 
 use crate::client::{
-    DraftSubmissionState, FloatStorage, IntegerStorage, NodeIdentity, ObservedPropertyValue,
-    PropInfoSnapshot, PropertyDraft, PropertyKey, PropertyRole, PropertyShape, PropertyValue,
-    SourceControlSnapshot,
+    ClientSnapshot, DraftSubmissionState, FloatStorage, IntegerStorage, NodeIdentity,
+    ObservedPropertyValue, PropInfoSnapshot, PropertyDraft, PropertyKey, PropertyRole,
+    PropertyShape, PropertyValue, SourceControlSnapshot,
 };
 use crate::rtc::{RtcCommand, RtcScalar, RtcSnapshot};
+
+pub fn rtc_graph_controls<'a>(
+    client: &'a ClientSnapshot,
+    graph: &str,
+) -> Option<&'a SourceControlSnapshot> {
+    let mut nodes = client.nodes.iter().filter(|node| node.name == graph);
+    let node = nodes.next()?;
+    if nodes.next().is_some() {
+        return None;
+    }
+    client.controls_for(node.identity?)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Binding {
@@ -42,7 +54,7 @@ struct Draft {
 
 /// Draft state has no transport or automatic submission behavior.
 #[derive(Default)]
-pub(crate) struct RtcPropertyDrafts {
+pub struct RtcPropertyDrafts {
     binding: Option<Binding>,
     session_matches: bool,
     drafts: BTreeMap<PropertyKey, Draft>,
@@ -51,7 +63,7 @@ pub(crate) struct RtcPropertyDrafts {
 impl RtcPropertyDrafts {
     /// Bind to exact graph/node/schema/session identity. A lost fresh, matching
     /// owner observation discards drafts but retains the current binding.
-    pub(crate) fn reconcile(
+    pub fn reconcile(
         &mut self,
         graph: &str,
         controls: &SourceControlSnapshot,
@@ -120,7 +132,7 @@ impl RtcPropertyDrafts {
 
     /// Stage an explicit value against its current owner observation. Staging
     /// does not submit, even when the requested value equals the observed value.
-    pub(crate) fn stage(
+    pub fn stage(
         &mut self,
         key: &PropertyKey,
         value: PropertyValue,
@@ -147,10 +159,23 @@ impl RtcPropertyDrafts {
         Ok(())
     }
 
+    pub fn stage_text(
+        &mut self,
+        key: &PropertyKey,
+        text: &str,
+        controls: &SourceControlSnapshot,
+        rtc: &RtcSnapshot,
+    ) -> Result<(), String> {
+        let binding = self.validate_binding(controls, rtc, self.session_matches)?;
+        let info = property_info(controls, key)?;
+        let scalar = RtcScalar::parse(current_scalar(binding, info, rtc)?.type_name(), text)?;
+        self.stage(key, observed_value(info, &scalar)?, controls, rtc)
+    }
+
     /// Construct one transaction after editing finishes or an explicit batch
     /// submission. Conflicts require an explicit rebase; this method neither
     /// changes nor submits drafts.
-    pub(crate) fn command(
+    pub fn command(
         &self,
         controls: &SourceControlSnapshot,
         rtc: &RtcSnapshot,
@@ -240,9 +265,7 @@ impl RtcPropertyDrafts {
     }
 
     /// Pending changes retain the exact key, owner value at edit start, and draft.
-    pub(crate) fn changes(
-        &self,
-    ) -> impl Iterator<Item = (&PropertyKey, &RtcScalar, &PropertyValue)> {
+    pub fn changes(&self) -> impl Iterator<Item = (&PropertyKey, &RtcScalar, &PropertyValue)> {
         self.drafts
             .iter()
             .map(|(key, draft)| (key, &draft.base, &draft.value))

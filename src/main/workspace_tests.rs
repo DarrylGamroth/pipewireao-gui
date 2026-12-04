@@ -64,7 +64,7 @@ fn current_tiles_restore_hidden_detached_and_selected_panels_with_preferences() 
     );
     assert_eq!(restored.fits_inspection.presentation(), fits_presentation);
     assert!(restored.workspace_notice.is_none());
-    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+    assert!(restored.adapter.is_none() && restored.rtc_session.active.is_none());
     assert!(!restored.direct_engineering_access);
 }
 
@@ -110,7 +110,7 @@ fn schema_seven_without_tiles_resets_only_layout_and_reports_it() {
             .map(ViewPanel::presentation)
             .collect::<Vec<_>>()
     );
-    assert!(restored.adapter.is_none() && restored.rtc_adapter.is_none());
+    assert!(restored.adapter.is_none() && restored.rtc_session.active.is_none());
 }
 
 #[test]

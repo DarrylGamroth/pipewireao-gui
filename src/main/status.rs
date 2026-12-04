@@ -137,7 +137,7 @@ mod tests {
             set_diagnostic(&mut app, None, 3);
             let (cleared, _) = render(&context, &app, width, 3.0);
             assert_eq!(cleared, origin, "clearing notices changed workspace");
-            assert!(app.adapter.is_none() && app.rtc_adapter.is_none());
+            assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
         }
     }
 

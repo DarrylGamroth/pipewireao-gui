@@ -1,7 +1,9 @@
 //! Target-neutral editor for generic advertised `PropInfo`/`Props` controls.
 
 mod rtc;
-pub use rtc::{validate_property_value, validate_rtc_scalar};
+pub use rtc::{
+    RtcPropertyDrafts, rtc_graph_controls, validate_property_value, validate_rtc_scalar,
+};
 pub(crate) mod rtc_controls;
 pub(crate) use rtc_controls::RtcPropertyEditor;
 

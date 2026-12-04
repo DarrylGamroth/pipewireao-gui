@@ -311,13 +311,8 @@ impl RtcPropertyEditor {
         self.candidates = graphs
             .iter()
             .filter_map(|graph| {
-                let mut nodes = client.nodes.iter().filter(|node| &node.name == graph);
-                let node = nodes.next()?;
-                if nodes.next().is_some() {
-                    return None;
-                }
-                let controls = client.controls_for(node.identity?)?;
-                Some((graph.clone(), controls.clone()))
+                super::rtc::rtc_graph_controls(client, graph)
+                    .map(|controls| (graph.clone(), controls.clone()))
             })
             .collect();
         if matches!(self.composer, Some(Proposal::Scalar { .. }))
