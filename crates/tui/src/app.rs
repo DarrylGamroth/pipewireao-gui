@@ -40,10 +40,11 @@ struct Write {
     reading_back: bool,
 }
 
-#[derive(Default, PartialEq)]
-pub enum Focus {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Page {
     #[default]
     Sessions,
+    Mirrors,
     Graph,
 }
 
@@ -56,7 +57,7 @@ pub struct App {
     pub mirrors: Mirrors,
     pub session_row: usize,
     pub node_row: usize,
-    pub focus: Focus,
+    pub page: Page,
     pub status: String,
     pub target: Option<Target>,
     pub edit: Option<Edit>,
@@ -79,7 +80,7 @@ impl App {
             mirrors: Mirrors::default(),
             session_row: 0,
             node_row: 0,
-            focus: Focus::default(),
+            page: Page::default(),
             status: String::new(),
             target,
             edit: None,
@@ -141,6 +142,7 @@ impl App {
         self.rtc.disconnect();
         self.log.observe_rtc(self.rtc.snapshot_ref(), None);
         self.selected = None;
+        self.page = Page::Sessions;
         self.observation = None;
         self.observed_remote = None;
         self.graph = ClientModel::default();
@@ -213,6 +215,13 @@ impl App {
                 })
             );
         }
+        let mirror_session_matches = self.selected.as_ref().is_some_and(|selected| {
+            self.binding
+                .as_ref()
+                .is_none_or(|binding| binding.label == selected.record.label)
+                && self.rtc.snapshot_ref().session_id.as_deref()
+                    == Some(selected.record.session_id.as_str())
+        });
         if let Some(selected) = &self.selected
             && self.rtc.snapshot_ref().fresh_status
             && self.observed_remote.is_none()
@@ -220,7 +229,15 @@ impl App {
             let remote = selected.record.remote.clone();
             self.observed_remote = Some(remote.clone());
             match NativeAdapter::start(Arc::new(|| {}), remote) {
-                Ok(adapter) => self.observation = Some(adapter),
+                Ok(adapter) => {
+                    self.observation = Some(adapter);
+                    if self.page == Page::Sessions
+                        && mirror_session_matches
+                        && self.mirrors.has_panels()
+                    {
+                        self.page = Page::Mirrors;
+                    }
+                }
                 Err(error) => self.error(error),
             }
             changed = true;
@@ -234,13 +251,6 @@ impl App {
         {
             self.error(error);
         }
-        let mirror_session_matches = self.selected.as_ref().is_some_and(|selected| {
-            self.binding
-                .as_ref()
-                .is_none_or(|binding| binding.label == selected.record.label)
-                && self.rtc.snapshot_ref().session_id.as_deref()
-                    == Some(selected.record.session_id.as_str())
-        });
         if mirror_session_matches && self.rtc.snapshot_ref().fresh_status {
             self.mirrors.resolve_instrument(|| {
                 self.session
@@ -265,9 +275,10 @@ impl App {
             }
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
-            let intents = self
-                .mirrors
-                .observe(self.graph.snapshot(), mirror_session_matches);
+            let intents = self.mirrors.observe(
+                self.graph.snapshot(),
+                self.page == Page::Mirrors && mirror_session_matches,
+            );
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
@@ -532,7 +543,9 @@ impl App {
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Char('m') => self.mirrors.open = !self.mirrors.open,
+            KeyCode::Char('m') => self.page = Page::Mirrors,
+            KeyCode::Char('g') => self.page = Page::Graph,
+            KeyCode::Char('c') => self.page = Page::Sessions,
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
@@ -549,22 +562,22 @@ impl App {
                     );
                 }
             }
-            KeyCode::Left | KeyCode::Right if self.mirrors.open => {
+            KeyCode::Left | KeyCode::Right if self.page == Page::Mirrors => {
                 self.mirrors.switch_panel(key == KeyCode::Right);
             }
-            KeyCode::Up | KeyCode::Down if self.mirrors.open => {
+            KeyCode::Up | KeyCode::Down if self.page == Page::Mirrors => {
                 self.mirrors.select_actuator(key == KeyCode::Down);
             }
-            KeyCode::Enter if !self.mirrors.open && self.focus == Focus::Sessions => self.select(),
+            KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Tab => {
-                self.focus = if self.focus == Focus::Sessions {
-                    Focus::Graph
-                } else {
-                    Focus::Sessions
+                self.page = match self.page {
+                    Page::Sessions => Page::Mirrors,
+                    Page::Mirrors => Page::Graph,
+                    Page::Graph => Page::Sessions,
                 };
             }
             KeyCode::Up | KeyCode::Down => {
-                let (row, count) = if self.focus == Focus::Sessions {
+                let (row, count) = if self.page == Page::Sessions {
                     (&mut self.session_row, self.entries.len())
                 } else {
                     (&mut self.node_row, self.graph.snapshot().nodes.len())

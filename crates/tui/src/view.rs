@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Edit, Focus},
+    app::{App, Edit, Page},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -18,7 +18,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
         Constraint::Length(4),
         Constraint::Length(1),
         Constraint::Fill(2),
-        if app.mirrors.open {
+        if app.page == Page::Mirrors {
             Constraint::Length(0)
         } else {
             Constraint::Fill(1)
@@ -66,10 +66,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
     );
 
     draw_toolbar(frame, toolbar, app, &mut mouse);
-    if app.mirrors.open {
-        crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
-    } else {
-        draw_graph(frame, browser, app, &mut mouse);
+    match app.page {
+        Page::Sessions => draw_sessions(frame, browser, app, &mut mouse),
+        Page::Mirrors => crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse),
+        Page::Graph => draw_graph(frame, browser, app, &mut mouse),
     }
 
     if !log.is_empty() {
@@ -93,10 +93,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
         );
     }
 
-    let keys = if app.mirrors.open {
-        "←→ Panel  ↑↓ Actuator  m Graph  s Status  d Disconnect  q Quit"
-    } else {
-        "Tab Focus  ↑↓ Select  Enter Attach  m Mirrors  r Discover  s Status  d Disconnect  q Quit"
+    let keys = match app.page {
+        Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
+        Page::Mirrors => {
+            "←→ Panel  ↑↓ Actuator  c Sessions  g Graph  s Status  d Disconnect  q Quit"
+        }
+        Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
         Some(Edit::Input(text)) => format!("Value: {text}  ·  Enter Stage  Esc Cancel"),
@@ -135,9 +137,30 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         return;
     }
     for (label, button, active, visible) in [
-        ("[Graph]", Button::Graph, !app.mirrors.open, true),
-        ("[Mirrors]", Button::Mirrors, app.mirrors.open, true),
-        ("[Attach]", Button::Attach, false, !app.mirrors.open),
+        (
+            "[Sessions]",
+            Button::Page(Page::Sessions),
+            app.page == Page::Sessions,
+            true,
+        ),
+        (
+            "[Mirrors]",
+            Button::Page(Page::Mirrors),
+            app.page == Page::Mirrors,
+            true,
+        ),
+        (
+            "[Graph]",
+            Button::Page(Page::Graph),
+            app.page == Page::Graph,
+            true,
+        ),
+        (
+            "[Attach]",
+            Button::Attach,
+            false,
+            app.page == Page::Sessions,
+        ),
         (
             "[Disconnect]",
             Button::Disconnect,
@@ -166,65 +189,47 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     }
 }
 
-fn draw_graph(frame: &mut Frame<'_>, browser: Rect, app: &App, mouse: &mut MouseTargets) {
-    let [sessions, nodes, ports] = Layout::horizontal([
-        Constraint::Percentage(30),
-        Constraint::Percentage(40),
-        Constraint::Percentage(30),
-    ])
-    .areas(browser);
+fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let rows = app
+        .entries
+        .iter()
+        .map(|entry| {
+            ListItem::new(entry.record.as_ref().map_or_else(
+                || entry.detail.clone(),
+                |record| format!("{} · {}", record.label, record.session_id),
+            ))
+        })
+        .collect();
+    draw_list(
+        frame,
+        area,
+        "RTC sessions",
+        rows,
+        app.session_row,
+        MouseList::Sessions,
+        mouse,
+    );
+}
+
+fn draw_graph(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let [nodes, ports] =
+        Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)]).areas(area);
 
     let graph = app.graph.snapshot();
-    let session_rows = app.entries.iter().map(|entry| {
-        ListItem::new(entry.record.as_ref().map_or_else(
-            || entry.detail.clone(),
-            |record| format!("{} · {}", record.label, record.session_id),
-        ))
-    });
-    let node_rows = graph
+    let rows = graph
         .nodes
         .iter()
-        .map(|node| ListItem::new(node.name.as_str()));
-    let active = |focus| {
-        if app.focus == focus {
-            Color::Cyan
-        } else {
-            Color::White
-        }
-    };
-    for (area, rows, index, focus, name, target) in [
-        (
-            sessions,
-            session_rows.collect::<Vec<_>>(),
-            app.session_row,
-            Focus::Sessions,
-            "RTC sessions",
-            MouseList::Sessions,
-        ),
-        (
-            nodes,
-            node_rows.collect::<Vec<_>>(),
-            app.node_row,
-            Focus::Graph,
-            "Nodes",
-            MouseList::Nodes,
-        ),
-    ] {
-        let count = rows.len();
-        let mut state = ListState::default().with_selected((count != 0).then_some(index));
-        let block = Block::bordered()
-            .title(name)
-            .border_style(Style::new().fg(active(focus)));
-        let inner = block.inner(area);
-        frame.render_stateful_widget(
-            List::new(rows)
-                .block(block)
-                .highlight_style(Style::new().reversed()),
-            area,
-            &mut state,
-        );
-        mouse.list(inner, target, state.offset(), count);
-    }
+        .map(|node| ListItem::new(node.name.as_str()))
+        .collect();
+    draw_list(
+        frame,
+        nodes,
+        "Nodes",
+        rows,
+        app.node_row,
+        MouseList::Nodes,
+        mouse,
+    );
     let node_id = graph
         .nodes
         .get(app.node_row)
@@ -239,4 +244,29 @@ fn draw_graph(frame: &mut Frame<'_>, browser: Rect, app: &App, mouse: &mut Mouse
         List::new(port_rows).block(Block::bordered().title("Ports")),
         ports,
     );
+}
+
+fn draw_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    rows: Vec<ListItem<'_>>,
+    index: usize,
+    target: MouseList,
+    mouse: &mut MouseTargets,
+) {
+    let count = rows.len();
+    let mut state = ListState::default().with_selected((count != 0).then_some(index));
+    let block = Block::bordered()
+        .title(title)
+        .border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_stateful_widget(
+        List::new(rows)
+            .block(block)
+            .highlight_style(Style::new().reversed()),
+        area,
+        &mut state,
+    );
+    mouse.list(inner, target, state.offset(), count);
 }

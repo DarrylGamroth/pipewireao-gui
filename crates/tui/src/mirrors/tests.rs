@@ -121,8 +121,6 @@ fn publish(
 fn only_the_visible_product_observes_and_stale_values_are_cleared() {
     let mut mirrors = mirrors();
     let (mut model, [demanded, applied]) = model();
-    assert!(apply_intents(&mut mirrors, &mut model, true).is_empty());
-    mirrors.open = true;
     assert!(apply_intents(&mut mirrors, &mut model, false).is_empty());
     let requests = apply_intents(&mut mirrors, &mut model, true);
     let [
@@ -175,9 +173,8 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
     assert!(mirrors.sample().is_none());
     assert_eq!(mirrors.status(), "Incompatible data");
 
-    mirrors.open = false;
     assert!(matches!(
-        apply_intents(&mut mirrors, &mut model, true).as_slice(),
+        apply_intents(&mut mirrors, &mut model, false).as_slice(),
         [AdapterRequest::StopObservation { .. }]
     ));
     mirrors.reset();
@@ -188,7 +185,6 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
 fn terminal_draws_command_order_units_and_measurements() {
     let mut mirrors = mirrors();
     let (mut model, [demanded, _]) = model();
-    mirrors.open = true;
     apply_intents(&mut mirrors, &mut model, true);
     publish(
         &mut model,
@@ -243,7 +239,7 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
 
     let mut app = crate::app::App::new(None, None);
     app.mirrors = mirrors();
-    app.mirrors.open = true;
+    app.page = crate::app::Page::Mirrors;
     let (mut model, [demanded, _]) = model();
     apply_intents(&mut app.mirrors, &mut model, true);
     publish(

@@ -2,14 +2,13 @@ use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
 use crate::{
-    app::{App, Focus},
+    app::{App, Page},
     mirror_view::Grid,
 };
 
 #[derive(Clone, Copy)]
 pub enum Button {
-    Graph,
-    Mirrors,
+    Page(Page),
     Attach,
     Disconnect,
 }
@@ -51,8 +50,7 @@ impl MouseTargets {
                 .find(|(area, _)| area.contains(position))
         {
             match button {
-                Button::Graph => app.mirrors.open = false,
-                Button::Mirrors => app.mirrors.open = true,
+                Button::Page(page) => app.page = *page,
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
             }
@@ -65,11 +63,6 @@ impl MouseTargets {
         {
             if count == 0 {
                 return false;
-            }
-            match list {
-                List::Sessions => app.focus = Focus::Sessions,
-                List::Nodes => app.focus = Focus::Graph,
-                List::Mirrors => {}
             }
             if let Some(forward) = step {
                 let key = match (list, forward) {
@@ -142,25 +135,23 @@ mod tests {
                 detail: String::new(),
             })
             .collect();
-        app.focus = Focus::Graph;
         let mut targets = MouseTargets::default();
         targets.list(Rect::new(1, 5, 10, 4), List::Sessions, 4, app.entries.len());
         targets
             .buttons
-            .push((Rect::new(0, 2, 9, 1), Button::Mirrors));
+            .push((Rect::new(0, 2, 9, 1), Button::Page(Page::Mirrors)));
         let click = MouseEventKind::Down(MouseButton::Left);
         assert!(targets.handle(&mut app, event(click, 2, 6)));
-        assert!(app.focus == Focus::Sessions);
         assert_eq!(app.session_row, 5);
         assert!(targets.handle(&mut app, event(MouseEventKind::ScrollUp, 2, 6)));
         assert_eq!(app.session_row, 4);
 
         app.edit = Some(crate::app::Edit::Input("pending".into()));
         assert!(!targets.handle(&mut app, event(click, 2, 2)));
-        assert!(!app.mirrors.open);
+        assert!(app.page == Page::Sessions);
         app.edit = None;
         assert!(targets.handle(&mut app, event(click, 2, 2)));
-        assert!(app.mirrors.open);
+        assert!(app.page == Page::Mirrors);
         assert!(!targets.handle(&mut app, event(MouseEventKind::Moved, 2, 2)));
     }
 }

@@ -12,7 +12,6 @@ pub struct Mirrors {
     active: Option<usize>,
     selected: usize,
     pub actuator: usize,
-    pub open: bool,
     checked_instrument: bool,
     instrument_error: Option<String>,
 }
@@ -67,13 +66,8 @@ impl Mirrors {
         }
     }
 
-    pub fn observe(
-        &mut self,
-        snapshot: &ClientSnapshot,
-        session_matches: bool,
-    ) -> Vec<ClientIntent> {
-        let next = (self.open && session_matches && self.selected < self.panels.len())
-            .then_some(self.selected);
+    pub fn observe(&mut self, snapshot: &ClientSnapshot, displayed: bool) -> Vec<ClientIntent> {
+        let next = (displayed && self.selected < self.panels.len()).then_some(self.selected);
         let mut intents = Vec::new();
         if self.active != next
             && let Some(index) = self.active
@@ -124,6 +118,10 @@ impl Mirrors {
         self.panels
             .iter()
             .map(|&(index, product)| format!("{} · {}", self.views[index].title(), product.label()))
+    }
+
+    pub fn has_panels(&self) -> bool {
+        !self.panels.is_empty()
     }
 
     pub fn selected(&self) -> usize {

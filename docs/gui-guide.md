@@ -11,18 +11,19 @@ PipeWire nodes and ports, and the Event log.
 cargo run --locked -p pipewireao-tui
 ```
 
-Click a session, then click **Attach**. Click a PipeWire node to see its ports.
-You can also select with the arrow keys and press Enter to attach. Tab moves
-between the session and node lists. Press `r` to discover sessions again, `s`
-to refresh RTC status, and `d` to disconnect.
+The TUI opens on **Sessions**. Click a session and **Attach**, or select with
+the arrow keys and press Enter. Press `r` to discover sessions again, `s` to
+refresh RTC status, and `d` to disconnect. The **Graph** page shows PipeWire
+nodes and ports for troubleshooting.
 
 To inspect live deformable mirrors, pass the same view configuration you use
-in the GUI after `-- --view-config`. Attach to the RTC and click **Mirrors**
-or press `m`. Click a panel name to switch products, then click an actuator
-to see its value. Repeated clicks cycle between the two actuators when they
-share a terminal cell. The wheel moves the selection in the list or map
-under the pointer. You can also use left and right to switch products and up
-and down to inspect actuators in command order. Each panel shows the actuator
+in the GUI after `-- --view-config`. Attaching to the configured RTC opens
+**Mirrors** when the configuration declares mirror panels. Click a panel name
+to switch products, then click an actuator to see its value. Repeated clicks
+cycle between the two actuators when they share a terminal cell. The wheel
+moves the selection in the list or map under the pointer. You can also use
+left and right to switch products and up and down to inspect actuators in
+command order. Each panel shows the actuator
 map in its declared source-grid coordinates, the selected value, and the minimum,
 maximum, and RMS in the native units.
 

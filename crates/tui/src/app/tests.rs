@@ -275,13 +275,9 @@ fn disabled_edit_invalid_value_and_cancel_never_submit() {
 }
 
 #[test]
-fn terminal_renders_shared_event_log_and_tracks_graph_focus() {
+fn terminal_shows_the_session_first_and_graph_details_on_request() {
     let (mut app, peer) = app();
     app.log.error("GUI", "fixture message");
-    app.key(KeyCode::Tab);
-    app.key(KeyCode::Down);
-    assert!(app.focus == Focus::Graph);
-    assert_eq!(app.node_row, 0);
     let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
     let mut render = |app: &App| {
         let frame = terminal
@@ -296,7 +292,15 @@ fn terminal_renders_shared_event_log_and_tracks_graph_focus() {
             .map(|cell| cell.symbol())
             .collect::<String>()
     };
+    let session = render(&app);
+    assert!(session.contains("RTC sessions"));
+    assert!(!session.contains("Ports"));
+    app.key(KeyCode::Char('g'));
+    app.key(KeyCode::Down);
+    assert!(app.page == Page::Graph);
+    assert_eq!(app.node_row, 0);
     let screen = render(&app);
+    assert!(screen.contains("Ports"));
     for text in [
         "RTC fixture",
         "Running",
