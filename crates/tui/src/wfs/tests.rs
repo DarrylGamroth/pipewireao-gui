@@ -199,7 +199,9 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     assert_eq!(wfs.rows.selected(), Some(1));
 
     wfs.toggle_view();
+    assert!(wfs.show_flux());
     wfs.toggle_flux();
+    assert!(!wfs.show_flux());
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
     let mut mouse = MouseTargets::default();
     let plotted = terminal
@@ -210,7 +212,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     for colour in [
         ratatui::style::Color::LightGreen,
         ratatui::style::Color::LightRed,
-        ratatui::style::Color::LightYellow,
+        ratatui::style::Color::Yellow,
     ] {
         assert!(plotted.buffer.content.iter().any(|cell| cell.fg == colour));
     }

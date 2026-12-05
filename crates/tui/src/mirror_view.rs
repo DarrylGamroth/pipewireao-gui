@@ -337,16 +337,7 @@ fn draw_grid(
             role,
             sample.clipping_level(index),
         );
-        if half == 0 {
-            if cell.symbol() == "▄" {
-                cell.set_bg(cell.fg);
-            }
-            cell.set_char('▀').set_fg(color);
-        } else if cell.symbol() == "▀" {
-            cell.set_bg(color);
-        } else {
-            cell.set_char('▄').set_fg(color);
-        }
+        crate::view::paint_half(cell, half == 0, color);
     }
 }
 

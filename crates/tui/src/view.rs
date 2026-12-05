@@ -128,7 +128,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         }
         Page::Measurements => "s Show selector  m Mirrors  c Sessions  q Quit",
         Page::Wfs if app.wfs.showing_map() => {
-            "←→ Sensor  ↑↓ Subaperture  Enter Table  f Flux  q Quit"
+            "←→ Sensor  ↑↓ Subaperture  Enter Table  f Flux/Slopes  q Quit"
         }
         Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
@@ -267,9 +267,13 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.page == Page::Wfs && app.wfs.has_map(),
         ),
         (
-            "[Flux]",
+            if app.wfs.show_flux() {
+                "[Slopes]"
+            } else {
+                "[Flux]"
+            },
             Button::ToggleWfsFlux,
-            app.wfs.show_flux(),
+            false,
             app.page == Page::Wfs && app.wfs.showing_map(),
         ),
         (
@@ -495,6 +499,19 @@ fn draw_list(
         &mut state,
     );
     mouse.list(inner, target, state.offset(), count);
+}
+
+pub(crate) fn paint_half(cell: &mut ratatui::buffer::Cell, upper: bool, color: Color) {
+    if upper {
+        if cell.symbol() == "▄" {
+            cell.set_bg(cell.fg);
+        }
+        cell.set_char('▀').set_fg(color);
+    } else if cell.symbol() == "▀" {
+        cell.set_bg(color);
+    } else {
+        cell.set_char('▄').set_fg(color);
+    }
 }
 
 #[cfg(test)]
