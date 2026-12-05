@@ -276,8 +276,24 @@ fn captions_and_legend_stay_outside_the_graduated_axes() {
                 > 2
         );
     }
-    assert_eq!(
-        ticks([0.0, 4.0], 17, 3).collect::<Vec<_>>(),
-        [(0, 0.0), (8, 2.0), (16, 4.0)]
-    );
+}
+
+#[test]
+fn axis_ticks_use_egui_decimals_and_fit_the_terminal() {
+    for (bounds, extent, width, horizontal, expected) in [
+        ([-0.042, 0.042], 40, 10, false, vec!["-0.04", "0", "0.04"]),
+        ([39.4, 592.], 32, 10, false, vec!["100", "300", "500"]),
+        ([0., 1.62], 42, 42, true, vec!["0", "1"]),
+    ] {
+        let mut ticks = ticks(bounds, extent, width, horizontal);
+        ticks.sort_by_key(|tick| tick.start);
+        for label in expected {
+            assert!(
+                ticks.iter().any(|tick| tick.label == label),
+                "missing {label}"
+            );
+        }
+        assert!(ticks.iter().all(|tick| !tick.label.contains('e')));
+        assert!(ticks.windows(2).all(|pair| pair[0].end < pair[1].start));
+    }
 }

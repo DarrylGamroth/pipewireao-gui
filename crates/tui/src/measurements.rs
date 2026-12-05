@@ -1,7 +1,9 @@
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec},
-    view_panel::{MeasurementAxes, MeasurementPlot, ViewPanel},
+    view_panel::{
+        MeasurementAxes, MeasurementPlot, ViewPanel, measurement_grid, measurement_tick_label,
+    },
 };
 use ratatui::{
     Frame,
@@ -372,42 +374,63 @@ fn draw_ticks(
     x_labels: Rect,
     ranges: [[f64; 2]; 2],
 ) {
-    let x_count = if canvas.width > 2 * TICK_LABEL_WIDTH {
-        (1 + (canvas.width - 1) / (3 * TICK_LABEL_WIDTH / 2 + 1)).clamp(2, 6)
-    } else {
-        1
-    };
-    for (offset, value) in ticks(ranges[0], canvas.width, x_count) {
-        let label = format!("{value:.2e}");
-        let width = (label.len() as u16).min(canvas.width);
-        let x = offset.saturating_sub(width / 2).min(canvas.width - width);
-        frame.buffer_mut()[(canvas.x + offset, canvas.bottom())].set_symbol("┬");
+    for tick in ticks(ranges[0], canvas.width, canvas.width, true) {
+        frame.buffer_mut()[(canvas.x + tick.position, canvas.bottom())].set_symbol("┬");
         frame.render_widget(
-            Line::raw(label),
-            Rect::new(canvas.x + x, x_labels.y, width, 1),
+            Line::raw(tick.label),
+            Rect::new(canvas.x + tick.start, x_labels.y, tick.end - tick.start, 1),
         );
     }
-    let y_count = (1 + canvas.height / 4).clamp(2, 7).min(canvas.height);
-    for (offset, value) in ticks(ranges[1], canvas.height, y_count) {
-        let y = canvas.bottom() - 1 - offset;
+    for tick in ticks(ranges[1], canvas.height, y_labels.width, false) {
+        let y = canvas.bottom() - 1 - tick.position;
         frame.buffer_mut()[(canvas.x - 1, y)].set_symbol("├");
         frame.render_widget(
-            Line::raw(format!("{value:.2e}")).alignment(Alignment::Right),
+            Line::raw(tick.label).alignment(Alignment::Right),
             Rect::new(y_labels.x, y, y_labels.width, 1),
         );
     }
 }
 
-fn ticks([low, high]: [f64; 2], extent: u16, count: u16) -> impl Iterator<Item = (u16, f64)> {
-    (0..count).map(move |index| {
-        let fraction = if count == 1 {
-            0.5
+struct Tick {
+    position: u16,
+    start: u16,
+    end: u16,
+    label: String,
+}
+
+fn ticks(bounds: [f64; 2], extent: u16, width: u16, horizontal: bool) -> Vec<Tick> {
+    let mut marks = measurement_grid(bounds, extent);
+    // Keep egui's major ticks first, then use the space left for minor ticks.
+    marks.sort_by(|a, b| b.step_size.total_cmp(&a.step_size));
+    let gap = if horizontal { 1 } else { 2 };
+    let mut ticks: Vec<Tick> = Vec::new();
+    let [low, high] = bounds;
+    for mark in marks {
+        let label = measurement_tick_label(mark);
+        let size = label.len() as u16;
+        if size > width {
+            continue;
+        }
+        let fraction = ((mark.value - low) / (high - low)).clamp(0.0, 1.0);
+        let position = (fraction * f64::from(extent - 1)).round() as u16;
+        let (start, end) = if horizontal {
+            let start = position.saturating_sub(size / 2).min(extent - size);
+            (start, start + size)
         } else {
-            f64::from(index) / f64::from(count - 1)
+            (position, position + 1)
         };
-        let offset = (fraction * f64::from(extent - 1)).round() as u16;
-        (offset, (1.0 - fraction) * low + fraction * high)
-    })
+        if ticks.iter().all(|tick| {
+            end.saturating_add(gap) <= tick.start || tick.end.saturating_add(gap) <= start
+        }) {
+            ticks.push(Tick {
+                position,
+                start,
+                end,
+                label,
+            });
+        }
+    }
+    ticks
 }
 
 fn axis_title(title: &str, units: &str) -> String {

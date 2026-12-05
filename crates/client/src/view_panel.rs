@@ -32,7 +32,10 @@ pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};
 pub use rtc_graph_controls::RtcGraphControlsPanel;
 pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessionPickerView};
 pub use shack_hartmann::ShackHartmannPresentation;
-pub use time_series::{MeasurementAxes, MeasurementPlot, TimeSeriesPresentation};
+pub use time_series::{
+    MeasurementAxes, MeasurementPlot, TimeSeriesPresentation, measurement_grid,
+    measurement_tick_label,
+};
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{SubapertureMeasurement, WfsReadout, WfsSamples};
 

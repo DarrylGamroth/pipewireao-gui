@@ -38,6 +38,8 @@ impl TimeSeriesPanel {
         plot.legend(egui_plot::Legend::default().grouping(egui_plot::LegendGrouping::ById))
             .allow_scroll(false)
             .show_crosshair(false)
+            .x_axis_formatter(|mark, _| measurement_tick_label(mark))
+            .y_axis_formatter(|mark, _| measurement_tick_label(mark))
             .x_axis_label(time_axis)
             .y_axis_label(format!("{y_axis} ({units})"))
             .include_x(start)
@@ -169,6 +171,8 @@ impl TimeSeriesPanel {
         chart
             .allow_scroll(false)
             .show_crosshair(true)
+            .x_axis_formatter(|mark, _| measurement_tick_label(mark))
+            .y_axis_formatter(|mark, _| measurement_tick_label(mark))
             .x_axis_label(format!("{} ({})", axes.x_axis_title, x_units))
             .y_axis_label(format!("{} ({})", axes.y_axis_title, y_units))
             .label_formatter(|position| {

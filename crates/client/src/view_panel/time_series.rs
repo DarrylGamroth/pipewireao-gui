@@ -1,5 +1,6 @@
 //! Bounded histories of already measured, frame-associated scalar channels.
 
+use egui_plot::{GridInput, GridMark};
 use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 
@@ -127,6 +128,24 @@ impl MeasurementPlot<'_> {
             .range(first..)
             .map(|point| (point.elapsed_seconds, point.values.as_slice()))
     }
+}
+
+/// Egui's base-ten grid, with the step size chosen for the available drawing area.
+pub fn measurement_grid(bounds: [f64; 2], extent: u16) -> Vec<GridMark> {
+    let span = bounds[1] - bounds[0];
+    if extent == 0 || !span.is_finite() || span <= 0.0 {
+        return Vec::new();
+    }
+    egui_plot::log_grid_spacer(10)(GridInput {
+        bounds: bounds.into(),
+        base_step_size: span / f64::from(extent),
+    })
+}
+
+/// Decimal tick label using the precision of the grid step.
+pub fn measurement_tick_label(mark: GridMark) -> String {
+    let decimals = (-mark.step_size.log10().round() as usize).min(16);
+    egui::emath::format_with_decimals_in_range(mark.value, decimals..=decimals)
 }
 
 pub(super) enum IndicatorState<'a> {
