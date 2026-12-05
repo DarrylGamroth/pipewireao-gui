@@ -131,6 +131,8 @@ fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
 fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
+    assert!(wfs.showing_map());
+    wfs.toggle_view();
     let (mut model, [slopes, flux, validity, detector]) = model_with_sources([
         ("slopes", "slopes"),
         ("flux", "flux"),
@@ -196,9 +198,34 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     wfs.move_row(true);
     assert_eq!(wfs.rows.selected(), Some(1));
 
+    wfs.toggle_view();
+    wfs.toggle_flux();
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let mut mouse = MouseTargets::default();
+    let plotted = terminal
+        .draw(|frame| {
+            wfs.draw(frame, frame.area(), model.snapshot(), &mut mouse);
+        })
+        .unwrap();
+    for colour in [
+        ratatui::style::Color::LightGreen,
+        ratatui::style::Color::LightRed,
+        ratatui::style::Color::LightYellow,
+    ] {
+        assert!(plotted.buffer.content.iter().any(|cell| cell.fg == colour));
+    }
+    let map = mouse.wfs_map;
+    wfs.select_from_map(
+        map,
+        Position::new(map.x + map.width * 3 / 4, map.y + map.height / 4),
+    );
+    assert_eq!(wfs.rows.selected(), Some(0));
+    assert!(render(&mut wfs, model.snapshot()).contains("1600.000"));
+    assert!(observe(&mut wfs, &mut model, true).is_empty());
+
     assert_eq!(observe(&mut wfs, &mut model, false).len(), 3);
     assert!(!wfs.is_streaming());
-    assert!(!render(&mut wfs, model.snapshot()).contains("1.60000e3"));
+    assert!(!render(&mut wfs, model.snapshot()).contains("1600.000"));
 }
 
 #[test]

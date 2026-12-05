@@ -5,7 +5,10 @@ use crate::{
         ClientIntent, ClientSnapshot, NdArrayFrameSnapshot, ObservationId, ObservationKind,
         SHACK_HARTMANN_PRODUCT_ROLES, ViewBinding,
     },
-    operator_view::{NativePyramidFlux, NativeShackHartmannProducts, OverlaySpec, SourceBinding},
+    operator_view::{
+        NativePyramidFlux, NativePyramidLayout, NativeShackHartmannLayout,
+        NativeShackHartmannProducts, OverlaySpec, SourceBinding,
+    },
 };
 
 /// One SHWFS subaperture in the order declared by the instrument.
@@ -22,53 +25,77 @@ pub enum WfsSamples {
 }
 
 enum Products {
-    ShackHartmann(Box<NativeShackHartmannProducts>),
-    Pyramid(NativePyramidFlux),
+    ShackHartmann(NativeShackHartmannLayout, Box<NativeShackHartmannProducts>),
+    Pyramid(NativePyramidLayout, NativePyramidFlux),
 }
 
 /// The native geometry and product bindings used by a WFS measurement readout.
 pub struct WfsReadout {
-    origins: Vec<[u32; 2]>,
     products: Products,
 }
 
 impl WfsReadout {
     pub fn new(overlay: &OverlaySpec) -> Option<Self> {
-        let (origins, products) = match overlay {
-            OverlaySpec::ShackHartmannWavefrontSensor(spec) => (
-                spec.native_layout.as_ref()?.subaperture_origins.clone(),
-                Products::ShackHartmann(spec.native_products.clone()?),
-            ),
-            OverlaySpec::PyramidWavefrontSensor(spec) => (
-                spec.native_layout.as_ref()?.pupil_origins.to_vec(),
-                Products::Pyramid(spec.native_flux.clone()?),
-            ),
+        let products = match overlay {
+            OverlaySpec::ShackHartmannWavefrontSensor(spec) => {
+                Products::ShackHartmann(spec.native_layout.clone()?, spec.native_products.clone()?)
+            }
+            OverlaySpec::PyramidWavefrontSensor(spec) => {
+                Products::Pyramid(spec.native_layout.clone()?, spec.native_flux.clone()?)
+            }
         };
-        Some(Self { origins, products })
+        Some(Self { products })
     }
 
     /// Zero-based detector row and column for each subaperture or pupil.
     pub fn origins(&self) -> &[[u32; 2]] {
-        &self.origins
+        match &self.products {
+            Products::ShackHartmann(layout, _) => &layout.subaperture_origins,
+            Products::Pyramid(layout, _) => &layout.pupil_origins,
+        }
+    }
+
+    pub fn shack_hartmann_layout(&self) -> Option<&NativeShackHartmannLayout> {
+        match &self.products {
+            Products::ShackHartmann(layout, _) => Some(layout),
+            Products::Pyramid(..) => None,
+        }
+    }
+
+    pub fn slope_display(&self, sample: &SubapertureMeasurement) -> Option<[f32; 2]> {
+        let Products::ShackHartmann(_, products) = &self.products else {
+            return None;
+        };
+        super::native::scale_slope(sample.slope?, products.slope_to_image)
+    }
+
+    pub fn flux_display(&self, sample: &SubapertureMeasurement) -> Option<f32> {
+        let Products::ShackHartmann(_, products) = &self.products else {
+            return None;
+        };
+        let flux = sample.flux? * products.flux_display_scale;
+        flux.is_finite().then_some(flux)
     }
 
     pub fn slope_units(&self) -> Option<&str> {
         match &self.products {
-            Products::ShackHartmann(products) => Some(&products.slope_units),
-            Products::Pyramid(_) => None,
+            Products::ShackHartmann(_, products) => Some(&products.slope_units),
+            Products::Pyramid(..) => None,
         }
     }
 
     pub fn flux_units(&self) -> &str {
         match &self.products {
-            Products::ShackHartmann(products) => crate::units::display_units(&products.flux_units),
-            Products::Pyramid(_) => crate::units::ADU_PER_EXPOSURE,
+            Products::ShackHartmann(_, products) => {
+                crate::units::display_units(&products.flux_units)
+            }
+            Products::Pyramid(..) => crate::units::ADU_PER_EXPOSURE,
         }
     }
 
     fn bindings(&self) -> impl Iterator<Item = (ViewBinding, &SourceBinding, &str)> {
         let products = match &self.products {
-            Products::ShackHartmann(products) => {
+            Products::ShackHartmann(_, products) => {
                 let bindings = [&products.slopes, &products.flux, &products.validity];
                 std::array::from_fn(|index| {
                     let product = bindings[index];
@@ -79,7 +106,7 @@ impl WfsReadout {
                     ))
                 })
             }
-            Products::Pyramid(product) => [
+            Products::Pyramid(_, product) => [
                 Some((
                     ViewBinding::Flux,
                     &product.source,
@@ -136,7 +163,7 @@ impl WfsReadout {
                     })
         };
         match &self.products {
-            Products::ShackHartmann(_) => {
+            Products::ShackHartmann(layout, _) => {
                 let group = snapshot.ndarray_observation_group(view_id)?;
                 let [slopes, flux, validity] = group.frames.as_slice() else {
                     return None;
@@ -149,7 +176,7 @@ impl WfsReadout {
                 {
                     return None;
                 }
-                let count = self.origins.len();
+                let count = layout.subaperture_origins.len();
                 let slopes = super::native::decode(slopes, 0, count)?;
                 let flux = super::native::decode(flux, 1, count)?;
                 let validity = super::native::decode(validity, 2, count)?;
@@ -164,7 +191,7 @@ impl WfsReadout {
                     .collect::<Option<Vec<_>>>()
                     .map(WfsSamples::Subapertures)
             }
-            Products::Pyramid(product) => {
+            Products::Pyramid(_, product) => {
                 let source = snapshot.resolve_ndarray_source(&product.source)?.identity?;
                 let frame = snapshot.ndarray_frame(source)?;
                 current(

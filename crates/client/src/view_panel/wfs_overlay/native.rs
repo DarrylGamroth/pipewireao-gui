@@ -519,18 +519,23 @@ impl ShackHartmannData for NativeInput<'_> {
         self.samples?[2]?.validity(index)
     }
     fn slope_display(&self, index: usize) -> Option<[f32; 2]> {
-        let slope = self.slope(index)?;
-        let scale = self.data.products.as_ref()?.slope_to_image;
-        let displayed = [slope[0] * scale[0], slope[1] * scale[1]];
-        displayed
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some(displayed)
+        scale_slope(
+            self.slope(index)?,
+            self.data.products.as_ref()?.slope_to_image,
+        )
     }
     fn flux_display(&self, index: usize) -> Option<f32> {
         let value = self.flux(index)? * self.data.products.as_ref()?.flux_display_scale;
         value.is_finite().then_some(value)
     }
+}
+
+pub(super) fn scale_slope(slope: [f32; 2], scale: [f32; 2]) -> Option<[f32; 2]> {
+    let displayed = [slope[0] * scale[0], slope[1] * scale[1]];
+    displayed
+        .into_iter()
+        .all(f32::is_finite)
+        .then_some(displayed)
 }
 
 // DISCONT reports a gap before this complete frame, not corrupt contents.

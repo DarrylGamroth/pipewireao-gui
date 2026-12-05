@@ -127,6 +127,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             "↑↓ Select  Enter Show/Hide plot  s Hide selector  q Quit"
         }
         Page::Measurements => "s Show selector  m Mirrors  c Sessions  q Quit",
+        Page::Wfs if app.wfs.showing_map() => {
+            "←→ Sensor  ↑↓ Subaperture  Enter Table  f Flux  q Quit"
+        }
+        Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
@@ -251,6 +255,22 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::Page(Page::Graph),
             app.page == Page::Graph,
             true,
+        ),
+        (
+            if app.wfs.showing_map() {
+                "[Table]"
+            } else {
+                "[Map]"
+            },
+            Button::ToggleWfsView,
+            false,
+            app.page == Page::Wfs && app.wfs.has_map(),
+        ),
+        (
+            "[Flux]",
+            Button::ToggleWfsFlux,
+            app.wfs.show_flux(),
+            app.page == Page::Wfs && app.wfs.showing_map(),
         ),
         (
             if app.measurements.selector_visible() {

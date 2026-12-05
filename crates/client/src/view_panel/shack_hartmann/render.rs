@@ -47,7 +47,8 @@ pub(in crate::view_panel) fn paint_overlays(
         if presentation.show_flux
             && let Some(flux) = data.flux_display(index)
         {
-            let radius = 2.0 + 8.0 * flux.sqrt();
+            let radius = (2.0 + 8.0 * flux.sqrt())
+                .min((region_rect.width().min(region_rect.height()) * 0.5 - 0.5).max(0.0));
             painter.circle_filled(
                 center,
                 radius,
@@ -290,5 +291,47 @@ mod tests {
                 false
             }
         }));
+    }
+
+    #[test]
+    fn flux_glyph_fits_inside_its_subaperture() {
+        let mut fixture = ShackHartmannFixture::new();
+        fixture.subapertures = vec![Subaperture {
+            center: [0.5, 0.5],
+            half_extent: [0.1, 0.05],
+            slope: [0.; 2],
+            flux: 16.0,
+            valid: true,
+        }];
+        let mut presentation = ShackHartmannPresentation::new(false);
+        presentation.show_flux = true;
+        presentation.show_validity = false;
+        let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let bounds = subaperture_region(&fixture.subapertures[0])
+            .unwrap()
+            .canvas_rect(canvas);
+        let context = egui::Context::default();
+        let output = context.run_test_ui(egui::RawInput::default(), |ui| {
+            paint_overlays(
+                ui.painter(),
+                canvas,
+                Viewport::FULL,
+                &fixture,
+                &presentation,
+            );
+        });
+        let circle = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle) if circle.center == bounds.center() => Some(circle),
+                _ => None,
+            })
+            .expect("flux circle");
+        assert!(circle.radius > 0.0);
+        assert!(bounds.contains_rect(Rect::from_center_size(
+            circle.center,
+            Vec2::splat(2.0 * circle.radius)
+        )));
     }
 }

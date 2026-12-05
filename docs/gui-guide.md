@@ -72,8 +72,10 @@ X–Y plots mark the latest sample. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
-For Shack–Hartmann sensors, each **Subaperture** row shows its detector
-origin, X and Y slopes, flux, and validity from the same acquisition.
+For Shack–Hartmann sensors, the map shows the detector layout, slope
+vectors, and validity. Select a subaperture with the mouse or arrow keys
+to inspect its readings. Press `f` to toggle the flux layer and Enter to
+switch between the map and the table of subaperture readings.
 For pyramid sensors, each **Pupil** row shows its detector origin and raw
 flux in ADU per exposure. Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and

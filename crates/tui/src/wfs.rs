@@ -5,12 +5,13 @@ use pipewireao_gui::{
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
     widgets::{Block, List, ListState, Paragraph, Row, Table, TableState},
 };
 
 use crate::mouse::{List as MouseList, MouseTargets};
+mod map;
 
 struct Sensor {
     id: String,
@@ -24,6 +25,8 @@ pub struct Wfs {
     selected: usize,
     rows: TableState,
     observing: Option<usize>,
+    show_table: bool,
+    show_flux: bool,
 }
 
 impl Wfs {
@@ -65,6 +68,48 @@ impl Wfs {
 
     pub fn has_sensors(&self) -> bool {
         !self.sensors.is_empty()
+    }
+
+    pub fn has_map(&self) -> bool {
+        self.shack_hartmann_layout().is_some()
+    }
+
+    pub fn showing_map(&self) -> bool {
+        self.has_map() && !self.show_table
+    }
+
+    pub fn show_flux(&self) -> bool {
+        self.show_flux
+    }
+
+    pub fn toggle_view(&mut self) {
+        if self.has_map() {
+            self.show_table = !self.show_table;
+        }
+    }
+
+    pub fn toggle_flux(&mut self) {
+        if self.showing_map() {
+            self.show_flux = !self.show_flux;
+        }
+    }
+
+    fn shack_hartmann_layout(
+        &self,
+    ) -> Option<&pipewireao_gui::operator_view::NativeShackHartmannLayout> {
+        self.sensors
+            .get(self.selected)?
+            .readout
+            .as_ref()?
+            .shack_hartmann_layout()
+    }
+
+    pub fn select_from_map(&mut self, area: Rect, position: Position) {
+        if let Some(layout) = self.shack_hartmann_layout()
+            && let Some(index) = map::hit(layout, area, position)
+        {
+            self.select_row(index);
+        }
     }
 
     pub fn select_sensor(&mut self, index: usize) {
@@ -162,15 +207,33 @@ impl Wfs {
             frame.render_widget(Paragraph::new("Data unavailable").block(block), content);
             return;
         };
+        let inner = block.inner(content);
+        frame.render_widget(block, content);
+        let samples = readout.samples(snapshot, &sensor.id);
+        if !self.show_table
+            && let Some(layout) = readout.shack_hartmann_layout()
+        {
+            mouse.wfs_map = map::draw(
+                frame,
+                inner,
+                readout,
+                layout,
+                samples.as_ref().and_then(|samples| match samples {
+                    WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
+                    WfsSamples::Pupils(_) => None,
+                }),
+                self.rows.selected().unwrap_or_default(),
+                self.show_flux,
+            );
+            return;
+        }
         let unit_rows = if readout.slope_units().is_some() {
             2
         } else {
             1
         };
-        let [units, table] = Layout::vertical([Constraint::Length(unit_rows), Constraint::Fill(1)])
-            .areas(block.inner(content));
-        frame.render_widget(block, content);
-        let samples = readout.samples(snapshot, &sensor.id);
+        let [units, table] =
+            Layout::vertical([Constraint::Length(unit_rows), Constraint::Fill(1)]).areas(inner);
         let origins = readout.origins();
         let (headers, widths, rows) = if let Some(slope_units) = readout.slope_units() {
             frame.render_widget(

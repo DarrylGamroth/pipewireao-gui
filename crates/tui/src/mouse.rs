@@ -17,6 +17,8 @@ pub enum Button {
     PinMirror,
     ToggleMeasurement,
     ToggleMeasurementSelector,
+    ToggleWfsView,
+    ToggleWfsFlux,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +37,7 @@ pub struct MouseTargets {
     lists: Vec<(Rect, List, usize, usize)>,
     pub panels: Vec<(usize, Rect, Option<Grid>)>,
     pub settings: Rect,
+    pub wfs_map: Rect,
 }
 
 impl MouseTargets {
@@ -75,6 +78,8 @@ impl MouseTargets {
                 Button::PinMirror => app.mirrors.toggle_pin(),
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
                 Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
+                Button::ToggleWfsView => app.wfs.toggle_view(),
+                Button::ToggleWfsFlux => app.wfs.toggle_flux(),
             }
             return true;
         }
@@ -88,6 +93,14 @@ impl MouseTargets {
                     .as_mut()
                     .is_some_and(|settings| settings.click(position))
             };
+        }
+        if self.wfs_map.contains(position) {
+            if let Some(forward) = step {
+                app.wfs.move_row(forward);
+            } else {
+                app.wfs.select_from_map(self.wfs_map, position);
+            }
+            return true;
         }
         if let Some(&(area, list, offset, count)) = self
             .lists
