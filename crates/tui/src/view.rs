@@ -33,8 +33,8 @@ pub fn mirror_slots(area: Rect, settings: bool) -> usize {
     crate::mirror_view::slots(maps)
 }
 
-pub fn measurement_slots(area: Rect) -> usize {
-    crate::measurements::slots(areas(area, Page::Measurements)[2])
+pub fn measurement_slots(area: Rect, selector_visible: bool) -> usize {
+    crate::measurements::slots(areas(area, Page::Measurements)[2], selector_visible)
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
@@ -123,7 +123,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         Page::Mirrors => {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
-        Page::Measurements => "↑↓ Measurement  Enter Show/Hide  m Mirrors  c Sessions  q Quit",
+        Page::Measurements if app.measurements.selector_visible() => {
+            "↑↓ Select  Enter Show/Hide plot  s Hide selector  q Quit"
+        }
+        Page::Measurements => "s Show selector  m Mirrors  c Sessions  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
@@ -250,6 +253,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             true,
         ),
         (
+            if app.measurements.selector_visible() {
+                "[Hide selector]"
+            } else {
+                "[Show selector]"
+            },
+            Button::ToggleMeasurementSelector,
+            false,
+            app.page == Page::Measurements && app.measurements.has_plots(),
+        ),
+        (
             "[Attach]",
             Button::Attach,
             false,
@@ -275,13 +288,15 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         ),
         (
             if app.measurements.selected_is_open() {
-                "[Hide]"
+                "[Hide plot]"
             } else {
-                "[Show]"
+                "[Show plot]"
             },
             Button::ToggleMeasurement,
             false,
-            app.page == Page::Measurements && app.measurements.has_plots(),
+            app.page == Page::Measurements
+                && app.measurements.has_plots()
+                && app.measurements.selector_visible(),
         ),
         (
             if app.mirrors.is_pinned(app.mirrors.selected()) {

@@ -16,6 +16,7 @@ pub enum Button {
     MirrorSettings,
     PinMirror,
     ToggleMeasurement,
+    ToggleMeasurementSelector,
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +74,7 @@ impl MouseTargets {
                 Button::MirrorSettings => app.mirrors.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
+                Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
             }
             return true;
         }

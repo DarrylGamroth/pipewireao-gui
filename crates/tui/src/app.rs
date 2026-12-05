@@ -809,6 +809,9 @@ impl App {
             KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.page == Page::Mirrors => self.mirrors.toggle_settings(),
+            KeyCode::Char('s') if self.page == Page::Measurements => {
+                self.measurements.toggle_selector()
+            }
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
                     self.error(error);
@@ -847,11 +850,15 @@ impl App {
                 self.mirrors.select_actuator(key == KeyCode::Down);
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
-            KeyCode::Enter if self.page == Page::Measurements => {
+            KeyCode::Enter
+                if self.page == Page::Measurements && self.measurements.selector_visible() =>
+            {
                 self.measurements.toggle_selected()
             }
             KeyCode::Up | KeyCode::Down if self.page == Page::Measurements => {
-                self.measurements.move_selection(key == KeyCode::Down);
+                if self.measurements.selector_visible() {
+                    self.measurements.move_selection(key == KeyCode::Down);
+                }
             }
             KeyCode::Left | KeyCode::Right if self.page == Page::Wfs => {
                 self.wfs.move_sensor(key == KeyCode::Right);

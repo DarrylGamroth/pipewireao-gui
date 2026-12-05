@@ -65,8 +65,10 @@ observed offset.
 
 Press `t` or select **Measurements** to plot configured time series and X–Y
 measurements. Classic opens **Wavefront RMS** and **WFS mean slopes · X–Y**
-by default. Use the arrow keys or the mouse to select a plot and Enter to show
-or hide it. X–Y plots mark the latest sample. Hiding a plot releases its
+by default. Use the arrow keys or the mouse to select a plot in the right
+sidebar and Enter to show or hide it. Press `s` or click **Hide selector**
+or **Show selector** to give the plots more room or bring back the list.
+X–Y plots mark the latest sample. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
