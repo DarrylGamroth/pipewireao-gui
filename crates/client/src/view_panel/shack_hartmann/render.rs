@@ -47,7 +47,7 @@ pub(in crate::view_panel) fn paint_overlays(
         if presentation.show_flux
             && let Some(flux) = data.flux_display(index)
         {
-            let radius = (2.0 + 8.0 * flux.sqrt())
+            let radius = (2.0 + 8.0 * (flux * presentation.flux_scale).sqrt())
                 .min((region_rect.width().min(region_rect.height()) * 0.5 - 0.5).max(0.0));
             painter.circle_filled(
                 center,
@@ -294,44 +294,56 @@ mod tests {
     }
 
     #[test]
-    fn flux_glyph_fits_inside_its_subaperture() {
+    fn flux_glyphs_fit_their_subapertures_and_separate_at_lower_scale() {
         let mut fixture = ShackHartmannFixture::new();
-        fixture.subapertures = vec![Subaperture {
-            center: [0.5, 0.5],
-            half_extent: [0.1, 0.05],
-            slope: [0.; 2],
-            flux: 16.0,
-            valid: true,
-        }];
+        fixture.subapertures = [(0.25, 0.5), (0.75, 16.0)]
+            .into_iter()
+            .map(|(x, flux)| Subaperture {
+                center: [x, 0.5],
+                half_extent: [0.1, 0.05],
+                slope: [0.; 2],
+                flux,
+                valid: true,
+            })
+            .collect();
         let mut presentation = ShackHartmannPresentation::new(false);
         presentation.show_flux = true;
         presentation.show_validity = false;
         let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0));
-        let bounds = subaperture_region(&fixture.subapertures[0])
-            .unwrap()
-            .canvas_rect(canvas);
         let context = egui::Context::default();
-        let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-            paint_overlays(
-                ui.painter(),
-                canvas,
-                Viewport::FULL,
-                &fixture,
-                &presentation,
-            );
-        });
-        let circle = output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Circle(circle) if circle.center == bounds.center() => Some(circle),
-                _ => None,
-            })
-            .expect("flux circle");
-        assert!(circle.radius > 0.0);
-        assert!(bounds.contains_rect(Rect::from_center_size(
-            circle.center,
-            Vec2::splat(2.0 * circle.radius)
-        )));
+        let radii = |presentation: &ShackHartmannPresentation| {
+            let output = context.run_test_ui(egui::RawInput::default(), |ui| {
+                paint_overlays(ui.painter(), canvas, Viewport::FULL, &fixture, presentation);
+            });
+            fixture
+                .subapertures
+                .iter()
+                .map(|subaperture| {
+                    let bounds = subaperture_region(subaperture).unwrap().canvas_rect(canvas);
+                    let circle = output
+                        .shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Circle(circle) if circle.center == bounds.center() => {
+                                Some(circle)
+                            }
+                            _ => None,
+                        })
+                        .expect("flux circle");
+                    assert!(circle.radius > 0.0);
+                    assert!(bounds.contains_rect(Rect::from_center_size(
+                        circle.center,
+                        Vec2::splat(2.0 * circle.radius)
+                    )));
+                    circle.radius
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = radii(&presentation);
+        assert_eq!(original[0], original[1]);
+        presentation.flux_scale = 0.1;
+        let reduced = radii(&presentation);
+        assert!(reduced[0] < reduced[1]);
+        assert!(reduced[0] < original[0]);
     }
 }

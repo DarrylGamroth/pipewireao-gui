@@ -241,7 +241,9 @@ impl WfsOverlay {
         match &mut self.presentation {
             WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) => {
                 Section::new("Layers")
-                    .keywords("Subapertures Slope vectors Subaperture flux Validity Opacity")
+                    .keywords(
+                        "Subapertures Slope vectors Subaperture flux Flux scale Validity Opacity",
+                    )
                     .id_salt(("wfs-overlay-layers", self.spec.id()))
                     .default_open(true)
                     .show(ui, |ui| {
@@ -249,6 +251,17 @@ impl WfsOverlay {
                             settings_checkbox(ui, &mut layers.show_subapertures, "Subapertures");
                             settings_checkbox(ui, &mut layers.show_slope_vectors, "Slope vectors");
                             settings_checkbox(ui, &mut layers.show_flux, "Subaperture flux");
+                            let label = ui.label("Flux scale");
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut layers.flux_scale,
+                                    ShackHartmannPresentation::FLUX_SCALE_RANGE,
+                                )
+                                .logarithmic(true)
+                                .suffix("×"),
+                            )
+                            .labelled_by(label.id);
+                            ui.end_row();
                             settings_checkbox(ui, &mut layers.show_validity, "Validity");
                             opacity_control(ui, &mut layers.overlay_opacity);
                         });
@@ -764,6 +777,7 @@ mod tests {
         }
         let mut storage = Storage::default();
         let mut shack_hartmann = ShackHartmannPresentation::new(true);
+        shack_hartmann.flux_scale = 0.25;
         shack_hartmann.measurements = vec![ShackHartmannMeasurement::MeanFlux];
         let mut pyramid = pyramid::PyramidPresentation::new(None);
         pyramid.measurements.clear();

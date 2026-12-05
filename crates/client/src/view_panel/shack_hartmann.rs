@@ -65,7 +65,7 @@ impl ShackHartmannMeasurement {
     }
 }
 
-/// Each pixel panel owns its layer visibility and slope display scale.
+/// Each pixel panel owns its layer visibility and display scales.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShackHartmannPresentation {
@@ -75,12 +75,20 @@ pub struct ShackHartmannPresentation {
     pub show_validity: bool,
     pub overlay_opacity: f32,
     pub slope_scale: f32,
+    #[serde(default = "ShackHartmannPresentation::default_flux_scale")]
+    pub flux_scale: f32,
     /// Summary measurements selected independently for this pixel panel.
     #[serde(default = "ShackHartmannMeasurement::all")]
     pub measurements: Vec<ShackHartmannMeasurement>,
 }
 
 impl ShackHartmannPresentation {
+    pub(super) const FLUX_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.01..=8.0;
+
+    fn default_flux_scale() -> f32 {
+        1.0
+    }
+
     pub(super) fn new(show_slope_vectors: bool) -> Self {
         Self {
             show_subapertures: true,
@@ -89,6 +97,7 @@ impl ShackHartmannPresentation {
             show_validity: true,
             overlay_opacity: 0.85,
             slope_scale: 1.0,
+            flux_scale: Self::default_flux_scale(),
             measurements: ShackHartmannMeasurement::all(),
         }
     }
@@ -96,6 +105,10 @@ impl ShackHartmannPresentation {
     pub(super) fn normalized(mut self) -> Self {
         self.overlay_opacity = finite_or(self.overlay_opacity, 0.85).clamp(0.05, 1.0);
         self.slope_scale = finite_or(self.slope_scale, 1.0).clamp(0.1, 8.0);
+        self.flux_scale = finite_or(self.flux_scale, Self::default_flux_scale()).clamp(
+            *Self::FLUX_SCALE_RANGE.start(),
+            *Self::FLUX_SCALE_RANGE.end(),
+        );
         self
     }
 }
