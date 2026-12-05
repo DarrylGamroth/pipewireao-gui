@@ -17,7 +17,7 @@ fn areas(area: Rect, page: Page) -> [Rect; 5] {
         Constraint::Length(4),
         Constraint::Length(1),
         Constraint::Fill(2),
-        if matches!(page, Page::Mirrors | Page::Measurements) {
+        if matches!(page, Page::Mirrors | Page::Measurements | Page::Wfs) {
             Constraint::Length(0)
         } else {
             Constraint::Fill(1)
@@ -93,6 +93,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         Page::Measurements => {
             crate::measurements::draw(frame, browser, &app.measurements, &mut mouse)
         }
+        Page::Wfs => app
+            .wfs
+            .draw(frame, browser, app.graph.snapshot(), &mut mouse),
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
     }
 
@@ -121,6 +124,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
         Page::Measurements => "↑↓ Measurement  Enter Show/Hide  m Mirrors  c Sessions  q Quit",
+        Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
@@ -232,6 +236,12 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::Page(Page::Measurements),
             app.page == Page::Measurements,
             app.measurements.has_plots(),
+        ),
+        (
+            "[WFS]",
+            Button::Page(Page::Wfs),
+            app.page == Page::Wfs,
+            app.wfs.has_sensors(),
         ),
         (
             "[Graph]",

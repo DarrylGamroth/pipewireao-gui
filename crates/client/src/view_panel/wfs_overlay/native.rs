@@ -26,10 +26,37 @@ enum ProductValues {
     Floats(Vec<f32>),
     Validity(Vec<bool>),
 }
-struct ProductSample {
+pub(super) struct ProductSample {
     header: SampleHeader,
     revision: u64,
     values: ProductValues,
+}
+impl ProductSample {
+    pub(super) fn slope(&self, index: usize) -> Option<[f32; 2]> {
+        let ProductValues::Floats(values) = &self.values else {
+            return None;
+        };
+        let first = index.checked_mul(2)?;
+        let slope = [*values.get(first)?, *values.get(first + 1)?];
+        slope.iter().all(|v| v.is_finite()).then_some(slope)
+    }
+
+    pub(super) fn flux(&self, index: usize) -> Option<f32> {
+        let ProductValues::Floats(values) = &self.values else {
+            return None;
+        };
+        values
+            .get(index)
+            .copied()
+            .filter(|v| v.is_finite() && *v >= 0.)
+    }
+
+    pub(super) fn validity(&self, index: usize) -> Option<bool> {
+        let ProductValues::Validity(values) = &self.values else {
+            return None;
+        };
+        values.get(index).copied()
+    }
 }
 #[derive(Default)]
 struct ProductCache {
@@ -483,26 +510,13 @@ impl ShackHartmannData for NativeInput<'_> {
         self.data.geometry.get(index).copied()
     }
     fn slope(&self, index: usize) -> Option<[f32; 2]> {
-        let ProductValues::Floats(values) = &self.samples?[0]?.values else {
-            return None;
-        };
-        let slope = [*values.get(index * 2)?, *values.get(index * 2 + 1)?];
-        slope.iter().all(|v| v.is_finite()).then_some(slope)
+        self.samples?[0]?.slope(index)
     }
     fn flux(&self, index: usize) -> Option<f32> {
-        let ProductValues::Floats(values) = &self.samples?[1]?.values else {
-            return None;
-        };
-        values
-            .get(index)
-            .copied()
-            .filter(|v| v.is_finite() && *v >= 0.)
+        self.samples?[1]?.flux(index)
     }
     fn validity(&self, index: usize) -> Option<bool> {
-        let ProductValues::Validity(values) = &self.samples?[2]?.values else {
-            return None;
-        };
-        values.get(index).copied()
+        self.samples?[2]?.validity(index)
     }
     fn slope_display(&self, index: usize) -> Option<[f32; 2]> {
         let slope = self.slope(index)?;
@@ -524,7 +538,11 @@ impl ShackHartmannData for NativeInput<'_> {
 fn usable(header: &SampleHeader) -> bool {
     !header.corrupted && header.timestamp_nanoseconds.is_some()
 }
-fn decode(frame: &NdArrayFrameSnapshot, index: usize, count: usize) -> Option<ProductSample> {
+pub(super) fn decode(
+    frame: &NdArrayFrameSnapshot,
+    index: usize,
+    count: usize,
+) -> Option<ProductSample> {
     let header = frame.header.filter(usable)?;
     if index == 3 {
         if frame.schema != crate::schemas::SHACK_HARTMANN_SUMMARY_V1

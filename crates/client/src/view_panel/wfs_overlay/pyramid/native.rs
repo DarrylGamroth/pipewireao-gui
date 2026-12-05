@@ -110,14 +110,14 @@ impl NativePyramidData {
             {
                 return None;
             }
-            let values = self.decode(flux)?;
+            let values = decode_flux(flux, &self.binding.expected_schema)?;
             // A newly corrupt, reconfigured or reset standalone sample is a
             // boundary even if the snapshot still contains an older group.
             for (identity, member) in [(detector, pixels), (source, flux)] {
                 if let Some(latest) = snapshot.ndarray_frame(identity) {
                     let latest_header = latest.header.filter(usable)?;
                     if identity == source {
-                        self.decode(latest)?;
+                        decode_flux(latest, &self.binding.expected_schema)?;
                     } else if !self.compatible(latest) {
                         return None;
                     }
@@ -189,24 +189,6 @@ impl NativePyramidData {
             && frame.ndarray_element_type() == Some(NdArrayElementType::U16Le)
             && frame.ndarray_rank() == Some(2)
             && [frame.rows(), frame.columns()] == self.layout.detector_shape
-    }
-    fn decode(&self, frame: &NdArrayFrameSnapshot) -> Option<[f64; 4]> {
-        if frame.schema != self.binding.expected_schema
-            || frame.native_rank != 1
-            || [frame.rows, frame.columns] != [1, 4]
-            || frame.element_type != NdArrayElementType::F64Le
-            || frame.layout != NdArrayLayout::RowMajor
-            || frame.bytes.len() != 32
-        {
-            return None;
-        }
-        let values = std::array::from_fn(|index| {
-            f64::from_le_bytes(frame.bytes[index * 8..index * 8 + 8].try_into().unwrap())
-        });
-        values
-            .iter()
-            .all(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
-            .then_some(values)
     }
     pub(in crate::view_panel::wfs_overlay) fn values(
         &self,
@@ -293,6 +275,29 @@ fn usable(header: &SampleHeader) -> bool {
 }
 fn same_frame(a: SampleHeader, b: SampleHeader) -> bool {
     a.sequence == b.sequence && a.timestamp_nanoseconds == b.timestamp_nanoseconds
+}
+
+pub(in crate::view_panel::wfs_overlay) fn decode_flux(
+    frame: &NdArrayFrameSnapshot,
+    expected_schema: &str,
+) -> Option<[f64; 4]> {
+    frame.header.filter(usable)?;
+    if frame.schema != expected_schema
+        || frame.native_rank != 1
+        || [frame.rows, frame.columns] != [1, 4]
+        || frame.element_type != NdArrayElementType::F64Le
+        || frame.layout != NdArrayLayout::RowMajor
+        || frame.bytes.len() != 32
+    {
+        return None;
+    }
+    let values = std::array::from_fn(|index| {
+        f64::from_le_bytes(frame.bytes[index * 8..index * 8 + 8].try_into().unwrap())
+    });
+    values
+        .iter()
+        .all(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
+        .then_some(values)
 }
 
 #[cfg(test)]

@@ -41,10 +41,10 @@ pub use property::{
 };
 pub use sample::{
     MAX_NDARRAY_DIMENSIONS, NDARRAY_OBSERVATION_GROUP_ROLES, NdArrayElementType,
-    NdArrayFrameSnapshot, NdArrayLayout, NdArrayObservationGroup, SampleAcquisition, SampleBytes,
-    SampleClock, SampleHeader, SampleMetadataRecord, SampleSnapshot, SampleTiming,
-    VideoFrameSnapshot, VideoPixelFormat, ndarray_observation_group_roles,
-    validate_sample_metadata_records,
+    NdArrayFrameSnapshot, NdArrayLayout, NdArrayObservationGroup, SHACK_HARTMANN_PRODUCT_ROLES,
+    SampleAcquisition, SampleBytes, SampleClock, SampleHeader, SampleMetadataRecord,
+    SampleSnapshot, SampleTiming, VideoFrameSnapshot, VideoPixelFormat,
+    ndarray_observation_group_roles, validate_sample_metadata_records,
 };
 pub use snapshot::ClientSnapshot;
 

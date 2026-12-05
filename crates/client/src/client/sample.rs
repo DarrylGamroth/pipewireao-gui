@@ -139,6 +139,13 @@ impl NdArrayFrameSnapshot {
     }
 }
 
+/// Canonical member order for the SHWFS product observations.
+pub const SHACK_HARTMANN_PRODUCT_ROLES: [super::ViewBinding; 3] = [
+    super::ViewBinding::Slopes,
+    super::ViewBinding::Flux,
+    super::ViewBinding::Validity,
+];
+
 /// Canonical member order for one coherent pixel and SHWFS product observation.
 pub const NDARRAY_OBSERVATION_GROUP_ROLES: [super::ViewBinding; 4] = [
     super::ViewBinding::Source,
@@ -156,19 +163,21 @@ pub fn ndarray_observation_group_roles(
     const PYRAMID: &[super::ViewBinding] = &[Source, Flux];
     const SHWFS: &[super::ViewBinding] = &[Source, Slopes, Flux, Validity, Summary];
     let bindings = bindings.into_iter().collect::<Vec<_>>();
-    [PYRAMID, &NDARRAY_OBSERVATION_GROUP_ROLES, SHWFS]
-        .into_iter()
-        .find(|roles| {
-            roles.len() == bindings.len() && roles.iter().all(|role| bindings.contains(role))
-        })
+    [
+        PYRAMID,
+        &SHACK_HARTMANN_PRODUCT_ROLES,
+        &NDARRAY_OBSERVATION_GROUP_ROLES,
+        SHWFS,
+    ]
+    .into_iter()
+    .find(|roles| roles.len() == bindings.len() && roles.iter().all(|role| bindings.contains(role)))
 }
 
-/// An atomically admitted, owned pixel and product tuple with matching SPA Headers.
+/// Atomically admitted, owned observations with matching SPA Headers.
 #[derive(Clone, Debug)]
 pub struct NdArrayObservationGroup {
-    /// Source/Flux for pyramid pupils, or pixel/SHWFS products in
-    /// [`NDARRAY_OBSERVATION_GROUP_ROLES`] order with an optional final Summary.
-    /// Admission accepts exactly two, four or five members.
+    /// Source/Flux for pyramid pupils, SHWFS products, or pixels and SHWFS
+    /// products with an optional final Summary.
     pub frames: Vec<NdArrayFrameSnapshot>,
 }
 

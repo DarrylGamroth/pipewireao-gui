@@ -3,6 +3,7 @@
 pub(super) mod frame;
 mod native;
 mod pyramid;
+pub(super) mod readout;
 
 use pyramid::fixture::FourFacePyramidFixture;
 

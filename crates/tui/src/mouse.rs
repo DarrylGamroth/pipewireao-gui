@@ -24,6 +24,8 @@ pub enum List {
     Nodes,
     Mirrors,
     Measurements,
+    WfsSensors,
+    WfsRows,
 }
 
 #[derive(Default)]
@@ -97,6 +99,8 @@ impl MouseTargets {
                 let key = match (list, forward) {
                     (List::Mirrors, true) => KeyCode::Char(']'),
                     (List::Mirrors, false) => KeyCode::Char('['),
+                    (List::WfsSensors, true) => KeyCode::Right,
+                    (List::WfsSensors, false) => KeyCode::Left,
                     (_, true) => KeyCode::Down,
                     (_, false) => KeyCode::Up,
                 };
@@ -109,6 +113,8 @@ impl MouseTargets {
                         List::Nodes => app.node_row = index,
                         List::Mirrors => app.mirrors.select_panel(index),
                         List::Measurements => app.measurements.selected = index,
+                        List::WfsSensors => app.wfs.select_sensor(index),
+                        List::WfsRows => app.wfs.select_row(index),
                     }
                 }
             }

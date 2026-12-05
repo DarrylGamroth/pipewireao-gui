@@ -50,6 +50,7 @@ pub enum Page {
     Sessions,
     Mirrors,
     Measurements,
+    Wfs,
     Graph,
 }
 
@@ -61,6 +62,7 @@ pub struct App {
     pub log: EventLog,
     pub mirrors: Mirrors,
     pub measurements: crate::measurements::Measurements,
+    pub wfs: crate::wfs::Wfs,
     pub session_row: usize,
     pub node_row: usize,
     pub loop_row: usize,
@@ -97,6 +99,7 @@ impl App {
             log: EventLog::default(),
             mirrors: Mirrors::default(),
             measurements: crate::measurements::Measurements::default(),
+            wfs: crate::wfs::Wfs::default(),
             session_row: 0,
             node_row: 0,
             loop_row: 0,
@@ -200,6 +203,7 @@ impl App {
         self.graph = ClientModel::default();
         self.mirrors.reset();
         self.measurements.disconnect();
+        self.wfs.configure(self.mirrors.document());
         self.log.observe_pipewire(self.graph.snapshot());
         if self.edit.take().is_some() {
             self.status = "Edit cancelled.".into();
@@ -277,7 +281,7 @@ impl App {
                 })
             );
         }
-        let mirror_session_matches = self.selected.as_ref().is_some_and(|selected| {
+        let session_matches = self.selected.as_ref().is_some_and(|selected| {
             self.binding
                 .as_ref()
                 .is_none_or(|binding| binding.label == selected.record.label)
@@ -293,10 +297,7 @@ impl App {
             match NativeAdapter::start(Arc::new(|| {}), remote) {
                 Ok(adapter) => {
                     self.observation = Some(adapter);
-                    if self.page == Page::Sessions
-                        && mirror_session_matches
-                        && self.mirrors.has_panels()
-                    {
+                    if self.page == Page::Sessions && session_matches && self.mirrors.has_panels() {
                         self.page = Page::Mirrors;
                     }
                 }
@@ -313,17 +314,21 @@ impl App {
         {
             self.error(error);
         }
-        if mirror_session_matches && self.rtc.snapshot_ref().fresh_status {
-            self.mirrors.resolve_instrument(|| {
+        if session_matches
+            && self.rtc.snapshot_ref().fresh_status
+            && let Some(resolved) = self.mirrors.resolve_instrument(|| {
                 self.session
                     .active
                     .as_ref()
                     .and_then(RtcAdapter::instrument_definition)
                     .unwrap_or_else(|| Err("Instrument definition unavailable".into()))
-            });
+            })
+        {
+            self.wfs.configure(Some(&resolved));
+            changed = true;
         }
         if let Some(adapter) = self.observation.as_mut() {
-            let charts = if self.page == Page::Measurements && mirror_session_matches {
+            let charts = if self.page == Page::Measurements && session_matches {
                 self.measurements.visible()
             } else {
                 Vec::new()
@@ -345,9 +350,13 @@ impl App {
             submit_observations(&mut self.graph, adapter, requests);
             let mut intents = self.mirrors.observe(
                 self.graph.snapshot(),
-                self.page == Page::Mirrors && mirror_session_matches,
+                self.page == Page::Mirrors && session_matches,
             );
             intents.extend(self.measurements.observe(self.graph.snapshot(), charts));
+            intents.extend(self.wfs.observe(
+                self.graph.snapshot(),
+                self.page == Page::Wfs && session_matches,
+            ));
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
@@ -795,6 +804,7 @@ impl App {
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('m') => self.show_page(Page::Mirrors),
             KeyCode::Char('t') => self.show_page(Page::Measurements),
+            KeyCode::Char('w') if self.wfs.has_sensors() => self.show_page(Page::Wfs),
             KeyCode::Char('g') => self.show_page(Page::Graph),
             KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
@@ -843,11 +853,18 @@ impl App {
             KeyCode::Up | KeyCode::Down if self.page == Page::Measurements => {
                 self.measurements.move_selection(key == KeyCode::Down);
             }
+            KeyCode::Left | KeyCode::Right if self.page == Page::Wfs => {
+                self.wfs.move_sensor(key == KeyCode::Right);
+            }
+            KeyCode::Up | KeyCode::Down if self.page == Page::Wfs => {
+                self.wfs.move_row(key == KeyCode::Down);
+            }
             KeyCode::Tab => {
                 self.show_page(match self.page {
                     Page::Sessions => Page::Mirrors,
                     Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
-                    Page::Mirrors | Page::Measurements => Page::Graph,
+                    Page::Mirrors | Page::Measurements if self.wfs.has_sensors() => Page::Wfs,
+                    Page::Mirrors | Page::Measurements | Page::Wfs => Page::Graph,
                     Page::Graph => Page::Sessions,
                 });
             }

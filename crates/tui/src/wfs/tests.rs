@@ -1,0 +1,239 @@
+use super::*;
+use crate::mirrors::tests::model_with_sources;
+use pipewireao_gui::{
+    client::{
+        AdapterEvent, AdapterRequest, ClientModel, NdArrayElementType, NdArrayFrameSnapshot,
+        NdArrayLayout, NodeIdentity, SampleBytes, SampleHeader, SampleSnapshot,
+    },
+    operator_view::parse_and_validate,
+    schemas::{
+        PYRAMID_PUPIL_FLUX_ADU_F64_V1, SHACK_HARTMANN_FLUX_V1, SHACK_HARTMANN_SLOPES_V1,
+        SHACK_HARTMANN_VALIDITY_V1,
+    },
+};
+use ratatui::{Terminal, backend::TestBackend};
+use std::sync::Arc;
+
+fn views() -> OperatorViewDocument {
+    parse_and_validate(
+        r#"
+schema_version: 11
+overlay:
+- id: sh
+  kind: shack_hartmann_wavefront_sensor
+  native_layout:
+    expected_schema: raw-u16
+    detector_shape: [4, 4]
+    subaperture_shape: [2, 2]
+    subaperture_origins: [[0, 2], [2, 0]]
+  native_products:
+    source_group: lenslets
+    frame_association: spa_header_sequence
+    slope_to_image: [1, 1]
+    slope_units: detector pixel
+    flux_display_scale: 0.001
+    flux_units: calibrated ADU per exposure
+    slopes:
+      source: {node_name: slopes, media_name: slopes}
+      expected_schema: pipewireao/shack-hartmann-slopes-f32/1
+    flux:
+      source: {node_name: flux, media_name: flux}
+      expected_schema: pipewireao/shack-hartmann-flux-f32/1
+    validity:
+      source: {node_name: validity, media_name: validity}
+      expected_schema: pipewireao/shack-hartmann-validity-bool/1
+- id: pyramid
+  kind: pyramid_wavefront_sensor
+  native_layout:
+    kind: pyramid
+    expected_schema: raw-u16
+    detector_shape: [4, 4]
+    pupil_shape: [2, 2]
+    pupil_origins: [[0, 0], [0, 2], [2, 0], [2, 2]]
+  native_flux:
+    source: {node_name: pupils, media_name: flux}
+    expected_schema: pipewireao/pyramid-pupil-flux-adu-f64/1
+    units: ADC counts
+view:
+- id: shwfs
+  kind: ndarray
+  title: SHWFS
+  source: {node_name: detector, media_name: pixels}
+  overlay: sh
+- id: pyramid-detector
+  kind: ndarray
+  title: Pyramid detector
+  source: {node_name: detector, media_name: pixels}
+  overlay: pyramid
+"#,
+        crate::VIEW_LIMITS,
+    )
+    .unwrap()
+}
+
+fn frame(
+    source: NodeIdentity,
+    schema: &str,
+    shape: Vec<u32>,
+    element_type: NdArrayElementType,
+    bytes: Vec<u8>,
+) -> NdArrayFrameSnapshot {
+    NdArrayFrameSnapshot {
+        source,
+        sample_revision: 1,
+        header: Some(SampleHeader {
+            sequence: 1,
+            timestamp_nanoseconds: Some(20),
+            flags: 0,
+            offset: 0,
+            discontinuity: false,
+            corrupted: false,
+        }),
+        metadata_records: Vec::new(),
+        trigger_classification: None,
+        optical_classification: None,
+        acquisition: None,
+        native_rank: shape.len() as u32,
+        rows: if shape.len() == 2 { shape[0] } else { 1 },
+        columns: *shape.last().unwrap(),
+        native_shape: shape,
+        element_type,
+        layout: NdArrayLayout::RowMajor,
+        schema: schema.into(),
+        bytes: Arc::new(SampleBytes::new(bytes)),
+    }
+}
+
+fn observe(wfs: &mut Wfs, model: &mut ClientModel, visible: bool) -> Vec<AdapterRequest> {
+    let mut requests = Vec::new();
+    for intent in wfs.observe(model.snapshot(), visible) {
+        for request in model.reduce_intent(intent) {
+            model.adapter_submission_succeeded(&request);
+            requests.push(request);
+        }
+    }
+    requests
+}
+
+fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    terminal
+        .draw(|frame| wfs.draw(frame, frame.area(), snapshot, &mut MouseTargets::default()))
+        .unwrap()
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let (mut model, [slopes, flux, validity, detector]) = model_with_sources([
+        ("slopes", "slopes"),
+        ("flux", "flux"),
+        ("validity", "validity"),
+        ("detector", "pixels"),
+    ]);
+    let requests = observe(&mut wfs, &mut model, true);
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| matches!(
+        request, AdapterRequest::RequestObservation { source, .. } if *source != detector
+    )));
+    let frames = [
+        frame(
+            slopes,
+            SHACK_HARTMANN_SLOPES_V1,
+            vec![2, 2],
+            NdArrayElementType::F32Le,
+            [0.25_f32, -0.5, f32::NAN, 1.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ),
+        frame(
+            flux,
+            SHACK_HARTMANN_FLUX_V1,
+            vec![2],
+            NdArrayElementType::F32Le,
+            [1600.0_f32, 40.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ),
+        frame(
+            validity,
+            SHACK_HARTMANN_VALIDITY_V1,
+            vec![2],
+            NdArrayElementType::Bool8,
+            vec![1, 0],
+        ),
+    ];
+    let group = |frames| AdapterEvent::NdArrayObservationGroup {
+        generation: slopes.connection_generation,
+        view_id: "shwfs".into(),
+        frames,
+    };
+    let mut mismatched = frames.clone();
+    mismatched[2].header.as_mut().unwrap().sequence += 1;
+    model.reduce_event(group(mismatched.to_vec()));
+    assert!(!render(&mut wfs, model.snapshot()).contains("1.60000e3"));
+
+    model.reduce_event(group(frames.to_vec()));
+    let screen = render(&mut wfs, model.snapshot());
+    for text in [
+        "(2, 0)",
+        "2.50000e-1",
+        "-5.00000e-1",
+        "1.60000e3",
+        "Yes",
+        "No",
+    ] {
+        assert!(screen.contains(text), "missing {text}");
+    }
+    wfs.move_row(true);
+    assert_eq!(wfs.rows.selected(), Some(1));
+
+    assert_eq!(observe(&mut wfs, &mut model, false).len(), 3);
+    assert!(!wfs.is_streaming());
+    assert!(!render(&mut wfs, model.snapshot()).contains("1.60000e3"));
+}
+
+#[test]
+fn pupils_keep_owner_order_and_reject_corrupted_flux() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    wfs.move_sensor(true);
+    let (mut model, [pupils]) = model_with_sources([("pupils", "flux")]);
+    assert!(matches!(
+        observe(&mut wfs, &mut model, true).as_slice(),
+        [AdapterRequest::RequestObservation { source, .. }] if *source == pupils
+    ));
+    let mut flux = frame(
+        pupils,
+        PYRAMID_PUPIL_FLUX_ADU_F64_V1,
+        vec![4],
+        NdArrayElementType::F64Le,
+        [10_f64, 700., 200., 400.]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect(),
+    );
+    let sample = |frame| AdapterEvent::Sample {
+        generation: pupils.connection_generation,
+        sample: SampleSnapshot::NdArray(frame),
+    };
+    model.reduce_event(sample(flux.clone()));
+    let screen = render(&mut wfs, model.snapshot());
+    assert!(screen.contains("Flux (ADU per exposure)"));
+    assert!(screen.find("700").unwrap() < screen.find("200").unwrap());
+
+    flux.sample_revision += 1;
+    flux.header.as_mut().unwrap().corrupted = true;
+    model.reduce_event(sample(flux));
+    assert!(!render(&mut wfs, model.snapshot()).contains("700"));
+    wfs.configure(None);
+    assert!(render(&mut wfs, model.snapshot()).contains("No WFS measurements configured"));
+}

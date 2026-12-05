@@ -34,6 +34,7 @@ pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessio
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{MeasurementAxes, MeasurementPlot, TimeSeriesPresentation};
 pub use wfs_overlay::WfsOverlayPresentation;
+pub use wfs_overlay::readout::{SubapertureMeasurement, WfsReadout, WfsSamples};
 
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc};
 

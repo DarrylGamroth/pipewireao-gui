@@ -371,8 +371,7 @@ impl NativeAdapter {
         self.last_group_revision
             .retain(|view, _| samples.ndarray_groups.contains_key(view));
         for (view_id, group) in &samples.ndarray_groups {
-            if !matches!(group.frames.len(), 2 | 4 | 5) || group.sources.len() != group.frames.len()
-            {
+            if !(2..=5).contains(&group.frames.len()) || group.sources.len() != group.frames.len() {
                 continue;
             }
             let revisions = group

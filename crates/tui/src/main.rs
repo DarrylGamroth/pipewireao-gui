@@ -16,6 +16,7 @@ mod mirror_view;
 mod mirrors;
 mod mouse;
 mod view;
+mod wfs;
 
 use app::{App, Target};
 
@@ -72,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut app = App::new(binding, target);
     app.measurements = measurements::Measurements::new(document.as_ref());
+    app.wfs.configure(document.as_ref());
     app.mirrors = mirrors::Mirrors::new(document);
     ratatui::run(|terminal| {
         let _capture = MouseCapture;
@@ -109,7 +111,11 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         }
         let interval = if app.mirrors.clipping_animating() {
             16
-        } else if app.busy() || app.mirrors.is_streaming() || app.measurements.is_streaming() {
+        } else if app.busy()
+            || app.mirrors.is_streaming()
+            || app.measurements.is_streaming()
+            || app.wfs.is_streaming()
+        {
             50
         } else {
             250

@@ -57,19 +57,27 @@ impl Mirrors {
     pub fn resolve_instrument(
         &mut self,
         definition: impl FnOnce() -> Result<InstrumentDefinition, String>,
-    ) {
-        if self.checked_instrument || !self.views.iter().any(ViewPanel::requires_instrument) {
-            return;
+    ) -> Option<OperatorViewDocument> {
+        let document = self.document.as_ref()?;
+        if self.checked_instrument || !document.requires_instrument() {
+            return None;
         }
         self.checked_instrument = true;
-        let Some(document) = self.document.as_ref() else {
-            return;
-        };
         match definition().and_then(|value| document.resolve_instrument(&value, crate::VIEW_LIMITS))
         {
-            Ok(resolved) => self.views = mirror_views(Some(&resolved)),
-            Err(error) => self.instrument_error = Some(error),
+            Ok(resolved) => {
+                self.views = mirror_views(Some(&resolved));
+                Some(resolved)
+            }
+            Err(error) => {
+                self.instrument_error = Some(error);
+                None
+            }
         }
+    }
+
+    pub fn document(&self) -> Option<&OperatorViewDocument> {
+        self.document.as_ref()
     }
 
     pub fn observe(&mut self, snapshot: &ClientSnapshot, displayed: bool) -> Vec<ClientIntent> {

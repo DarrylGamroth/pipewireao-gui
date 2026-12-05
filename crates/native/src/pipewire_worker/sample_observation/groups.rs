@@ -262,10 +262,10 @@ mod tests {
     use pipewireao_gui::client::ObservationId;
 
     fn desired(count: usize) -> DesiredSampleObservations {
-        let roles = if count == 2 {
-            &[ViewBinding::Source, ViewBinding::Flux][..]
-        } else {
-            &ROLES[..count]
+        let roles = match count {
+            2 => &[ViewBinding::Source, ViewBinding::Flux][..],
+            3 => &pipewireao_gui::client::SHACK_HARTMANN_PRODUCT_ROLES,
+            _ => &ROLES[..count],
         };
         roles
             .iter()
@@ -505,7 +505,7 @@ mod tests {
     #[test]
     fn discontinuous_frames_keep_exact_cohorts_including_a_lagging_summary() {
         let now = Instant::now();
-        for count in [2, 4, 5] {
+        for count in 2..=5 {
             for member in 0..count {
                 let mut groups = configured_members(count);
                 for sequence in [7, 9] {
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn malformed_roles_or_duplicate_sources_cannot_configure_a_cohort() {
-        for count in [2, 4, 5] {
+        for count in 2..=5 {
             for failure in 0..4 {
                 let mut desired = desired(count);
                 match failure {
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn supported_member_history_never_crosses_schema_reset_or_source_boundaries() {
         let now = Instant::now();
-        for count in [2, 4, 5] {
+        for count in 2..=5 {
             for member in 0..count {
                 for failure in 0..6 {
                     let mut groups = configured_members(count);

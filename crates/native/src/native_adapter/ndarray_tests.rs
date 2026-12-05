@@ -258,8 +258,8 @@ fn ndarray_sample_and_group_conversion_preserve_metadata_and_owned_bytes() {
 }
 
 #[test]
-fn pair_and_summary_group_conversion_preserves_identity_header_and_owned_bytes() {
-    for count in [2, 5] {
+fn wfs_group_conversion_preserves_identity_header_and_owned_bytes() {
+    for count in [2, 3, 5] {
         let sources = [11, 22, 33, 44, 55][..count].to_vec();
         let graph = pipewire_worker::GraphSnapshot {
             generation: 17,
