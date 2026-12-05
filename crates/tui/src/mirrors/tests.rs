@@ -57,7 +57,7 @@ fn model() -> (ClientModel, [NodeIdentity; 2]) {
     model_with_sources([("dm.demanded", "demand"), ("dm.applied", "applied")])
 }
 
-fn model_with_sources<const N: usize>(
+pub(crate) fn model_with_sources<const N: usize>(
     bindings: [(&str, &str); N],
 ) -> (ClientModel, [NodeIdentity; N]) {
     let mut model = ClientModel::default();
@@ -119,7 +119,7 @@ pub(crate) fn publish(
     );
 }
 
-fn publish_array(
+pub(crate) fn publish_array(
     model: &mut ClientModel,
     source: NodeIdentity,
     schema: &str,

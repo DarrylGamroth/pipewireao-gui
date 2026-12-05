@@ -49,6 +49,7 @@ pub enum Page {
     #[default]
     Sessions,
     Mirrors,
+    Measurements,
     Graph,
 }
 
@@ -59,6 +60,7 @@ pub struct App {
     pub graph: ClientModel,
     pub log: EventLog,
     pub mirrors: Mirrors,
+    pub measurements: crate::measurements::Measurements,
     pub session_row: usize,
     pub node_row: usize,
     pub loop_row: usize,
@@ -94,6 +96,7 @@ impl App {
             graph: ClientModel::default(),
             log: EventLog::default(),
             mirrors: Mirrors::default(),
+            measurements: crate::measurements::Measurements::default(),
             session_row: 0,
             node_row: 0,
             loop_row: 0,
@@ -196,6 +199,7 @@ impl App {
         self.observed_remote = None;
         self.graph = ClientModel::default();
         self.mirrors.reset();
+        self.measurements.disconnect();
         self.log.observe_pipewire(self.graph.snapshot());
         if self.edit.take().is_some() {
             self.status = "Edit cancelled.".into();
@@ -319,6 +323,11 @@ impl App {
             });
         }
         if let Some(adapter) = self.observation.as_mut() {
+            let charts = if self.page == Page::Measurements && mirror_session_matches {
+                self.measurements.visible()
+            } else {
+                Vec::new()
+            };
             let events = adapter.poll();
             changed |= !events.is_empty();
             for event in events {
@@ -330,13 +339,15 @@ impl App {
                     &mut self.mirrors.views,
                 );
                 submit_observations(&mut self.graph, adapter, requests);
+                self.measurements.ingest(self.graph.snapshot(), &charts);
             }
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
-            let intents = self.mirrors.observe(
+            let mut intents = self.mirrors.observe(
                 self.graph.snapshot(),
                 self.page == Page::Mirrors && mirror_session_matches,
             );
+            intents.extend(self.measurements.observe(self.graph.snapshot(), charts));
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
@@ -783,6 +794,7 @@ impl App {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('m') => self.show_page(Page::Mirrors),
+            KeyCode::Char('t') => self.show_page(Page::Measurements),
             KeyCode::Char('g') => self.show_page(Page::Graph),
             KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
@@ -825,10 +837,17 @@ impl App {
                 self.mirrors.select_actuator(key == KeyCode::Down);
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
+            KeyCode::Enter if self.page == Page::Measurements => {
+                self.measurements.toggle_selected()
+            }
+            KeyCode::Up | KeyCode::Down if self.page == Page::Measurements => {
+                self.measurements.move_selection(key == KeyCode::Down);
+            }
             KeyCode::Tab => {
                 self.show_page(match self.page {
                     Page::Sessions => Page::Mirrors,
-                    Page::Mirrors => Page::Graph,
+                    Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
+                    Page::Mirrors | Page::Measurements => Page::Graph,
                     Page::Graph => Page::Sessions,
                 });
             }

@@ -19,11 +19,7 @@ impl TimeSeriesPanel {
             self.plot_xy(ui, spec, &axes, panel_id);
             return;
         }
-        let latest = self
-            .history
-            .back()
-            .map_or(0., |point| point.elapsed_seconds);
-        let start = (latest - self.presentation.time_window_seconds).max(0.);
+        let [start, end] = self.time_bounds();
         let plot_id = panel_id.with("measurement-series");
         let hidden = (!self.reset_plot)
             .then(|| egui_plot::PlotMemory::load(ui.ctx(), plot_id))
@@ -38,30 +34,14 @@ impl TimeSeriesPanel {
         };
         let channels = self.channels(spec);
         let units = self.units(spec);
-        let time_axis = if self.presentation.selected_source.is_some() {
-            "Elapsed time (s)"
-        } else {
-            &spec.time_axis_title
-        };
-        let y_axis = if self.presentation.selected_source.is_some() {
-            "Value"
-        } else if spec.expected_schema == crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1
-            && matches!(
-                crate::units::display_units(&spec.y_axis_title),
-                "ADU" | crate::units::ADU_PER_EXPOSURE
-            )
-        {
-            &spec.title
-        } else {
-            &spec.y_axis_title
-        };
+        let (time_axis, y_axis) = self.time_labels(spec);
         plot.legend(egui_plot::Legend::default().grouping(egui_plot::LegendGrouping::ById))
             .allow_scroll(false)
             .show_crosshair(false)
             .x_axis_label(time_axis)
             .y_axis_label(format!("{y_axis} ({units})"))
             .include_x(start)
-            .include_x(latest.max(start + 0.001))
+            .include_x(end)
             .label_formatter(|position| {
                 let time = match position {
                     egui_plot::HoverPosition::NearDataPoint { position, .. }
@@ -157,19 +137,11 @@ impl TimeSeriesPanel {
         axes: &crate::operator_view::XyAxes,
         panel_id: egui::Id,
     ) {
-        let channels = self.channels(spec);
-        let (Some(x), Some(y)) = (
-            channels.iter().position(|c| c.index == axes.x_index),
-            channels.iter().position(|c| c.index == axes.y_index),
-        ) else {
+        let Some([x, y]) = self.xy_indices(spec, axes) else {
             ui.label("Declare both X/Y channel indices to display the trajectory");
             return;
         };
-        let latest = self
-            .history
-            .back()
-            .map_or(0., |point| point.elapsed_seconds);
-        let start = (latest - self.presentation.time_window_seconds).max(0.);
+        let [start, _] = self.time_bounds();
         let points: Vec<[f64; 2]> = self
             .history
             .iter()
@@ -208,11 +180,7 @@ impl TimeSeriesPanel {
                     .iter()
                     .filter(|point| point.elapsed_seconds >= start)
                     .nth(*index)?;
-                let time_axis = if self.presentation.selected_source.is_some() {
-                    "Elapsed time (s)"
-                } else {
-                    &spec.time_axis_title
-                };
+                let (time_axis, _) = self.time_labels(spec);
                 Some(format!(
                     "{}: {:.6} {}\n{}: {:.6} {}\n{time_axis}: {:.6}",
                     axes.x_axis_title,

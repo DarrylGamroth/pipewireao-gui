@@ -91,6 +91,44 @@ struct Measurement {
     values: Vec<f64>,
 }
 
+/// Axis labels and channel selection for drawing admitted measurements.
+pub enum MeasurementAxes<'a> {
+    Time {
+        x_title: &'a str,
+        y_title: &'a str,
+        units: &'a str,
+        channels: &'a [TimeSeriesChannel],
+        selected: &'a [bool],
+    },
+    Xy {
+        x_title: &'a str,
+        y_title: &'a str,
+        x_units: &'a str,
+        y_units: &'a str,
+        indices: [usize; 2],
+        equal_axes: bool,
+        range: Option<[[f64; 2]; 2]>,
+    },
+}
+
+/// Read-only access to the same trailing history shown by the graphical plot.
+pub struct MeasurementPlot<'a> {
+    pub axes: MeasurementAxes<'a>,
+    pub time_bounds: [f64; 2],
+    history: &'a VecDeque<Measurement>,
+}
+
+impl MeasurementPlot<'_> {
+    pub fn points(&self) -> impl ExactSizeIterator<Item = (f64, &[f64])> + DoubleEndedIterator {
+        let first = self
+            .history
+            .partition_point(|point| point.elapsed_seconds < self.time_bounds[0]);
+        self.history
+            .range(first..)
+            .map(|point| (point.elapsed_seconds, point.values.as_slice()))
+    }
+}
+
 pub(super) enum IndicatorState<'a> {
     Current {
         label: &'a str,
@@ -125,6 +163,82 @@ pub(super) struct TimeSeriesPanel {
 }
 
 impl TimeSeriesPanel {
+    fn time_bounds(&self) -> [f64; 2] {
+        let latest = self
+            .history
+            .back()
+            .map_or(0., |point| point.elapsed_seconds);
+        let start = (latest - self.presentation.time_window_seconds).max(0.);
+        [start, latest.max(start + 0.001)]
+    }
+
+    fn xy_indices(
+        &self,
+        spec: &TimeSeriesView,
+        axes: &crate::operator_view::XyAxes,
+    ) -> Option<[usize; 2]> {
+        let channels = self.channels(spec);
+        Some([
+            channels
+                .iter()
+                .position(|channel| channel.index == axes.x_index)?,
+            channels
+                .iter()
+                .position(|channel| channel.index == axes.y_index)?,
+        ])
+    }
+
+    fn time_labels<'a>(&'a self, spec: &'a TimeSeriesView) -> (&'a str, &'a str) {
+        if self.presentation.selected_source.is_some() {
+            return ("Elapsed time (s)", "Value");
+        }
+        let value = if spec.expected_schema == crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1
+            && matches!(
+                crate::units::display_units(&spec.y_axis_title),
+                "ADU" | crate::units::ADU_PER_EXPOSURE
+            ) {
+            &spec.title
+        } else {
+            &spec.y_axis_title
+        };
+        (&spec.time_axis_title, value)
+    }
+
+    pub(super) fn measurement_plot<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+    ) -> Option<MeasurementPlot<'a>> {
+        if spec.indicator().is_some() || self.status() == DATA_UNAVAILABLE {
+            return None;
+        }
+        let axes = if spec.is_xy() {
+            let axes = self.axes(spec)?;
+            MeasurementAxes::Xy {
+                x_title: &axes.x_axis_title,
+                y_title: &axes.y_axis_title,
+                x_units: crate::units::display_units(&axes.x_units),
+                y_units: crate::units::display_units(&axes.y_units),
+                indices: self.xy_indices(spec, axes)?,
+                equal_axes: self.presentation.xy_equal_axes.unwrap_or(axes.equal_axes),
+                range: self.xy_range(spec),
+            }
+        } else {
+            let (x_title, y_title) = self.time_labels(spec);
+            MeasurementAxes::Time {
+                x_title,
+                y_title,
+                units: self.units(spec),
+                channels: self.channels(spec),
+                selected: &self.presentation.selected_channels,
+            }
+        };
+        Some(MeasurementPlot {
+            axes,
+            time_bounds: self.time_bounds(),
+            history: &self.history,
+        })
+    }
+
     pub(super) fn new(spec: &TimeSeriesView) -> Self {
         Self {
             source: None,

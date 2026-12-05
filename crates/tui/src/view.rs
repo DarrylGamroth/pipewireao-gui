@@ -17,7 +17,7 @@ fn areas(area: Rect, page: Page) -> [Rect; 5] {
         Constraint::Length(4),
         Constraint::Length(1),
         Constraint::Fill(2),
-        if page == Page::Mirrors {
+        if matches!(page, Page::Mirrors | Page::Measurements) {
             Constraint::Length(0)
         } else {
             Constraint::Fill(1)
@@ -31,6 +31,10 @@ pub fn mirror_slots(area: Rect, settings: bool) -> usize {
     let [_, _, contents, _, _] = areas(area, Page::Mirrors);
     let [_, maps, _] = crate::mirror_view::regions(contents, settings);
     crate::mirror_view::slots(maps)
+}
+
+pub fn measurement_slots(area: Rect) -> usize {
+    crate::measurements::slots(areas(area, Page::Measurements)[2])
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
@@ -86,6 +90,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
                 mouse.settings = settings.draw(frame, area, view, rtc, session_matches, display);
             }
         }
+        Page::Measurements => {
+            crate::measurements::draw(frame, browser, &app.measurements, &mut mouse)
+        }
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
     }
 
@@ -113,6 +120,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         Page::Mirrors => {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
+        Page::Measurements => "↑↓ Measurement  Enter Show/Hide  m Mirrors  c Sessions  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
@@ -220,6 +228,12 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             true,
         ),
         (
+            "[Measurements]",
+            Button::Page(Page::Measurements),
+            app.page == Page::Measurements,
+            app.measurements.has_plots(),
+        ),
+        (
             "[Graph]",
             Button::Page(Page::Graph),
             app.page == Page::Graph,
@@ -248,6 +262,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::MirrorSettings,
             app.mirrors.settings.is_some(),
             app.page == Page::Mirrors && app.mirrors.has_panels(),
+        ),
+        (
+            if app.measurements.selected_is_open() {
+                "[Hide]"
+            } else {
+                "[Show]"
+            },
+            Button::ToggleMeasurement,
+            false,
+            app.page == Page::Measurements && app.measurements.has_plots(),
         ),
         (
             if app.mirrors.is_pinned(app.mirrors.selected()) {

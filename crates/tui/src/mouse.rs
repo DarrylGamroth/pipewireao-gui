@@ -15,6 +15,7 @@ pub enum Button {
     CorrectionRoles,
     MirrorSettings,
     PinMirror,
+    ToggleMeasurement,
 }
 
 #[derive(Clone, Copy)]
@@ -22,6 +23,7 @@ pub enum List {
     Sessions,
     Nodes,
     Mirrors,
+    Measurements,
 }
 
 #[derive(Default)]
@@ -68,6 +70,7 @@ impl MouseTargets {
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
                 Button::MirrorSettings => app.mirrors.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
+                Button::ToggleMeasurement => app.measurements.toggle_selected(),
             }
             return true;
         }
@@ -105,6 +108,7 @@ impl MouseTargets {
                         List::Sessions => app.session_row = index,
                         List::Nodes => app.node_row = index,
                         List::Mirrors => app.mirrors.select_panel(index),
+                        List::Measurements => app.measurements.selected = index,
                     }
                 }
             }

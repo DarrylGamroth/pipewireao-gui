@@ -32,7 +32,7 @@ pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};
 pub use rtc_graph_controls::RtcGraphControlsPanel;
 pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessionPickerView};
 pub use shack_hartmann::ShackHartmannPresentation;
-pub use time_series::TimeSeriesPresentation;
+pub use time_series::{MeasurementAxes, MeasurementPlot, TimeSeriesPresentation};
 pub use wfs_overlay::WfsOverlayPresentation;
 
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc};
@@ -711,6 +711,14 @@ impl ViewPanel {
         if let ViewState::TimeSeries { spec, panel } = &mut self.state {
             panel.update(snapshot, spec);
         }
+    }
+
+    /// Borrow admitted samples with the same axes and trailing window as egui.
+    pub fn measurement_plot(&self) -> Option<MeasurementPlot<'_>> {
+        let ViewState::TimeSeries { spec, panel } = &self.state else {
+            return None;
+        };
+        panel.measurement_plot(spec)
     }
 
     pub fn update(&mut self, snapshot: &ClientSnapshot) {

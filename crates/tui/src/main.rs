@@ -10,6 +10,7 @@ use ratatui::DefaultTerminal;
 use ratatui::layout::Rect;
 
 mod app;
+mod measurements;
 mod mirror_settings;
 mod mirror_view;
 mod mirrors;
@@ -70,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut app = App::new(binding, target);
+    app.measurements = measurements::Measurements::new(document.as_ref());
     app.mirrors = mirrors::Mirrors::new(document);
     ratatui::run(|terminal| {
         let _capture = MouseCapture;
@@ -97,6 +99,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
         app.mirrors
             .set_slots(view::mirror_slots(area, app.mirrors.settings.is_some()));
+        app.measurements.slots = view::measurement_slots(area);
         redraw |= app.poll();
         if redraw {
             terminal.draw(|frame| {
@@ -106,7 +109,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         }
         let interval = if app.mirrors.clipping_animating() {
             16
-        } else if app.busy() || app.mirrors.is_streaming() {
+        } else if app.busy() || app.mirrors.is_streaming() || app.measurements.is_streaming() {
             50
         } else {
             250
