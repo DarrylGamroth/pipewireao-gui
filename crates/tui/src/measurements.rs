@@ -372,7 +372,7 @@ fn draw_ticks(
     x_labels: Rect,
     ranges: [[f64; 2]; 2],
 ) {
-    let x_count = if canvas.width >= 2 * TICK_LABEL_WIDTH + 1 {
+    let x_count = if canvas.width > 2 * TICK_LABEL_WIDTH {
         (1 + (canvas.width - 1) / (3 * TICK_LABEL_WIDTH / 2 + 1)).clamp(2, 6)
     } else {
         1
