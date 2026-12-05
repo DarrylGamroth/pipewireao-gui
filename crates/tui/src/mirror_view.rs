@@ -110,11 +110,6 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
     sample.values = &values;
     let fit_unavailable = presentation.remove_tip_tilt && !fitted;
     let actuator = mirrors.actuator(index).min(sample.values.len() - 1);
-    let [details, map] = Layout::vertical([
-        Constraint::Length(5 + u16::from(fit_unavailable)),
-        Constraint::Fill(1),
-    ])
-    .areas(inner);
     let limit = sample.display_limit(presentation);
     let [column, row] = sample.layout.command_positions()[actuator];
     let [horizontal, vertical] = sample.layout.axis_labels();
@@ -123,24 +118,20 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
     let units = sample.units;
     let feedback = sample.feedback(actuator);
     let show_roles = presentation.show_correction_roles && feedback.is_some();
-    let mut grid = Grid::new(map, &sample, actuator);
-    let side_colorbar = !show_roles
-        && grid
-            .as_mut()
-            .is_some_and(|grid| draw_side_colorbar(frame, map, grid, limit));
-    let mut lines = vec![Line::from(format!(
-        "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}",
-        actuator + 1
-    ))];
+    let mut selection = vec![
+        ("Actuator", format!("{} / {count}", actuator + 1)),
+        (horizontal, column.to_string()),
+        (vertical, row.to_string()),
+        ("Value", format!("{value:.4e}")),
+        ("Units", units.to_owned()),
+    ];
+    let mut measurements = Vec::new();
     if let Some([minimum, maximum, rms]) = sample.measurements() {
-        lines.push(Line::from(format!(
-            "RMS {rms:.4e} · Min {minimum:.4e} · Max {maximum:.4e} {units}"
-        )));
-    }
-    if fit_unavailable {
-        lines.push(Line::from(
-            "Tip/tilt fit unavailable for these actuator samples.",
-        ));
+        measurements.extend([
+            ("RMS", format!("{rms:.4e}")),
+            ("Minimum", format!("{minimum:.4e}")),
+            ("Maximum", format!("{maximum:.4e}")),
+        ]);
     }
     if let Some(feedback) = &feedback {
         let clipped = (0..count)
@@ -153,13 +144,37 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
         let side = feedback.clipping.map_or("None", ClipSide::label);
         let role = feedback
             .correction_role
-            .map_or("Correction role unavailable", ActuatorCorrectionRole::label);
-        lines.push(Line::from(format!(
-            "{role} · Clipping {side} · {clipped} clipped",
-        )));
+            .map_or("Unavailable", ActuatorCorrectionRole::label);
+        selection.extend([
+            ("Correction role", role.into()),
+            ("Clipping", side.into()),
+            ("Clipped", clipped.to_string()),
+        ]);
     } else if sample.feedback_declared() {
-        lines.push(Line::from("Correction roles and clipping unavailable"));
+        selection.extend([
+            ("Correction role", "Unavailable".into()),
+            ("Clipping", "Unavailable".into()),
+        ]);
     }
+    let mut lines = readout_columns(
+        crate::view::readout_rows(selection),
+        crate::view::readout_rows(measurements),
+        inner.width,
+    );
+    if fit_unavailable {
+        lines.push(Line::from(
+            "Tip/tilt fit unavailable for these actuator samples.",
+        ));
+    }
+    let map_height = (inner.height / 2).clamp(2, 6);
+    let details_height = (lines.len() as u16 + 2).min(inner.height.saturating_sub(map_height));
+    let [details, map] =
+        Layout::vertical([Constraint::Length(details_height), Constraint::Fill(1)]).areas(inner);
+    let mut grid = Grid::new(map, &sample, actuator);
+    let side_colorbar = !show_roles
+        && grid
+            .as_mut()
+            .is_some_and(|grid| draw_side_colorbar(frame, map, grid, limit));
     if show_roles {
         lines.push(Line::from(
             [
@@ -184,6 +199,27 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
         draw_grid(frame, grid, &sample, actuator, limit, show_roles);
     }
     grid
+}
+
+fn readout_columns(
+    mut left: Vec<Line<'static>>,
+    right: Vec<Line<'static>>,
+    available: u16,
+) -> Vec<Line<'static>> {
+    let left_width = left.iter().map(Line::width).max().unwrap_or_default();
+    let right_width = right.iter().map(Line::width).max().unwrap_or_default();
+    let gap = 4;
+    if left_width + gap + right_width > usize::from(available) {
+        left.extend(right);
+    } else {
+        left.resize_with(left.len().max(right.len()), Line::default);
+        for (line, right) in left.iter_mut().zip(right) {
+            line.spans
+                .push(Span::raw(" ".repeat(left_width + gap - line.width())));
+            line.spans.extend(right.spans);
+        }
+    }
+    left
 }
 
 fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, limit: f32) -> bool {

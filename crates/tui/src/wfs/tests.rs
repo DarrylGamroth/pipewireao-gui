@@ -30,7 +30,7 @@ overlay:
     source_group: lenslets
     frame_association: spa_header_sequence
     slope_to_image: [1, 1]
-    slope_units: detector pixel
+    slope_units: "detector pixel; reference-subtracted centroid"
     flux_display_scale: 0.001
     flux_units: calibrated ADU per exposure
     slopes:
@@ -214,7 +214,18 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     );
     wfs.select_from_map(map, Position::new(map.x + 1, map.y));
     assert_eq!(wfs.rows.selected(), Some(0));
-    assert!(render(&mut wfs, model.snapshot()).contains("1600.000"));
+    let readout = render(&mut wfs, model.snapshot());
+    for line in [
+        "Subaperture  1 / 2",
+        "Slope X      0.25000",
+        "Slope Y      -0.50000",
+        "Flux         1600.000",
+        "Slopes (detector pixel)",
+        "reference-subtracted centroid",
+        "Flux (calibrated ADU per exposure)",
+    ] {
+        assert!(readout.contains(line), "missing {line}");
+    }
     assert!(observe(&mut wfs, &mut model, true).is_empty());
 
     assert_eq!(observe(&mut wfs, &mut model, false).len(), 3);

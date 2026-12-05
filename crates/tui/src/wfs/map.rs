@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Stylize},
-    text::{Line, Span, Text},
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
@@ -22,10 +22,14 @@ pub(super) fn draw(
     samples: Option<&[SubapertureMeasurement]>,
     selected: usize,
 ) -> Rect {
-    let [map_area, details] = if area.width >= 68 {
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).areas(area)
+    let [map_area, details] = if area.width >= 72 {
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
     } else {
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(9)]).areas(area)
+        Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(12.min(area.height.saturating_sub(3))),
+        ])
+        .areas(area)
     };
     let flux_range = samples.and_then(flux_range);
     let mut map = fit_map(map_area, layout);
@@ -43,24 +47,38 @@ pub(super) fn draw(
         });
     if let Some(&[row, column]) = layout.subaperture_origins.get(selected) {
         let values = samples.and_then(|rows| rows.get(selected));
-        let slope = values
-            .and_then(|sample| sample.slope)
-            .map_or_else(|| "—".into(), |[x, y]| format!("{x:.5}, {y:.5}"));
+        let [slope_x, slope_y] = values.and_then(|sample| sample.slope).map_or_else(
+            || ["—".into(), "—".into()],
+            |slopes| slopes.map(|slope| format!("{slope:.5}")),
+        );
         let flux = values
             .and_then(|sample| sample.flux)
             .map_or_else(|| "—".into(), |value| format!("{value:.3}"));
         let valid = values.map_or("—", |sample| if sample.valid { "Yes" } else { "No" });
-        let mut details_text = Text::raw(format!(
-            "Subaperture {} / {}\nOrigin ({column}, {row})\nSlope X, Y  {slope} ({})\nFlux  {flux} {}\nValid  {valid}",
-            selected + 1,
-            layout.subaperture_origins.len(),
-            readout.slope_units().unwrap_or_default(),
-            readout.flux_units(),
-        ));
+        let mut details_text = crate::view::readout_rows([
+            (
+                "Subaperture",
+                format!("{} / {}", selected + 1, layout.subaperture_origins.len()),
+            ),
+            ("Origin", format!("({column}, {row})")),
+            ("Slope X", slope_x),
+            ("Slope Y", slope_y),
+            ("Flux", flux),
+            ("Valid", valid.into()),
+        ]);
         if !side_colorbar && let Some([low, high]) = flux_range {
-            details_text.lines.push(flux_legend(low, high));
+            details_text.push(flux_legend(low, high));
         }
-        details_text.lines.push(Line::from(vec![
+        details_text.push(Line::default());
+        if let Some(units) = readout.slope_units() {
+            let (units, reference) = units.split_once(';').unwrap_or((units, ""));
+            details_text.push(Line::from(format!("Slopes ({})", units.trim())));
+            if !reference.trim().is_empty() {
+                details_text.push(Line::from(reference.trim()));
+            }
+        }
+        details_text.push(Line::from(format!("Flux ({})", readout.flux_units())));
+        details_text.push(Line::from(vec![
             Span::raw("■ Selected").fg(SELECTED),
             Span::raw("  ■ Invalid").fg(INVALID),
         ]));

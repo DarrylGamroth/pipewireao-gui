@@ -393,16 +393,38 @@ fn terminal_draws_command_order_units_and_measurements() {
             )
         })
         .unwrap();
-    let text = frame
+    let rows: Vec<String> = frame
         .buffer
         .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
-    assert!(text.contains("Actuator 1 / 3 · column 2, row 2"));
-    assert!(text.contains("-2.0000e0 µm OPD"));
-    assert!(text.contains("RMS 1.2910e0"));
-    assert!(text.contains("-2.000e0 █████████████████████████ +2.000e0"));
+        .chunks(110)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect();
+    let field = |label: &str| {
+        let (row, end) = rows
+            .iter()
+            .find_map(|row| row.find(label).map(|start| (row, start + label.len())))
+            .unwrap();
+        let value = row[end..].trim_start();
+        let column = row[..end].chars().count() + row[end..].len() - value.len();
+        (column, value.split_whitespace().next().unwrap())
+    };
+    let (value_column, _) = field("Actuator");
+    assert_eq!(field("column"), (value_column, "2"));
+    assert_eq!(field("row"), (value_column, "2"));
+    assert_eq!(field("Value"), (value_column, "-2.0000e0"));
+    assert_eq!(field("Units"), (value_column, "µm"));
+    let (measurements_column, rms) = field("RMS");
+    assert_eq!(rms, "1.2910e0");
+    assert_eq!(field("Minimum"), (measurements_column, "-2.0000e0"));
+    assert_eq!(field("Maximum"), (measurements_column, "1.0000e0"));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("µm OPD") && row.contains("Units"))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("-2.000e0 █████████████████████████ +2.000e0"))
+    );
     let selected = frame
         .buffer
         .content

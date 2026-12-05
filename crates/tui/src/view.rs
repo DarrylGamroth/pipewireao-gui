@@ -489,6 +489,27 @@ fn draw_list(
     mouse.list(inner, target, state.offset(), count);
 }
 
+pub(crate) fn readout_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a str, String)>,
+) -> Vec<Line<'static>> {
+    let rows: Vec<_> = rows.into_iter().collect();
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| Line::raw(*label).width())
+        .max()
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|(label, value)| {
+            let gap = label_width - Line::raw(label).width() + 2;
+            Line::from(vec![
+                Span::raw(label.to_owned()).bold(),
+                Span::raw(" ".repeat(gap)),
+                Span::raw(value),
+            ])
+        })
+        .collect()
+}
+
 pub(crate) fn side_colorbar(
     frame: &mut Frame<'_>,
     available: Rect,
