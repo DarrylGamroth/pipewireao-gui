@@ -26,7 +26,6 @@ pub struct Wfs {
     rows: TableState,
     observing: Option<usize>,
     show_table: bool,
-    show_slopes: bool,
 }
 
 impl Wfs {
@@ -78,19 +77,9 @@ impl Wfs {
         self.has_map() && !self.show_table
     }
 
-    pub fn show_flux(&self) -> bool {
-        !self.show_slopes
-    }
-
     pub fn toggle_view(&mut self) {
         if self.has_map() {
             self.show_table = !self.show_table;
-        }
-    }
-
-    pub fn toggle_flux(&mut self) {
-        if self.showing_map() {
-            self.show_slopes = !self.show_slopes;
         }
     }
 
@@ -106,13 +95,7 @@ impl Wfs {
 
     pub fn select_from_map(&mut self, area: Rect, position: Position) {
         if let Some(layout) = self.shack_hartmann_layout()
-            && let Some(index) = map::hit(
-                layout,
-                area,
-                position,
-                self.show_flux(),
-                self.rows.selected(),
-            )
+            && let Some(index) = map::hit(layout, area, position, self.rows.selected())
         {
             self.select_row(index);
         }
@@ -229,7 +212,6 @@ impl Wfs {
                     WfsSamples::Pupils(_) => None,
                 }),
                 self.rows.selected().unwrap_or_default(),
-                self.show_flux(),
             );
             return;
         }

@@ -6,12 +6,8 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Stylize},
-    symbols::Marker,
-    text::{Line as TextLine, Span, Text},
-    widgets::{
-        Paragraph, Wrap,
-        canvas::{Canvas, Circle, Context, Line, Rectangle},
-    },
+    text::{Line, Span, Text},
+    widgets::{Paragraph, Wrap},
 };
 
 const SELECTED: Color = Color::Rgb(255, 255, 0);
@@ -25,22 +21,26 @@ pub(super) fn draw(
     layout: &NativeShackHartmannLayout,
     samples: Option<&[SubapertureMeasurement]>,
     selected: usize,
-    show_flux: bool,
 ) -> Rect {
-    let [map, details] = if area.width >= 68 {
+    let [map_area, details] = if area.width >= 68 {
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).areas(area)
     } else {
-        Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(if show_flux { 9 } else { 5 }),
-        ])
-        .areas(area)
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(9)]).areas(area)
     };
-    let flux_range = if show_flux {
-        samples.and_then(flux_range)
-    } else {
-        None
-    };
+    let flux_range = samples.and_then(flux_range);
+    let mut map = fit_map(map_area, layout);
+    let side_colorbar = flux_range
+        .filter(|[low, high]| low < high)
+        .is_some_and(|[low, high]| {
+            crate::view::side_colorbar(
+                frame,
+                map_area,
+                &mut map,
+                &format!("{low:.1}"),
+                &format!("{high:.1}"),
+                |from_top| flux_color(1.0 - f64::from(from_top)),
+            )
+        });
     if let Some(&[row, column]) = layout.subaperture_origins.get(selected) {
         let values = samples.and_then(|rows| rows.get(selected));
         let slope = values
@@ -57,104 +57,48 @@ pub(super) fn draw(
             readout.slope_units().unwrap_or_default(),
             readout.flux_units(),
         ));
-        if show_flux {
-            if let Some([low, high]) = flux_range {
-                details_text.lines.push(flux_legend(low, high));
-            }
-            details_text.lines.push(TextLine::from(vec![
-                Span::raw("■ Selected").fg(SELECTED),
-                Span::raw("  ■ Invalid").fg(INVALID),
-            ]));
+        if !side_colorbar && let Some([low, high]) = flux_range {
+            details_text.lines.push(flux_legend(low, high));
         }
+        details_text.lines.push(Line::from(vec![
+            Span::raw("■ Selected").fg(SELECTED),
+            Span::raw("  ■ Invalid").fg(INVALID),
+        ]));
         frame.render_widget(
             Paragraph::new(details_text).wrap(Wrap { trim: true }),
             details,
         );
     }
 
-    let [rows, columns] = layout.detector_shape.map(f64::from);
-    // The two Braille columns and four Braille rows per cell have comparable
-    // pitch on a terminal with character cells twice as tall as they are wide.
-    let aspect = 2.0 * columns / rows;
-    let width = map
-        .width
-        .min((f64::from(map.height) * aspect).round() as u16);
-    let height = map
-        .height
-        .min((f64::from(map.width) / aspect).round() as u16);
-    let map = Rect::new(
-        map.x + (map.width - width) / 2,
-        map.y + (map.height - height) / 2,
-        width,
-        height,
-    );
-    if map.is_empty() {
-        return map;
-    }
-
-    if show_flux {
+    if !map.is_empty() {
         draw_flux(frame, map, layout, samples, selected, flux_range);
-        return map;
     }
-
-    frame.render_widget(
-        Canvas::default()
-            .marker(Marker::Braille)
-            .x_bounds([0.0, columns])
-            .y_bounds([0.0, rows])
-            .paint(|context| {
-                let [height, width] = layout.subaperture_shape.map(f64::from);
-                let size = width.min(height);
-                for (index, &[row, column]) in layout.subaperture_origins.iter().enumerate() {
-                    let x = f64::from(column);
-                    let y = rows - f64::from(row) - height;
-                    let color = if index == selected {
-                        Color::Yellow
-                    } else {
-                        Color::Cyan
-                    };
-                    context.draw(&Rectangle {
-                        x,
-                        y,
-                        width,
-                        height,
-                        color,
-                    });
-                    let Some(sample) = samples.and_then(|samples| samples.get(index)) else {
-                        continue;
-                    };
-                    let x = x + width / 2.0;
-                    let y = y + height / 2.0;
-                    if sample.valid {
-                        context.draw(&Circle {
-                            x,
-                            y,
-                            radius: 0.09 * size,
-                            color: Color::LightGreen,
-                        });
-                        if let Some([dx, dy]) = readout.slope_display(sample) {
-                            let dx = f64::from(dx) * columns * 2.8;
-                            let dy = -f64::from(dy) * rows * 2.8;
-                            let scale = (dx.abs() / width).max(dy.abs() / height).max(0.36) / 0.36;
-                            draw_arrow(context, [x, y], [dx / scale, dy / scale], size);
-                        }
-                    } else {
-                        let radius = size * 0.21;
-                        for dy in [-radius, radius] {
-                            context.draw(&Line {
-                                x1: x - radius,
-                                y1: y - dy,
-                                x2: x + radius,
-                                y2: y + dy,
-                                color: Color::LightRed,
-                            });
-                        }
-                    }
-                }
-            }),
-        map,
-    );
     map
+}
+
+fn fit_map(area: Rect, layout: &NativeShackHartmannLayout) -> Rect {
+    let columns = layout.detector_shape[1];
+    let rows = map_rows(layout);
+    // At full size, one square half-cell per subaperture fits regular grids.
+    let [aperture_height, aperture_width] = layout.subaperture_shape;
+    let width = u32::from(area.width).min(columns.div_ceil(aperture_width));
+    let height = u32::from(area.height).min(rows / (2 * aperture_height));
+    // A terminal cell is about twice as tall as it is wide.
+    let aspect = 2.0 * f64::from(columns) / f64::from(rows);
+    let fitted_width = width.min((f64::from(height) * aspect).round() as u32) as u16;
+    let fitted_height = height.min((f64::from(width) / aspect).round() as u32) as u16;
+    Rect::new(
+        area.x + (area.width - fitted_width) / 2,
+        area.y + (area.height - fitted_height) / 2,
+        fitted_width,
+        fitted_height,
+    )
+}
+
+fn map_rows(layout: &NativeShackHartmannLayout) -> u32 {
+    // Pad the last half-cell for a grid with an odd number of subaperture rows.
+    let detector_rows_per_cell = 2 * layout.subaperture_shape[0];
+    layout.detector_shape[0].next_multiple_of(detector_rows_per_cell)
 }
 
 fn flux_range(samples: &[SubapertureMeasurement]) -> Option<[f64; 2]> {
@@ -197,9 +141,9 @@ fn subaperture_color(
     }
 }
 
-fn flux_legend(low: f64, high: f64) -> TextLine<'static> {
+fn flux_legend(low: f64, high: f64) -> Line<'static> {
     if low == high {
-        return TextLine::from(vec![
+        return Line::from(vec![
             Span::raw("█ ").fg(flux_color(0.5)),
             Span::raw(format!("{low:.1}")),
         ]);
@@ -207,7 +151,7 @@ fn flux_legend(low: f64, high: f64) -> TextLine<'static> {
     let mut spans = vec![Span::raw(format!("{low:.1} "))];
     spans.extend((0..8).map(|index| Span::raw("█").fg(flux_color(f64::from(index) / 7.0))));
     spans.push(Span::raw(format!(" {high:.1}")));
-    TextLine::from(spans)
+    Line::from(spans)
 }
 
 fn draw_flux(
@@ -218,20 +162,18 @@ fn draw_flux(
     selected: usize,
     range: Option<[f64; 2]>,
 ) {
-    let [rows, columns] = layout.detector_shape;
+    let rows = map_rows(layout);
+    let columns = layout.detector_shape[1];
     let [height, width] = layout.subaperture_shape;
     let pixels = frame.buffer_mut();
-    // Rasterize in half cells so a subaperture has the same proportions as in
-    // the slope map. Leave a gutter where there are enough pixels to do so.
+    // Rasterize adjacent subapertures without gaps between their detector bounds.
     let span = |start, length, extent, cells| {
         let boundary = |edge| {
             (f64::from(edge) * f64::from(cells) / f64::from(extent) - 0.5)
                 .ceil()
                 .max(0.0) as u32
         };
-        let first = boundary(start);
-        let end = boundary(start + length);
-        first..end - u32::from(end - first >= 3)
+        boundary(start)..boundary(start + length)
     };
     for (index, &[row, column]) in layout.subaperture_origins.iter().enumerate() {
         let color = subaperture_color(
@@ -249,42 +191,17 @@ fn draw_flux(
     }
 }
 
-fn draw_arrow(context: &mut Context<'_>, [x, y]: [f64; 2], [dx, dy]: [f64; 2], size: f64) {
-    let end = [x + dx, y + dy];
-    let color = Color::LightGreen;
-    context.draw(&Line {
-        x1: x,
-        y1: y,
-        x2: end[0],
-        y2: end[1],
-        color,
-    });
-    let length = dx.hypot(dy);
-    if length > size * 0.12 {
-        let factor = (length * 0.4).min(size * 0.10) / length;
-        for side in [-0.5, 0.5] {
-            context.draw(&Line {
-                x1: end[0],
-                y1: end[1],
-                x2: end[0] - (dx - dy * side) * factor,
-                y2: end[1] - (dy + dx * side) * factor,
-                color,
-            });
-        }
-    }
-}
-
 pub(super) fn hit(
     layout: &NativeShackHartmannLayout,
     area: Rect,
     position: Position,
-    show_flux: bool,
     selected: Option<usize>,
 ) -> Option<usize> {
     if !area.contains(position) {
         return None;
     }
-    let [rows, columns] = layout.detector_shape.map(f64::from);
+    let rows = f64::from(map_rows(layout));
+    let columns = f64::from(layout.detector_shape[1]);
     let column = (f64::from(position.x - area.x) + 0.5) * columns / f64::from(area.width);
     let [height, width] = layout.subaperture_shape;
     let at = |offset| {
@@ -294,13 +211,9 @@ pub(super) fn hit(
                 && (f64::from(x)..f64::from(x + width)).contains(&column)
         })
     };
-    if show_flux {
-        match (at(0.25), at(0.75)) {
-            (Some(upper), Some(lower)) if Some(upper) == selected => Some(lower),
-            (upper, lower) => upper.or(lower),
-        }
-    } else {
-        at(0.5)
+    match (at(0.25), at(0.75)) {
+        (Some(upper), Some(lower)) if Some(upper) == selected => Some(lower),
+        (upper, lower) => upper.or(lower),
     }
 }
 
@@ -344,7 +257,41 @@ mod tests {
         assert_eq!(cells[(2, 0)].fg, SELECTED);
         assert_eq!(cells[(2, 0)].bg, UNAVAILABLE);
         let position = Position::new(0, 0);
-        assert_eq!(hit(&layout, area, position, true, None), Some(0));
-        assert_eq!(hit(&layout, area, position, true, Some(0)), Some(1));
+        assert_eq!(hit(&layout, area, position, None), Some(0));
+        assert_eq!(hit(&layout, area, position, Some(0)), Some(1));
+    }
+
+    #[test]
+    fn full_size_flux_map_can_show_a_colorbar_without_growing_the_grid() {
+        let layout = NativeShackHartmannLayout {
+            expected_schema: "test".into(),
+            detector_shape: [330, 352],
+            subaperture_shape: [22, 22],
+            subaperture_origins: vec![[0, 0], [308, 0]],
+        };
+        let available = Rect::new(0, 0, 60, 20);
+        let mut map = fit_map(available, &layout);
+        assert_eq!((map.width, map.height), (16, 8));
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert!(crate::view::side_colorbar(
+                    frame,
+                    available,
+                    &mut map,
+                    "2600.0",
+                    "2700.0",
+                    |from_top| { flux_color(1.0 - f64::from(from_top)) },
+                ));
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        let x = map.right() + 1;
+        assert_eq!(cells[(x, map.y)].fg, flux_color(1.0));
+        assert_eq!(cells[(x, map.bottom() - 1)].bg, flux_color(0.0));
+        assert_eq!(hit(&layout, map, Position::new(x, map.y), None), None);
+        let last_row = Position::new(map.x, map.bottom() - 1);
+        assert_eq!(hit(&layout, map, last_row, None), Some(1));
+        assert_eq!(hit(&layout, map, last_row, Some(1)), Some(1));
     }
 }

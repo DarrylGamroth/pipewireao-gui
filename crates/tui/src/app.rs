@@ -851,7 +851,6 @@ impl App {
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Enter if self.page == Page::Wfs => self.wfs.toggle_view(),
-            KeyCode::Char('f') if self.page == Page::Wfs => self.wfs.toggle_flux(),
             KeyCode::Enter
                 if self.page == Page::Measurements && self.measurements.selector_visible() =>
             {

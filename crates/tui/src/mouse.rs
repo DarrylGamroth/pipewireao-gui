@@ -18,7 +18,6 @@ pub enum Button {
     ToggleMeasurement,
     ToggleMeasurementSelector,
     ToggleWfsView,
-    ToggleWfsFlux,
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +78,6 @@ impl MouseTargets {
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
                 Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
                 Button::ToggleWfsView => app.wfs.toggle_view(),
-                Button::ToggleWfsFlux => app.wfs.toggle_flux(),
             }
             return true;
         }

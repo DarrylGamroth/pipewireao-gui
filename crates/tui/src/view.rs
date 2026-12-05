@@ -127,9 +127,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             "↑↓ Select  Enter Show/Hide plot  s Hide selector  q Quit"
         }
         Page::Measurements => "s Show selector  m Mirrors  c Sessions  q Quit",
-        Page::Wfs if app.wfs.showing_map() => {
-            "←→ Sensor  ↑↓ Subaperture  Enter Table  f Flux/Slopes  q Quit"
-        }
+        Page::Wfs if app.wfs.showing_map() => "←→ Sensor  ↑↓ Subaperture  Enter Table  q Quit",
         Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
@@ -265,16 +263,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::ToggleWfsView,
             false,
             app.page == Page::Wfs && app.wfs.has_map(),
-        ),
-        (
-            if app.wfs.show_flux() {
-                "[Slopes]"
-            } else {
-                "[Flux]"
-            },
-            Button::ToggleWfsFlux,
-            false,
-            app.page == Page::Wfs && app.wfs.showing_map(),
         ),
         (
             if app.measurements.selector_visible() {
@@ -499,6 +487,46 @@ fn draw_list(
         &mut state,
     );
     mouse.list(inner, target, state.offset(), count);
+}
+
+pub(crate) fn side_colorbar(
+    frame: &mut Frame<'_>,
+    available: Rect,
+    map: &mut Rect,
+    lower: &str,
+    upper: &str,
+    color_from_top: impl Fn(f32) -> Color,
+) -> bool {
+    let label_width = upper.len().max(lower.len()) as u16;
+    let bar_width = 2;
+    let extra_width = bar_width + 2 + label_width;
+    if map.width == 0 || map.height < 2 || available.width - map.width < extra_width {
+        return false;
+    }
+
+    // Center the map and scale together at the existing map size.
+    map.x -= extra_width / 2;
+    let x = map.right() + 1;
+    let last = 2.0 * f32::from(map.height) - 1.0;
+    let buffer = frame.buffer_mut();
+    for row in 0..map.height {
+        let step = 2.0 * f32::from(row);
+        let upper = color_from_top(step / last);
+        let lower = color_from_top((step + 1.0) / last);
+        for column in 0..bar_width {
+            buffer[(x + column, map.y + row)]
+                .set_char('▀')
+                .set_fg(upper)
+                .set_bg(lower);
+        }
+    }
+    let label_x = x + bar_width + 1;
+    frame.render_widget(Line::from(upper), Rect::new(label_x, map.y, label_width, 1));
+    frame.render_widget(
+        Line::from(lower),
+        Rect::new(label_x, map.bottom() - 1, label_width, 1),
+    );
+    true
 }
 
 pub(crate) fn paint_half(cell: &mut ratatui::buffer::Cell, upper: bool, color: Color) {

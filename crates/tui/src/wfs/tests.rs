@@ -199,9 +199,6 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     assert_eq!(wfs.rows.selected(), Some(1));
 
     wfs.toggle_view();
-    assert!(wfs.show_flux());
-    wfs.toggle_flux();
-    assert!(!wfs.show_flux());
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
     let mut mouse = MouseTargets::default();
     let plotted = terminal
@@ -209,18 +206,13 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
             wfs.draw(frame, frame.area(), model.snapshot(), &mut mouse);
         })
         .unwrap();
-    for colour in [
-        ratatui::style::Color::LightGreen,
-        ratatui::style::Color::LightRed,
-        ratatui::style::Color::Yellow,
-    ] {
-        assert!(plotted.buffer.content.iter().any(|cell| cell.fg == colour));
-    }
     let map = mouse.wfs_map;
-    wfs.select_from_map(
-        map,
-        Position::new(map.x + map.width * 3 / 4, map.y + map.height / 4),
+    assert_eq!([map.width, map.height], [2, 1]);
+    assert_eq!(
+        plotted.buffer[(map.x, map.y)].fg,
+        ratatui::style::Color::Rgb(255, 255, 0)
     );
+    wfs.select_from_map(map, Position::new(map.x + 1, map.y));
     assert_eq!(wfs.rows.selected(), Some(0));
     assert!(render(&mut wfs, model.snapshot()).contains("1600.000"));
     assert!(observe(&mut wfs, &mut model, true).is_empty());

@@ -187,38 +187,14 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
 }
 
 fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, limit: f32) -> bool {
-    let upper = format!("{limit:+.3e}");
-    let lower = format!("{:+.3e}", -limit);
-    let label_width = upper.len().max(lower.len()) as u16;
-    let bar_width = 2;
-    let extra_width = bar_width + 2 + label_width;
-    if grid.area.height < 2 || available.width - grid.area.width < extra_width {
-        return false;
-    }
-
-    // Center the pair without changing the visible actuator window.
-    grid.area.x -= extra_width / 2;
-    let x = grid.area.right() + 1;
-    let y = grid.area.y;
-    let last = 2.0 * f32::from(grid.area.height) - 1.0;
-    let color = |step: f32| rgb(value_color((1.0 - 2.0 * step / last) * limit, limit));
-    let buffer = frame.buffer_mut();
-    for row in 0..grid.area.height {
-        let step = 2.0 * f32::from(row);
-        for column in 0..bar_width {
-            buffer[(x + column, y + row)]
-                .set_char('▀')
-                .set_fg(color(step))
-                .set_bg(color(step + 1.0));
-        }
-    }
-    let label_x = x + bar_width + 1;
-    frame.render_widget(Line::from(upper), Rect::new(label_x, y, label_width, 1));
-    frame.render_widget(
-        Line::from(lower),
-        Rect::new(label_x, grid.area.bottom() - 1, label_width, 1),
-    );
-    true
+    crate::view::side_colorbar(
+        frame,
+        available,
+        &mut grid.area,
+        &format!("{:+.3e}", -limit),
+        &format!("{limit:+.3e}"),
+        |from_top| rgb(value_color((1.0 - 2.0 * from_top) * limit, limit)),
+    )
 }
 
 fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
