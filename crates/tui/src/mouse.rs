@@ -13,6 +13,8 @@ pub enum Button {
     Disconnect,
     SetLoop(usize, bool),
     CorrectionRoles,
+    MirrorSettings,
+    PinMirror,
 }
 
 #[derive(Clone, Copy)]
@@ -26,7 +28,8 @@ pub enum List {
 pub struct MouseTargets {
     pub buttons: Vec<(Rect, Button)>,
     lists: Vec<(Rect, List, usize, usize)>,
-    pub grid: Option<Grid>,
+    pub panels: Vec<(usize, Rect, Option<Grid>)>,
+    pub settings: Rect,
 }
 
 impl MouseTargets {
@@ -35,7 +38,13 @@ impl MouseTargets {
     }
 
     pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
-        if app.edit.is_some() {
+        if app.edit.is_some()
+            || app
+                .mirrors
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.entering_text())
+        {
             return false;
         }
         let position = Position::new(event.column, event.row);
@@ -52,13 +61,26 @@ impl MouseTargets {
                 .find(|(area, _)| area.contains(position))
         {
             match button {
-                Button::Page(page) => app.page = *page,
+                Button::Page(page) => app.show_page(*page),
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
+                Button::MirrorSettings => app.mirrors.toggle_settings(),
+                Button::PinMirror => app.mirrors.toggle_pin(),
             }
             return true;
+        }
+        if self.settings.contains(position) {
+            return if let Some(forward) = step {
+                app.key(if forward { KeyCode::Down } else { KeyCode::Up });
+                true
+            } else {
+                app.mirrors
+                    .settings
+                    .as_mut()
+                    .is_some_and(|settings| settings.click(position))
+            };
         }
         if let Some(&(area, list, offset, count)) = self
             .lists
@@ -70,8 +92,8 @@ impl MouseTargets {
             }
             if let Some(forward) = step {
                 let key = match (list, forward) {
-                    (List::Mirrors, true) => KeyCode::Right,
-                    (List::Mirrors, false) => KeyCode::Left,
+                    (List::Mirrors, true) => KeyCode::Char(']'),
+                    (List::Mirrors, false) => KeyCode::Char('['),
                     (_, true) => KeyCode::Down,
                     (_, false) => KeyCode::Up,
                 };
@@ -88,29 +110,32 @@ impl MouseTargets {
             }
             return true;
         }
-        let Some(grid) = self
-            .grid
-            .as_ref()
-            .filter(|grid| grid.area.contains(position))
+        let Some((panel, _, grid)) = self
+            .panels
+            .iter()
+            .find(|(_, area, _)| area.contains(position))
         else {
             return false;
         };
+        app.mirrors.select_panel(*panel);
         if let Some(forward) = step {
             app.mirrors.select_actuator(forward);
             return true;
         }
-        let Some(sample) = app.mirrors.sample() else {
-            return false;
-        };
-        if let Some(index) = grid.actuator_at(
-            position,
-            sample.layout.command_positions(),
-            app.mirrors.actuator,
-        ) {
-            app.mirrors.actuator = index;
-            return true;
+        if let Some(grid) = grid
+            && let Some(sample) = app.mirrors.sample(*panel)
+            && let Some(index) = grid.actuator_at(
+                position,
+                sample.layout.command_positions(),
+                app.mirrors.actuator(*panel),
+            )
+        {
+            app.mirrors.set_actuator(*panel, index);
+            if let Some(settings) = &mut app.mirrors.settings {
+                settings.select_actuator(index);
+            }
         }
-        false
+        true
     }
 }
 

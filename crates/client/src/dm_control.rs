@@ -47,6 +47,18 @@ pub struct Basis {
 }
 
 impl Basis {
+    /// Resolve the settings label and initial collapsed state for either frontend.
+    pub fn display<'a>(
+        &'a self,
+        presentation: &'a [crate::operator_view::instrument::ModalBasisPresentation],
+    ) -> (&'a str, bool) {
+        let settings = presentation.iter().find(|settings| settings.id == self.id);
+        let label = settings
+            .and_then(|settings| settings.label.as_deref())
+            .unwrap_or(&self.name);
+        (label, settings.is_some_and(|settings| settings.collapsed))
+    }
+
     fn prepare(&self, count: usize, units: &str) -> Result<Vec<ShapeMode>, String> {
         let text = |s: &str, max| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
         let id = self.id.as_bytes();
@@ -389,6 +401,22 @@ impl ShapeControl {
 
     pub fn coefficients(&self) -> &[f32] {
         &self.coefficients
+    }
+
+    /// Prepared modes and their current coefficients in the selected basis.
+    pub fn mode_values(&self, basis: usize) -> Option<(&[ShapeMode], &[f32])> {
+        let range = self.ranges.get(basis)?.clone();
+        Some((&self.modes[range.clone()], &self.coefficients[range]))
+    }
+
+    pub fn fourier_contribution(&self, basis: usize) -> Option<FourierContribution> {
+        self.fourier.get(basis).copied().flatten()
+    }
+
+    pub fn basis_presentation(
+        &self,
+    ) -> &[crate::operator_view::instrument::ModalBasisPresentation] {
+        &self.presentation
     }
 
     pub fn draft(&self) -> &[f32] {

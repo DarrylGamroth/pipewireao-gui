@@ -277,7 +277,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
     let mut targets = crate::mouse::MouseTargets::default();
     terminal
-        .draw(|frame| targets = crate::view::draw(frame, &app))
+        .draw(|frame| targets = crate::view::draw(frame, &mut app))
         .unwrap();
     let (close, _) = targets
         .buttons
@@ -393,7 +393,7 @@ fn terminal_shows_the_session_first_and_graph_details_on_request() {
     let (mut app, peer) = app();
     app.log.error("GUI", "fixture message");
     let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
-    let mut render = |app: &App| {
+    let mut render = |app: &mut App| {
         let frame = terminal
             .draw(|frame| {
                 crate::view::draw(frame, app);
@@ -406,14 +406,14 @@ fn terminal_shows_the_session_first_and_graph_details_on_request() {
             .map(|cell| cell.symbol())
             .collect::<String>()
     };
-    let session = render(&app);
+    let session = render(&mut app);
     assert!(session.contains("RTC sessions"));
     assert!(!session.contains("Ports"));
     app.key(KeyCode::Char('g'));
     app.key(KeyCode::Down);
     assert!(app.page == Page::Graph);
     assert_eq!(app.node_row, 0);
-    let screen = render(&app);
+    let screen = render(&mut app);
     assert!(screen.contains("Ports"));
     for text in [
         "RTC fixture",
@@ -426,7 +426,102 @@ fn terminal_shows_the_session_first_and_graph_details_on_request() {
         assert!(screen.contains(text), "{text}");
     }
     stage(&mut app, &peer);
-    assert!(render(&app).contains("y Submit"));
+    assert!(render(&mut app).contains("y Submit"));
     app.key(KeyCode::Char('y'));
-    assert!(render(&app).contains("Checking the current value"));
+    assert!(render(&mut app).contains("Checking the current value"));
+}
+
+#[test]
+fn terminal_settings_require_an_explicit_offset_write_and_owner_readback() {
+    use crate::mirrors::tests::{publish, shape_fixture};
+    use pipewireao_gui::schemas::PDM_ENGINEERING_OFFSET_V1;
+
+    let (mut app, peer) = app();
+    let (mirrors, model, source) = shape_fixture();
+    app.mirrors = mirrors;
+    app.graph = model;
+    app.target = None;
+    app.show_page(Page::Mirrors);
+    app.mirrors.select_panel(app.mirrors.panel_count() - 1);
+
+    for intent in app.mirrors.observe(app.graph.snapshot(), true) {
+        for request in app.graph.reduce_intent(intent) {
+            app.graph.adapter_submission_succeeded(&request);
+        }
+    }
+    let publish_offset = |app: &mut App, revision, values| {
+        publish(
+            &mut app.graph,
+            source,
+            PDM_ENGINEERING_OFFSET_V1,
+            revision,
+            values,
+        );
+        app.mirrors.views[0].update_sources(app.graph.snapshot());
+        app.poll();
+    };
+    publish_offset(&mut app, 1, [0.0; 3]);
+
+    let mut terminal = Terminal::new(TestBackend::new(142, 40)).unwrap();
+    let mut render = |app: &mut App| {
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, app);
+            })
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let screen = render(&mut app);
+    assert!(screen.contains("Test mirror · Shape control"));
+    assert!(screen.contains("Settings · Test mirror"));
+    assert!(screen.contains("Shape contributions"));
+    app.key(KeyCode::Char('/'));
+    for character in "piston".chars() {
+        app.key(KeyCode::Char(character));
+    }
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Enter);
+    assert!(render(&mut app).contains("Piston (µm OPD)  0"));
+    app.key(KeyCode::Enter);
+    app.poll();
+    assert!(peer.take_request().is_none());
+    assert!(!render(&mut app).contains("Enter a finite number"));
+    app.key(KeyCode::Enter);
+    for character in "0.25".chars() {
+        app.key(KeyCode::Char(character));
+    }
+    assert!(render(&mut app).contains("Enter Apply"));
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Enter);
+    app.poll();
+    let request = peer
+        .take_request()
+        .expect("explicit terminal offset request");
+    assert!(
+        matches!(&request.command, RtcCommand::Parameter { graph, parameter, dimensions, schema, .. }
+        if graph == GRAPH && parameter == "offset" && dimensions == &[3] && schema == PDM_ENGINEERING_OFFSET_V1)
+    );
+    assert!(render(&mut app).contains("Waiting for offset readback"));
+
+    reply(
+        &peer,
+        request,
+        RtcResult::Parameter {
+            graph: GRAPH.into(),
+            parameter: "offset".into(),
+            generation: None,
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    assert!(render(&mut app).contains("Waiting for offset readback"));
+    publish_offset(&mut app, 2, [0.25; 3]);
+    assert!(render(&mut app).contains("Offset confirmed"));
+    assert!(peer.take_request().is_none());
+    app.show_page(Page::Sessions);
+    assert!(app.mirrors.settings.is_none());
 }

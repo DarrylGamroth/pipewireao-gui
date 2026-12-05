@@ -16,7 +16,7 @@ use crate::artifact_reader::{ArtifactDataset, reader_for};
 use pipewireao_gui::artifact::{ArrayLayout, ArtifactPreview, ParameterBinding};
 #[path = "artifact_staging.rs"]
 mod staging;
-pub use staging::{StagedFile, stage_parameter_values};
+pub use staging::{StagedFile, stage_parameter_command, stage_parameter_values};
 use staging::{finish_staging, staging_file};
 
 static IMPORT_ACTIVE: AtomicBool = AtomicBool::new(false);

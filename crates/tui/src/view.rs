@@ -12,20 +12,30 @@ use crate::{
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
-pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
-    let mut mouse = MouseTargets::default();
-    let [header, toolbar, browser, log, footer] = Layout::vertical([
+fn areas(area: Rect, page: Page) -> [Rect; 5] {
+    Layout::vertical([
         Constraint::Length(4),
         Constraint::Length(1),
         Constraint::Fill(2),
-        if app.page == Page::Mirrors {
+        if page == Page::Mirrors {
             Constraint::Length(0)
         } else {
             Constraint::Fill(1)
         },
         Constraint::Length(4),
     ])
-    .areas(frame.area());
+    .areas(area)
+}
+
+pub fn mirror_slots(area: Rect, settings: bool) -> usize {
+    let [_, _, contents, _, _] = areas(area, Page::Mirrors);
+    let [_, maps, _] = crate::mirror_view::regions(contents, settings);
+    crate::mirror_view::slots(maps)
+}
+
+pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
+    let mut mouse = MouseTargets::default();
+    let [header, toolbar, browser, log, footer] = areas(frame.area(), app.page);
 
     let rtc = app.rtc.snapshot_ref();
     let session = app
@@ -68,7 +78,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
     draw_toolbar(frame, toolbar, app, &mut mouse);
     match app.page {
         Page::Sessions => draw_sessions(frame, browser, app, &mut mouse),
-        Page::Mirrors => crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse),
+        Page::Mirrors => {
+            crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
+            let session_matches = app.graph_matches();
+            if let Some((settings, view, display)) = app.mirrors.settings_parts() {
+                let [_, _, area] = crate::mirror_view::regions(browser, true);
+                mouse.settings = settings.draw(frame, area, view, rtc, session_matches, display);
+            }
+        }
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
     }
 
@@ -81,7 +98,21 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
             "↑↓ Session  Enter Attach  ←→ Loop  o Open  l Close  s Status  q Quit"
         }
         Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
-        Page::Mirrors => "←→ Panel  ↑↓ Actuator  v Correction roles  c Sessions  g Graph  q Quit",
+        Page::Mirrors
+            if app
+                .mirrors
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.entering_text()) =>
+        {
+            "Enter Apply  Esc Cancel"
+        }
+        Page::Mirrors if app.mirrors.settings.is_some() => {
+            "↑↓ Setting  ←→ Collapse/Expand  Enter Edit  / Search  [ ] Panel  p Pin  Esc Close"
+        }
+        Page::Mirrors => {
+            "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
+        }
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
@@ -95,7 +126,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> MouseTargets {
         Some(Edit::Checking { .. }) => "Esc Cancel".into(),
         None => app.target.as_ref().map_or_else(
             || {
-                if app.correction_loops().is_empty() {
+                if app.correction_loops().is_empty() && app.mirrors.settings.is_none() {
                     "Read-only".into()
                 } else {
                     String::new()
@@ -211,6 +242,22 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::CorrectionRoles,
             app.mirrors.show_correction_roles(),
             app.page == Page::Mirrors,
+        ),
+        (
+            "[Settings]",
+            Button::MirrorSettings,
+            app.mirrors.settings.is_some(),
+            app.page == Page::Mirrors && app.mirrors.has_panels(),
+        ),
+        (
+            if app.mirrors.is_pinned(app.mirrors.selected()) {
+                "[Unpin]"
+            } else {
+                "[Pin]"
+            },
+            Button::PinMirror,
+            false,
+            app.page == Page::Mirrors && app.mirrors.has_panels(),
         ),
     ] {
         if !visible {

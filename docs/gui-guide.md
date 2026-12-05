@@ -37,6 +37,32 @@ timing as in the graphical viewer. The readout shows the selected actuator's
 correction role and current clipping side when matching feedback is available.
 Click **Correction roles** or press `v` to colour the map by role.
 
+Press `p` or click **Pin** to keep a map visible while you select another
+product or mirror. The terminal fits up to four maps. When space is limited,
+it gives priority to the focused panel and restores pinned maps as space allows.
+
+Select **Shape control** to open its map and settings, then pin it if you want
+to keep it visible alongside other mirror panels. Press `s` or click
+**Settings** to toggle the pane. It opens beside the maps when there is room
+and below them on a narrow terminal.
+
+Use up and down to select a setting, and left and right to collapse or expand
+a section. Press `/` to search the tree and `[` or `]` to change panels.
+Under **Display**, Enter toggles **Remove piston**, **Remove tip/tilt**, or
+**Correction roles** for the focused map. Under **Colour scale**, Enter on
+**Range** cycles through **Auto**, **Mirror limits** when available, and
+**Custom**. Select **Display limit** to enter a custom limit. These settings
+affect only the display and are kept separately for each DM panel.
+
+Open **Metadata** for the latest observed sample. Shape control shows
+**Observed offset** metadata from RTC readback. **Details** shows the
+configured node and media names, including when sample data is unavailable.
+
+Enter opens a numeric editor with its current value selected. Type to replace
+it and press Enter to apply. Esc cancels text entry or closes Settings. For
+shape edits, the pane confirms the change after both the RTC reply and the
+observed offset.
+
 Editing is opt-in for one scalar on a graph declared under `session.graphs`
 in the view configuration.
 

@@ -10,6 +10,7 @@ crossterm = "0.29"
 pipewireao-gui = { path = "../client" }
 pipewireao-gui-native = { path = "../native" }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+tui-tree-widget = "0.24.1"
 
 [dev-dependencies]
 pipewireao-gui-native = { path = "../native", features = ["test-support"] }

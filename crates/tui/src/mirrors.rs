@@ -2,17 +2,24 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, instrument::InstrumentDefinition},
     view_panel::{DeformableMirrorSample, DeformableMirrorValues, ViewPanel},
+    workspace::panel_routing::ViewRole,
 };
+
+use crate::mirror_settings::{MapSettings, Settings};
 
 #[derive(Default)]
 pub struct Mirrors {
     document: Option<OperatorViewDocument>,
     pub views: Vec<ViewPanel>,
-    panels: Vec<(usize, DeformableMirrorValues)>,
-    active: Option<usize>,
+    panels: Vec<(usize, ViewRole)>,
+    observed: Vec<(usize, DeformableMirrorValues)>,
+    active: Vec<usize>,
     selected: usize,
-    pub actuator: usize,
-    show_correction_roles: bool,
+    slots: usize,
+    pinned: Vec<usize>,
+    actuators: Vec<usize>,
+    pub settings: Option<Settings>,
+    displays: Vec<MapSettings>,
     clipping_animating: bool,
     checked_instrument: bool,
     instrument_error: Option<String>,
@@ -30,22 +37,18 @@ impl Mirrors {
 
     pub fn reset(&mut self) {
         self.views = mirror_views(self.document.as_ref());
-        self.panels = self
-            .views
-            .iter()
-            .enumerate()
-            .flat_map(|(index, view)| {
-                DeformableMirrorValues::ALL
-                    .into_iter()
-                    .filter(|&product| {
-                        view.has_native_dm_product(product)
-                            || (view.requires_instrument() && view.has_dm_product_panel(product))
-                    })
-                    .map(move |product| (index, product))
-            })
-            .collect();
-        self.active = None;
-        self.actuator = 0;
+        self.panels = mirror_panels(&self.views);
+        if self.displays.len() != self.panels.len() {
+            self.displays = self
+                .panels
+                .iter()
+                .map(|&(_, role)| MapSettings::new(mirror_product(role)))
+                .collect();
+        }
+        self.observed.clear();
+        self.active.clear();
+        self.settings = None;
+        self.actuators = vec![0; self.panels.len()];
         self.clipping_animating = false;
         self.checked_instrument = false;
         self.instrument_error = None;
@@ -70,22 +73,78 @@ impl Mirrors {
     }
 
     pub fn observe(&mut self, snapshot: &ClientSnapshot, displayed: bool) -> Vec<ClientIntent> {
-        let next = (displayed && self.selected < self.panels.len()).then_some(self.selected);
+        let editing = if displayed {
+            self.shape_control_view()
+        } else {
+            None
+        };
+        let selected = if displayed {
+            self.visible_panels()
+        } else {
+            Vec::new()
+        };
+        let mut wanted = Vec::new();
         let mut intents = Vec::new();
-        if self.active != next
-            && let Some(index) = self.active
-        {
-            let (view, product) = self.panels[index];
-            self.views[view].hide_dm_values(product, &mut intents);
+        for (index, view) in self.views.iter_mut().enumerate() {
+            let editor_open = editing == Some(index);
+            if !editor_open {
+                view.cancel_queued_dm_control_edit();
+            }
+            let keep_offset = view.dm_control_awaiting_observation();
+            let observes = |product| {
+                selected.iter().any(|&panel| {
+                    let (view, role) = self.panels[panel];
+                    view == index && mirror_product(role) == product
+                }) || (keep_offset && product == DeformableMirrorValues::EngineeringOffset)
+            };
+            if DeformableMirrorValues::ALL.into_iter().any(observes) {
+                view.update_sources(snapshot);
+            }
+            for product in DeformableMirrorValues::ALL {
+                let key = (index, product);
+                if observes(product) {
+                    view.request_dm_observation(product, &mut intents);
+                    wanted.push(key);
+                } else if self.observed.contains(&key) {
+                    view.hide_dm_values(product, &mut intents);
+                }
+            }
         }
-        self.active = next;
-        if let Some(index) = next {
-            let (view, product) = self.panels[index];
-            let view = &mut self.views[view];
-            view.update_sources(snapshot);
-            view.request_dm_observation(product, &mut intents);
-        }
+        self.observed = wanted;
+        self.active = selected;
         intents
+    }
+
+    pub fn set_slots(&mut self, slots: usize) {
+        self.slots = slots;
+    }
+
+    pub fn visible_panels(&self) -> Vec<usize> {
+        if self.panels.is_empty() {
+            return Vec::new();
+        }
+        let mut panels = self
+            .pinned
+            .iter()
+            .copied()
+            .filter(|&index| index != self.selected)
+            .take(self.slots.saturating_sub(1))
+            .collect::<Vec<_>>();
+        panels.push(self.selected);
+        panels.sort_unstable();
+        panels
+    }
+
+    pub fn toggle_pin(&mut self) {
+        if let Some(index) = self.pinned.iter().position(|&index| index == self.selected) {
+            self.pinned.remove(index);
+        } else if !self.panels.is_empty() && self.pinned.len() < 3 {
+            self.pinned.push(self.selected);
+        }
+    }
+
+    pub fn is_pinned(&self, index: usize) -> bool {
+        self.pinned.contains(&index)
     }
 
     pub fn switch_panel(&mut self, forward: bool) {
@@ -101,26 +160,46 @@ impl Mirrors {
     }
 
     pub fn select_panel(&mut self, index: usize) {
-        if index < self.panels.len() && index != self.selected {
-            self.selected = index;
-            self.actuator = 0;
+        if index >= self.panels.len() || index == self.selected {
+            return;
+        }
+        let (previous, previous_role) = self.panels[self.selected];
+        self.selected = index;
+        let (view, role) = self.panels[index];
+        if (view, role) != (previous, previous_role)
+            && (role == ViewRole::ShapeControl || self.settings.is_some())
+        {
+            self.views[previous].cancel_queued_dm_control_edit();
+            self.settings = Some(self.settings_for_panel());
         }
     }
 
     pub fn select_actuator(&mut self, forward: bool) {
-        if let Some(sample) = self.sample() {
-            self.actuator = if forward {
-                (self.actuator + 1).min(sample.values.len() - 1)
+        if let Some(count) = self.sample(self.selected).map(|sample| sample.values.len()) {
+            let actuator = &mut self.actuators[self.selected];
+            *actuator = if forward {
+                (*actuator + 1).min(count - 1)
             } else {
-                self.actuator.saturating_sub(1)
+                actuator.saturating_sub(1)
             };
         }
     }
 
-    pub fn titles(&self) -> impl Iterator<Item = String> + '_ {
-        self.panels
-            .iter()
-            .map(|&(index, product)| format!("{} · {}", self.views[index].title(), product.label()))
+    pub fn actuator(&self, panel: usize) -> usize {
+        self.actuators[panel]
+    }
+
+    pub fn set_actuator(&mut self, panel: usize, index: usize) {
+        self.actuators[panel] = index;
+    }
+
+    pub fn title(&self, panel: usize) -> String {
+        let (index, role) = self.panels[panel];
+        format!("{} · {}", self.views[index].title(), role.label())
+    }
+
+    pub fn panel_count(&self) -> usize {
+        self.panels.len()
     }
 
     pub fn has_panels(&self) -> bool {
@@ -128,51 +207,136 @@ impl Mirrors {
     }
 
     pub fn show_correction_roles(&self) -> bool {
-        self.show_correction_roles
+        self.displays
+            .get(self.selected)
+            .is_some_and(|display| display.presentation.show_correction_roles)
     }
 
     pub fn toggle_correction_roles(&mut self) {
-        self.show_correction_roles = !self.show_correction_roles;
+        if let Some(display) = self.displays.get_mut(self.selected) {
+            display.presentation.show_correction_roles =
+                !display.presentation.show_correction_roles;
+        }
+    }
+
+    pub fn display(&self, panel: usize) -> &MapSettings {
+        &self.displays[panel]
+    }
+
+    pub fn settings_parts(&mut self) -> Option<(&mut Settings, &mut ViewPanel, &mut MapSettings)> {
+        let index = self.settings_view()?;
+        Some((
+            self.settings.as_mut()?,
+            &mut self.views[index],
+            &mut self.displays[self.selected],
+        ))
     }
 
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    pub fn sample(&self) -> Option<DeformableMirrorSample<'_>> {
-        let &(index, product) = self.panels.get(self.selected)?;
-        self.views[index].native_dm_sample(product)
+    pub fn sample(&self, panel: usize) -> Option<DeformableMirrorSample<'_>> {
+        let &(index, role) = self.panels.get(panel)?;
+        let view = &self.views[index];
+        let mut sample = view.native_dm_sample(mirror_product(role))?;
+        if role == ViewRole::ShapeControl
+            && let Some(control) = view.dm_control_state()
+            && control.draft().len() == sample.values.len()
+            && control.draft().iter().all(|value| value.is_finite())
+        {
+            sample.values = control.draft();
+        }
+        Some(sample)
     }
 
-    pub fn status(&self) -> &str {
-        let Some(&(index, product)) = self.panels.get(self.selected) else {
-            return "Open a view configuration with live DM panels using --view-config.";
-        };
-        let view = &self.views[index];
-        if let Some(status) = view.native_dm_status(product) {
-            return status;
-        }
-        self.instrument_error
-            .as_deref()
+    pub fn status(&self, panel: usize) -> &str {
+        let (index, role) = self.panels[panel];
+        self.views[index]
+            .native_dm_status(mirror_product(role))
+            .or(self.instrument_error.as_deref())
             .unwrap_or("Connect to the configured RTC to load the instrument definition.")
     }
 
+    pub fn settings_view(&self) -> Option<usize> {
+        self.settings.as_ref()?;
+        Some(self.panels.get(self.selected)?.0)
+    }
+
+    pub fn shape_control_view(&self) -> Option<usize> {
+        let index = self.settings_view()?;
+        (self.panels[self.selected].1 == ViewRole::ShapeControl).then_some(index)
+    }
+
+    fn settings_for_panel(&self) -> Settings {
+        Settings::new(
+            self.panels[self.selected].1 == ViewRole::ShapeControl,
+            self.actuators[self.selected],
+        )
+    }
+
+    pub fn toggle_settings(&mut self) {
+        if self.settings.is_some() {
+            self.close_settings();
+        } else if self.has_panels() {
+            self.settings = Some(self.settings_for_panel());
+        }
+    }
+
+    pub fn close_settings(&mut self) {
+        if let Some(index) = self.shape_control_view() {
+            self.views[index].cancel_queued_dm_control_edit();
+        }
+        self.settings = None;
+    }
+
     pub fn is_streaming(&self) -> bool {
-        self.active.is_some() && self.sample().is_some()
+        self.active
+            .iter()
+            .any(|&panel| self.sample(panel).is_some())
     }
 
     pub fn update_clipping(&mut self, time_seconds: f64) -> bool {
-        let animating = self.active.is_some_and(|index| {
-            let (view, product) = self.panels[index];
-            product == DeformableMirrorValues::Demanded
-                && self.views[view].update_dm_clipping(time_seconds)
-        });
+        let mut animating = false;
+        for &index in &self.active {
+            let (view, role) = self.panels[index];
+            if mirror_product(role) == DeformableMirrorValues::Demanded {
+                animating |= self.views[view].update_dm_clipping(time_seconds);
+            }
+        }
         // Paint once more when the last marker reaches zero or its panel retires.
         std::mem::replace(&mut self.clipping_animating, animating) || animating
     }
 
     pub fn clipping_animating(&self) -> bool {
         self.clipping_animating
+    }
+}
+
+fn mirror_panels(views: &[ViewPanel]) -> Vec<(usize, ViewRole)> {
+    let mut panels = Vec::new();
+    for (index, view) in views.iter().enumerate() {
+        panels.extend(
+            DeformableMirrorValues::ALL
+                .into_iter()
+                .filter(|&product| {
+                    view.has_native_dm_product(product)
+                        || (view.requires_instrument() && view.has_dm_product_panel(product))
+                })
+                .map(|product| (index, ViewRole::Values(product))),
+        );
+        if view.has_dm_shape_control_panel() {
+            panels.push((index, ViewRole::ShapeControl));
+        }
+    }
+    panels
+}
+
+fn mirror_product(role: ViewRole) -> DeformableMirrorValues {
+    match role {
+        ViewRole::Primary => DeformableMirrorValues::Demanded,
+        ViewRole::ShapeControl => DeformableMirrorValues::EngineeringOffset,
+        ViewRole::Values(product) => product,
     }
 }
 
@@ -187,4 +351,4 @@ fn mirror_views(document: Option<&OperatorViewDocument>) -> Vec<ViewPanel> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

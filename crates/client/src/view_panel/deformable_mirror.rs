@@ -13,6 +13,7 @@ mod surface_panel;
 
 use egui;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 use crate::panel::{Panel, PanelPresentation};
 use fixture::DeformableMirrorFixture;
@@ -21,6 +22,8 @@ use super::{PanelContent, finite_panel_extent};
 
 pub use fixture::ClipSide;
 pub use input::ActuatorCorrectionRole;
+
+pub const OBSERVED_OFFSET_LABEL: &str = "Observed offset";
 
 /// Independently observed deformable-mirror product.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -74,7 +77,14 @@ pub struct ActuatorFeedback {
     pub clipping: Option<ClipSide>,
 }
 
-impl DeformableMirrorSample<'_> {
+impl<'a> DeformableMirrorSample<'a> {
+    /// Metadata from the observed frame, including when the displayed values are a draft.
+    pub fn metadata_rows(&self) -> Vec<(&'static str, String)> {
+        self.data
+            .metadata(&self.data.values.len().to_string())
+            .rows()
+    }
+
     /// Minimum, maximum, and RMS of the observed values in their native units.
     pub fn measurements(&self) -> Option<[f64; 3]> {
         surface_panel::readout_targets(self.values)
@@ -85,6 +95,22 @@ impl DeformableMirrorSample<'_> {
         self.data
             .mirror_limit()
             .unwrap_or_else(|| render::automatic_symmetric_limit(self.values))
+    }
+
+    pub fn display_limit(&self, presentation: &DeformableMirrorPresentation) -> f32 {
+        let mirror_limit = presentation
+            .use_mirror_limits
+            .then(|| self.data.mirror_limit())
+            .flatten();
+        presentation.display_limit(mirror_limit, self.values)
+    }
+
+    /// Transform the displayed vector and report whether a tip/tilt fit succeeded.
+    pub fn displayed_values(
+        &self,
+        presentation: &DeformableMirrorPresentation,
+    ) -> (Cow<'a, [f32]>, bool) {
+        surface_panel::transform_values(self.values.into(), &self.data.surface_layout, presentation)
     }
 
     /// Whether the demanded product declares correction roles and constraint feedback.
@@ -167,6 +193,23 @@ impl DeformableMirrorMeasurement {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeformableMirrorColourRange {
+    Auto,
+    MirrorLimits,
+    Custom,
+}
+
+impl DeformableMirrorColourRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::MirrorLimits => "Mirror limits",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 /// Persisted display-only state for a deformable-mirror actuator map.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +255,27 @@ impl Default for DeformableMirrorPresentation {
 }
 
 impl DeformableMirrorPresentation {
+    pub const CUSTOM_LIMIT_RANGE: std::ops::RangeInclusive<f32> = f32::from_bits(1)..=1.0e6;
+
+    pub fn colour_range(&self) -> DeformableMirrorColourRange {
+        if self.use_mirror_limits {
+            DeformableMirrorColourRange::MirrorLimits
+        } else if self.symmetric_limit.is_some() {
+            DeformableMirrorColourRange::Custom
+        } else {
+            DeformableMirrorColourRange::Auto
+        }
+    }
+
+    pub fn display_limit(&self, mirror_limit: Option<f32>, displayed_values: &[f32]) -> f32 {
+        let limit = if self.use_mirror_limits {
+            mirror_limit
+        } else {
+            self.symmetric_limit
+        };
+        limit.unwrap_or_else(|| render::automatic_symmetric_limit(displayed_values))
+    }
+
     fn normalized(mut self) -> Self {
         self.symmetric_limit = self
             .symmetric_limit
@@ -502,6 +566,10 @@ impl DeformableMirrorPanel {
             DeformableMirrorValues::EngineeringOffset => self.native_offset.as_ref(),
             DeformableMirrorValues::Residual => self.native_residual.as_ref(),
         }
+    }
+
+    pub(super) fn native_mirror_limit(&self, product: DeformableMirrorValues) -> Option<f32> {
+        self.native_product(product)?.mirror_limit()
     }
 
     fn native_product_mut(

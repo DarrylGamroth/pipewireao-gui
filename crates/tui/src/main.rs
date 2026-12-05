@@ -7,8 +7,10 @@ use crossterm::{
 };
 use pipewireao_gui::operator_view::{ConfigLimits, load_and_validate};
 use ratatui::DefaultTerminal;
+use ratatui::layout::Rect;
 
 mod app;
+mod mirror_settings;
 mod mirror_view;
 mod mirrors;
 mod mouse;
@@ -90,7 +92,11 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     app.refresh();
     let mut redraw = true;
     let mut mouse = mouse::MouseTargets::default();
+    let size = terminal.size()?;
+    let mut area = Rect::new(0, 0, size.width, size.height);
     loop {
+        app.mirrors
+            .set_slots(view::mirror_slots(area, app.mirrors.settings.is_some()));
         redraw |= app.poll();
         if redraw {
             terminal.draw(|frame| {
@@ -119,7 +125,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     redraw = true;
                 }
                 Event::Mouse(event) => redraw = mouse.handle(app, event),
-                Event::Resize(..) => redraw = true,
+                Event::Resize(width, height) => {
+                    area = Rect::new(0, 0, width, height);
+                    redraw = true;
+                }
                 _ => {}
             }
         }

@@ -43,7 +43,7 @@ impl ViewPanel {
         }
     }
 
-    /// Exact configured source selector for one independently displayed DM product.
+    /// Exact configured source selector, including before instrument verification.
     pub fn dm_product_source_binding(
         &self,
         product: DeformableMirrorValues,
@@ -57,7 +57,16 @@ impl ViewPanel {
             DeformableMirrorValues::EngineeringOffset => &view.native_engineering_offset,
             DeformableMirrorValues::Residual => &view.native_residual,
         };
-        binding.as_ref().map(|binding| &binding.source)
+        binding.as_ref().map(|binding| &binding.source).or_else(|| {
+            let bindings = view.instrument_bindings.as_ref()?;
+            let binding = match product {
+                DeformableMirrorValues::Demanded => &bindings.native_demanded,
+                DeformableMirrorValues::Applied => &bindings.native_applied,
+                DeformableMirrorValues::EngineeringOffset => &bindings.native_engineering_offset,
+                DeformableMirrorValues::Residual => &bindings.native_residual,
+            };
+            binding.as_ref().map(|binding| &binding.source)
+        })
     }
 
     /// Observation status for one product, preserving current connection evidence.

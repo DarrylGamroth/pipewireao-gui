@@ -1,5 +1,5 @@
 //! Immutable native parameter staging shared by native GUI and bridge controls.
-use pipewireao_gui::artifact::ParameterBinding;
+use pipewireao_gui::{artifact::ParameterBinding, rtc::RtcCommand};
 use std::{
     fs::{self, OpenOptions},
     io::{BufWriter, Write},
@@ -74,6 +74,22 @@ pub fn stage_parameter_values(
         writer.flush().map_err(|e| e.to_string())?;
     }
     finish_staging(file)
+}
+
+pub fn stage_parameter_command(
+    binding: ParameterBinding,
+    values: &[f32],
+) -> Result<(RtcCommand, Arc<StagedFile>), String> {
+    let file = stage_parameter_values(&binding, values)?;
+    let command = RtcCommand::Parameter {
+        graph: binding.graph,
+        parameter: binding.parameter,
+        element_type: "F32_LE".into(),
+        dimensions: binding.shape,
+        schema: binding.schema,
+        path: file.path().to_string_lossy().into_owned(),
+    };
+    Ok((command, file))
 }
 
 pub(super) fn staging_file(expected_bytes: u64) -> Result<(NamedTempFile, std::fs::File), String> {

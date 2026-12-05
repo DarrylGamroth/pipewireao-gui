@@ -109,6 +109,21 @@ impl NativeDmData {
         self.revision.is_some()
     }
 
+    pub(super) fn metadata<'a>(
+        &'a self,
+        dimensions: &'a str,
+    ) -> crate::view_panel::metadata::SampleMetadata<'a> {
+        // Admission validates the rank, element type, schema and vector length.
+        crate::view_panel::metadata::SampleMetadata {
+            dimensions,
+            format: "F32Le",
+            schema: Some(&self.binding.expected_schema),
+            source: self.source(),
+            header: self.header,
+            records: &self.metadata_records,
+        }
+    }
+
     pub(super) fn sample(&self) -> Option<super::DeformableMirrorSample<'_>> {
         self.has_sample().then_some(super::DeformableMirrorSample {
             layout: &self.binding.layout,

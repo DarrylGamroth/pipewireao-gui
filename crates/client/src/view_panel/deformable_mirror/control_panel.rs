@@ -7,6 +7,30 @@ impl DeformableMirrorPanel {
         self.native_control.as_ref()
     }
 
+    pub(in crate::view_panel) fn edit_control(
+        &mut self,
+        rtc: &crate::rtc::RtcSnapshot,
+        session_matches: bool,
+        edit: impl FnOnce(crate::dm_control::ShapeEdit<'_>) -> bool,
+    ) {
+        if let Some(control) = &mut self.native_control
+            && control.can_edit(rtc, session_matches)
+        {
+            control.edit(rtc, session_matches, edit);
+        }
+    }
+
+    pub(in crate::view_panel) fn control_actuator_range(
+        &self,
+        actuator: usize,
+    ) -> Option<std::ops::RangeInclusive<f32>> {
+        actuator_range(
+            self.native_offset.as_ref()?.binding.limiter.as_ref(),
+            actuator,
+            true,
+        )
+    }
+
     pub(in crate::view_panel) fn control_awaiting_observation(&self) -> bool {
         self.native_control
             .as_ref()
@@ -227,7 +251,7 @@ fn show_live_editor(
     use crate::settings_search::Section;
     use crate::view_panel::layout::show_settings_grid;
     let can_edit = control.can_edit(rtc, session_matches);
-    let presentation = control.presentation.clone();
+    let presentation = control.basis_presentation().to_vec();
     control.edit(rtc, session_matches, |mut edit| {
         let mut edited = false;
         ui.add_enabled_ui(can_edit, |ui| {
@@ -240,10 +264,7 @@ fn show_live_editor(
                 let basis = match &contribution {
                     BasisEdit::Modes { basis, .. } | BasisEdit::Fourier { basis, .. } => *basis,
                 };
-                let display = presentation.iter().find(|p| p.id == basis.id);
-                let label = display
-                    .and_then(|p| p.label.as_deref())
-                    .unwrap_or(&basis.name);
+                let (label, collapsed) = basis.display(&presentation);
                 let limit = super::editor::coefficient_limit(basis.coefficient_limit, *coarse);
                 let category = if crate::settings_search::searching(ui) {
                     "modal-basis-search"
@@ -253,7 +274,7 @@ fn show_live_editor(
                 Section::new(label)
                     .matching_child(basis_matches(ui, basis))
                     .id_salt((category, view_id, &basis.id))
-                    .default_open(!display.is_some_and(|p| p.collapsed))
+                    .default_open(!collapsed)
                     .show(ui, |ui| {
                         show_settings_grid(ui, (view_id, "shape-modes", &basis.id), |ui| {
                             match contribution {
@@ -407,17 +428,7 @@ fn show_fourier_selector(
     if x != before[0] {
         // Commit an allowed pair together, retaining Y when the new X supports it.
         contribution.frequency = definition
-            .frequencies
-            .iter()
-            .copied()
-            .find(|pair| *pair == [x, before[1]])
-            .or_else(|| {
-                definition
-                    .frequencies
-                    .iter()
-                    .copied()
-                    .find(|pair| pair[0] == x)
-            })
+            .frequency_with_x(x, before[1])
             .expect("X choices come from declared frequencies");
     }
     let selected_x = contribution.frequency[0];

@@ -20,8 +20,9 @@ mod video_source;
 mod wfs_overlay;
 
 pub use deformable_mirror::{
-    ActuatorCorrectionRole, ActuatorFeedback, ClipSide, DeformableMirrorPresentation,
-    DeformableMirrorSample, DeformableMirrorValues,
+    ActuatorCorrectionRole, ActuatorFeedback, ClipSide, DeformableMirrorColourRange,
+    DeformableMirrorPresentation, DeformableMirrorSample, DeformableMirrorValues,
+    OBSERVED_OFFSET_LABEL,
 };
 pub use layout::{
     PanelArea, PanelContent, SettingsLayout, ShelfArea, ShelfLayout, ShelfOptions,
@@ -583,6 +584,10 @@ impl ViewPanel {
     /// Product status from its independent owned observation.
     pub fn native_dm_status(&self, product: DeformableMirrorValues) -> Option<&'static str> {
         self.dm()?.native_values_status(product)
+    }
+
+    pub fn dm_mirror_limit(&self, product: DeformableMirrorValues) -> Option<f32> {
+        self.dm()?.native_mirror_limit(product)
     }
 
     /// Return the validated vector displayed by the mirror product.
@@ -1211,6 +1216,22 @@ impl ViewPanel {
     /// Read-only shared shape-control state for host admission and inspection.
     pub fn dm_control_state(&self) -> Option<&crate::dm_control::ShapeControl> {
         self.dm().and_then(|panel| panel.control_state())
+    }
+
+    /// Apply an explicit contribution edit to the shared shape editor.
+    pub fn edit_dm_control(
+        &mut self,
+        rtc: &crate::rtc::RtcSnapshot,
+        session_matches: bool,
+        edit: impl FnOnce(crate::dm_control::ShapeEdit<'_>) -> bool,
+    ) {
+        if let Some(panel) = self.dm_mut() {
+            panel.edit_control(rtc, session_matches, edit);
+        }
+    }
+
+    pub fn dm_actuator_range(&self, actuator: usize) -> Option<std::ops::RangeInclusive<f32>> {
+        self.dm()?.control_actuator_range(actuator)
     }
 
     /// Keep observing an issued engineering offset while its editor is hidden.

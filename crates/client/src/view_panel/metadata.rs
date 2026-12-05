@@ -1,4 +1,4 @@
-//! Observed sample fields shared by native and browser image and DM panels.
+//! Observed sample fields shared by image and DM panels.
 
 use crate::client::{NodeIdentity, SampleHeader, SampleMetadataRecord};
 use crate::settings_search::Section;
@@ -17,7 +17,7 @@ pub(crate) struct SampleMetadata<'a> {
 impl SampleMetadata<'_> {
     // Only populated facts enter the normal view. Fields are decoded by the
     // native owner and transported as strings, preserving every nanosecond.
-    fn rows(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn rows(&self) -> Vec<(&'static str, String)> {
         let field = |type_id, name: &str| {
             self.records
                 .iter()
@@ -25,7 +25,16 @@ impl SampleMetadata<'_> {
                 .and_then(|record| record.fields.iter().find(|(field, _)| field == name))
                 .map(|(_, value)| value.as_str())
         };
-        let mut rows = Vec::new();
+        let mut rows = vec![
+            ("Dimensions", self.dimensions.to_owned()),
+            ("Type", self.format.to_owned()),
+        ];
+        if let Some(schema) = self.schema {
+            rows.push(("Array schema", schema.to_owned()));
+        }
+        if let Some(source) = self.source {
+            rows.push(("Node ID", source.object_id.to_string()));
+        }
         let source_sequence = field(0x300, "Acquisition sequence");
         if let Some(header) = self.header {
             let sequence = header.sequence.to_string();
@@ -75,14 +84,6 @@ impl SampleMetadata<'_> {
                 settings_value(ui, value);
                 ui.end_row();
             };
-            row("Dimensions", self.dimensions);
-            row("Type", self.format);
-            if let Some(schema) = self.schema {
-                row("Array schema", schema);
-            }
-            if let Some(source) = self.source {
-                row("Node ID", &source.object_id.to_string());
-            }
             for (label, value) in self.rows() {
                 row(label, &value);
             }
@@ -197,6 +198,8 @@ mod tests {
             records,
         };
         let expected = vec![
+            ("Dimensions", "1 × 1".into()),
+            ("Type", "U16".into()),
             ("Header sequence", "7".into()),
             ("Source sequence", "6".into()),
             ("Timestamp (ns)", "18446744073709551614".into()),
@@ -218,7 +221,7 @@ mod tests {
             record(0x303, &[("Optical classification", "absent")]),
             record(0x304, &[]),
         ];
-        assert!(
+        assert_eq!(
             SampleMetadata {
                 dimensions: "1",
                 format: "U8",
@@ -227,8 +230,8 @@ mod tests {
                 header: None,
                 records: &records
             }
-            .rows()
-            .is_empty()
+            .rows(),
+            [("Dimensions", "1".into()), ("Type", "U8".into())],
         );
     }
 }

@@ -15,20 +15,42 @@ use crate::{
 const CLIPPED: [u8; 3] = [255, 0, 255];
 const SELECTED: [u8; 3] = [255, 255, 0];
 
-pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
-    let [navigation, panel] =
+pub fn regions(area: Rect, settings: bool) -> [Rect; 3] {
+    let [navigation, content] =
         Layout::horizontal([Constraint::Percentage(30), Constraint::Fill(1)]).areas(area);
-    let titles = mirrors.titles().collect::<Vec<_>>();
-    let block = Block::bordered().title(
-        titles
-            .get(mirrors.selected())
-            .map_or("Deformable mirrors", String::as_str),
-    );
+    if !settings {
+        return [navigation, content, Rect::default()];
+    }
+    let [maps, settings] = if content.width >= 76 {
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(content)
+    } else {
+        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(content)
+    };
+    [navigation, maps, settings]
+}
+
+pub fn slots(maps: Rect) -> usize {
+    let columns = if maps.width >= 84 { 2 } else { 1 };
+    let rows = if maps.height >= 24 { 2 } else { 1 };
+    columns * rows
+}
+
+pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
+    let [navigation, maps, _] = regions(area, mirrors.settings.is_some());
+    let count = mirrors.panel_count();
+    let titles = (0..count).map(|index| {
+        let title = mirrors.title(index);
+        if mirrors.is_pinned(index) {
+            format!("* {title}")
+        } else {
+            title
+        }
+    });
     let mut selected =
-        ListState::default().with_selected((!titles.is_empty()).then_some(mirrors.selected()));
+        ListState::default().with_selected((count > 0).then_some(mirrors.selected()));
     let navigation_block = Block::bordered().title("Panels");
     let navigation_inner = navigation_block.inner(navigation);
-    let list = List::new(titles.iter().map(String::as_str))
+    let list = List::new(titles)
         .block(navigation_block)
         .highlight_style(ratatui::style::Style::new().reversed());
     frame.render_stateful_widget(list, navigation, &mut selected);
@@ -36,43 +58,90 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
         navigation_inner,
         MouseList::Mirrors,
         selected.offset(),
-        titles.len(),
+        count,
     );
+    let visible = mirrors.visible_panels();
+    if visible.is_empty() {
+        frame.render_widget(
+            Paragraph::new("Open a view configuration with live DM panels using --view-config.")
+                .block(Block::bordered().title("Deformable mirrors"))
+                .wrap(Wrap { trim: true }),
+            maps,
+        );
+        return;
+    }
+
+    let columns = if maps.width >= 84 && visible.len() > 1 {
+        2
+    } else {
+        1
+    };
+    let row_count = visible.len().div_ceil(columns);
+    let rows = Layout::vertical(vec![Constraint::Fill(1); row_count]).split(maps);
+    for (panels, area) in visible.chunks(columns).zip(rows.iter().copied()) {
+        let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(area);
+        for (&index, cell) in panels.iter().zip(cells.iter().copied()) {
+            let grid = draw_panel(frame, cell, mirrors, index);
+            mouse.panels.push((index, cell, grid));
+        }
+    }
+}
+
+fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usize) -> Option<Grid> {
+    let title = Span::raw(mirrors.title(index));
+    let title = if index == mirrors.selected() {
+        title.reversed()
+    } else {
+        title
+    };
+    let block = Block::bordered().title(title);
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 
-    let Some(sample) = mirrors.sample() else {
+    let Some(mut sample) = mirrors.sample(index) else {
         frame.render_widget(
-            Paragraph::new(mirrors.status()).wrap(Wrap { trim: true }),
+            Paragraph::new(mirrors.status(index)).wrap(Wrap { trim: true }),
             inner,
         );
-        return;
+        return None;
     };
-    let [details, map] =
-        Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(inner);
-    let [minimum, maximum, rms] = sample.measurements().expect("validated mirror sample");
-    let limit = sample.symmetric_limit();
-    let [column, row] = sample.layout.command_positions()[mirrors.actuator];
+    let presentation = &mirrors.display(index).presentation;
+    let (values, fitted) = sample.displayed_values(presentation);
+    sample.values = &values;
+    let fit_unavailable = presentation.remove_tip_tilt && !fitted;
+    let actuator = mirrors.actuator(index).min(sample.values.len() - 1);
+    let [details, map] = Layout::vertical([
+        Constraint::Length(5 + u16::from(fit_unavailable)),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    let limit = sample.display_limit(presentation);
+    let [column, row] = sample.layout.command_positions()[actuator];
     let [horizontal, vertical] = sample.layout.axis_labels();
-    let value = sample.values[mirrors.actuator];
+    let value = sample.values[actuator];
     let count = sample.values.len();
     let units = sample.units;
-    let feedback = sample.feedback(mirrors.actuator);
-    let show_roles = mirrors.show_correction_roles() && feedback.is_some();
-    let mut grid = Grid::new(map, &sample, mirrors.actuator);
+    let feedback = sample.feedback(actuator);
+    let show_roles = presentation.show_correction_roles && feedback.is_some();
+    let mut grid = Grid::new(map, &sample, actuator);
     let side_colorbar = !show_roles
         && grid
             .as_mut()
             .is_some_and(|grid| draw_side_colorbar(frame, map, grid, limit));
-    let mut lines = vec![
-        Line::from(format!(
-            "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}",
-            mirrors.actuator + 1
-        )),
-        Line::from(format!(
+    let mut lines = vec![Line::from(format!(
+        "Actuator {} / {count} · {horizontal} {column}, {vertical} {row} · {value:.4e} {units}",
+        actuator + 1
+    ))];
+    if let Some([minimum, maximum, rms]) = sample.measurements() {
+        lines.push(Line::from(format!(
             "RMS {rms:.4e} · Min {minimum:.4e} · Max {maximum:.4e} {units}"
-        )),
-    ];
+        )));
+    }
+    if fit_unavailable {
+        lines.push(Line::from(
+            "Tip/tilt fit unavailable for these actuator samples.",
+        ));
+    }
     if let Some(feedback) = &feedback {
         let clipped = (0..count)
             .filter(|&index| {
@@ -111,10 +180,10 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut Mo
     }
     lines.push(Line::from(legend));
     frame.render_widget(Paragraph::new(lines), details);
-    if let Some(grid) = grid {
-        draw_grid(frame, &grid, &sample, mirrors.actuator, limit, show_roles);
-        mouse.grid = Some(grid);
+    if let Some(grid) = &grid {
+        draw_grid(frame, grid, &sample, actuator, limit, show_roles);
     }
+    grid
 }
 
 fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, limit: f32) -> bool {

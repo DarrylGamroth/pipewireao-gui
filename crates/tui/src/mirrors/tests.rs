@@ -101,7 +101,7 @@ fn apply_intents(
     requests
 }
 
-fn publish(
+pub(crate) fn publish(
     model: &mut ClientModel,
     source: NodeIdentity,
     schema: &str,
@@ -232,7 +232,12 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
             }
             apply_intents(mirrors, &mut model, true);
         };
-        let level = |mirrors: &Mirrors| mirrors.sample().unwrap().clipping_level(actuator);
+        let level = |mirrors: &Mirrors| {
+            mirrors
+                .sample(mirrors.selected())
+                .unwrap()
+                .clipping_level(actuator)
+        };
         let mut terminal = Terminal::new(TestBackend::new(65, 28)).unwrap();
         let mut painted = |mirrors: &Mirrors, color| {
             terminal
@@ -253,7 +258,7 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
                 })
         };
 
-        mirrors.actuator = actuator;
+        mirrors.set_actuator(mirrors.selected(), actuator);
         publish(&mut mirrors, 1, 0.0);
         assert!(!mirrors.update_clipping(0.0));
         publish(&mut mirrors, 2, 0.25);
@@ -266,7 +271,7 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         publish(&mut mirrors, 3, 0.0);
         assert_eq!(
             mirrors
-                .sample()
+                .sample(mirrors.selected())
                 .unwrap()
                 .feedback(actuator)
                 .unwrap()
@@ -324,7 +329,10 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
         [-2.0, 1.0, 0.0],
     );
     apply_intents(&mut mirrors, &mut model, true);
-    assert_eq!(mirrors.sample().unwrap().values, [-2.0, 1.0, 0.0]);
+    assert_eq!(
+        mirrors.sample(mirrors.selected()).unwrap().values,
+        [-2.0, 1.0, 0.0]
+    );
     assert!(mirrors.is_streaming());
 
     mirrors.switch_panel(true);
@@ -332,7 +340,7 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
         apply_intents(&mut mirrors, &mut model, true).as_slice(),
         [AdapterRequest::StopObservation { .. }, AdapterRequest::RequestObservation { source, .. }] if *source == applied
     ));
-    assert!(mirrors.sample().is_none());
+    assert!(mirrors.sample(mirrors.selected()).is_none());
     publish(
         &mut model,
         applied,
@@ -341,7 +349,7 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
         [4.0; 3],
     );
     apply_intents(&mut mirrors, &mut model, true);
-    assert_eq!(mirrors.sample().unwrap().values, [4.0; 3]);
+    assert_eq!(mirrors.sample(mirrors.selected()).unwrap().values, [4.0; 3]);
     publish(
         &mut model,
         applied,
@@ -350,15 +358,15 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
         [f32::NAN; 3],
     );
     apply_intents(&mut mirrors, &mut model, true);
-    assert!(mirrors.sample().is_none());
-    assert_eq!(mirrors.status(), "Incompatible data");
+    assert!(mirrors.sample(mirrors.selected()).is_none());
+    assert_eq!(mirrors.status(mirrors.selected()), "Incompatible data");
 
     assert!(matches!(
         apply_intents(&mut mirrors, &mut model, false).as_slice(),
         [AdapterRequest::StopObservation { .. }]
     ));
     mirrors.reset();
-    assert!(mirrors.sample().is_none());
+    assert!(mirrors.sample(mirrors.selected()).is_none());
 }
 
 #[test]
@@ -406,12 +414,177 @@ fn terminal_draws_command_order_units_and_measurements() {
         "the selected command is the lower half of column two"
     );
     mirrors.select_actuator(true);
-    assert_eq!(mirrors.actuator, 1);
+    assert_eq!(mirrors.actuator(mirrors.selected()), 1);
     mirrors.select_actuator(false);
     mirrors.select_actuator(false);
-    assert_eq!(mirrors.actuator, 0);
+    assert_eq!(mirrors.actuator(mirrors.selected()), 0);
     mirrors.switch_panel(false);
     assert_eq!(mirrors.selected(), 1);
+}
+
+fn setting_keys(mirrors: &mut Mirrors, keys: impl IntoIterator<Item = crossterm::event::KeyCode>) {
+    let (settings, view, display) = mirrors.settings_parts().unwrap();
+    let rtc = pipewireao_gui::rtc::RtcSnapshot::default();
+    for key in keys {
+        settings.key(key, view, &rtc, false, display);
+    }
+}
+
+fn use_setting(mirrors: &mut Mirrors, label: &str) {
+    use crossterm::event::KeyCode;
+    setting_keys(mirrors, [KeyCode::Char('/')]);
+    setting_keys(mirrors, std::iter::repeat_n(KeyCode::Backspace, 32));
+    setting_keys(mirrors, label.chars().map(KeyCode::Char));
+    setting_keys(mirrors, [KeyCode::Enter, KeyCode::Enter]);
+}
+
+#[test]
+fn settings_distinguish_observed_offset_metadata_from_the_configured_source() {
+    use pipewireao_gui::{rtc::RtcSnapshot, schemas::PDM_ENGINEERING_OFFSET_V1};
+
+    let (mut mirrors, mut model, source) = shape_fixture();
+    mirrors.select_panel(mirrors.panel_count() - 1);
+    apply_intents(&mut mirrors, &mut model, true);
+    publish_array(
+        &mut model,
+        source,
+        PDM_ENGINEERING_OFFSET_V1,
+        1,
+        Some(SampleHeader {
+            sequence: 42,
+            timestamp_nanoseconds: Some(9_007_199_254_740_993),
+            flags: 0,
+            offset: 0,
+            discontinuity: false,
+            corrupted: false,
+        }),
+        NdArrayElementType::F32Le,
+        [0.0_f32; 3]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    );
+    apply_intents(&mut mirrors, &mut model, true);
+    let mut terminal = Terminal::new(TestBackend::new(36, 28)).unwrap();
+    let mut screen = |mirrors: &mut Mirrors| {
+        let (settings, view, display) = mirrors.settings_parts().unwrap();
+        terminal
+            .draw(|frame| {
+                settings.draw(
+                    frame,
+                    frame.area(),
+                    view,
+                    &RtcSnapshot::default(),
+                    false,
+                    display,
+                );
+            })
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let collapsed = screen(&mut mirrors);
+    assert!(collapsed.contains("▶ Metadata · Observed offset"));
+    assert!(collapsed.contains("▶ Details"));
+    assert!(!collapsed.contains("Timestamp (ns)"));
+    use_setting(&mut mirrors, "Metadata");
+    let metadata = screen(&mut mirrors);
+    assert!(metadata.contains("Timestamp (ns)"));
+    assert!(metadata.contains("9007199254740993"));
+    let (schema_start, schema_end) = PDM_ENGINEERING_OFFSET_V1.split_at(30);
+    assert!(metadata.contains(schema_start) && metadata.contains(schema_end));
+    assert!(!metadata.contains("dm.offset"));
+    assert!(!mirrors.settings.as_ref().unwrap().entering_text());
+    assert!(!mirrors.views[0].dm_control_needs_update());
+
+    apply_intents(&mut mirrors, &mut model, false);
+    assert!(screen(&mut mirrors).contains("Data unavailable"));
+    use_setting(&mut mirrors, "Details");
+    let details = screen(&mut mirrors);
+    assert!(details.contains("Node name"));
+    assert!(details.contains("dm.offset"));
+    assert!(details.contains("Media name"));
+    assert!(!details.contains("Timestamp (ns)"));
+}
+
+#[test]
+fn display_filters_affect_only_the_focused_map() {
+    let mut mirrors = mirrors();
+    let (mut model, [demanded, _]) = model();
+    apply_intents(&mut mirrors, &mut model, true);
+    let raw = [-2.0, 1.0, 0.0];
+    publish(&mut model, demanded, DEMANDED_PDM_COMMAND_V1, 1, raw);
+    apply_intents(&mut mirrors, &mut model, true);
+    mirrors.toggle_settings();
+    use_setting(&mut mirrors, "Remove piston");
+    let sample = mirrors.sample(0).unwrap();
+    let (values, _) = sample.displayed_values(&mirrors.display(0).presentation);
+    assert_ne!(values.as_ref(), raw);
+    assert!(values.iter().sum::<f32>().abs() < 1.0e-6);
+    use_setting(&mut mirrors, "Remove tip/tilt");
+    use_setting(&mut mirrors, "Correction roles");
+    let sample = mirrors.sample(0).unwrap();
+    let (values, fitted) = sample.displayed_values(&mirrors.display(0).presentation);
+    assert!(fitted);
+    assert!(values.iter().all(|value| value.abs() < 1.0e-6));
+    assert_eq!(sample.values, raw);
+
+    mirrors.toggle_pin();
+    mirrors.switch_panel(true);
+    assert!(!mirrors.display(1).presentation.remove_piston);
+    assert!(!mirrors.display(1).presentation.remove_tip_tilt);
+    assert!(!mirrors.show_correction_roles());
+    mirrors.switch_panel(false);
+    assert!(mirrors.display(0).presentation.remove_piston);
+    assert!(mirrors.show_correction_roles());
+    mirrors.reset();
+    assert!(mirrors.display(0).presentation.remove_tip_tilt);
+}
+
+#[test]
+fn colour_range_cycles_and_keeps_the_custom_display_limit() {
+    use crossterm::event::KeyCode;
+    use pipewireao_gui::{
+        schemas::PDM_ENGINEERING_OFFSET_V1, view_panel::DeformableMirrorColourRange as Range,
+    };
+
+    let (mut mirrors, mut model, source) = shape_fixture();
+    let panel = mirrors.panel_count() - 1;
+    mirrors.select_panel(panel);
+    apply_intents(&mut mirrors, &mut model, true);
+    publish(&mut model, source, PDM_ENGINEERING_OFFSET_V1, 1, [0.25; 3]);
+    apply_intents(&mut mirrors, &mut model, true);
+    let range = |mirrors: &Mirrors| mirrors.display(panel).presentation.colour_range();
+    let limit = |mirrors: &Mirrors| {
+        mirrors
+            .sample(panel)
+            .unwrap()
+            .display_limit(&mirrors.display(panel).presentation)
+    };
+    assert_eq!(range(&mirrors), Range::MirrorLimits);
+    assert_eq!(limit(&mirrors), 1.0);
+    use_setting(&mut mirrors, "Range");
+    assert_eq!(range(&mirrors), Range::Custom);
+    let seeded = limit(&mirrors);
+    use_setting(&mut mirrors, "Display limit");
+    setting_keys(&mut mirrors, [KeyCode::Char('0'), KeyCode::Enter]);
+    assert_eq!(limit(&mirrors), seeded);
+    assert!(mirrors.settings.as_ref().unwrap().entering_text());
+    setting_keys(
+        &mut mirrors,
+        [KeyCode::Backspace, KeyCode::Char('3'), KeyCode::Enter],
+    );
+    assert_eq!(limit(&mirrors), 3.0);
+    use_setting(&mut mirrors, "Range");
+    assert_eq!(range(&mirrors), Range::Auto);
+    use_setting(&mut mirrors, "Range");
+    assert_eq!(range(&mirrors), Range::MirrorLimits);
+    use_setting(&mut mirrors, "Range");
+    assert_eq!(limit(&mirrors), 3.0);
+    assert!(!mirrors.views[0].dm_control_needs_update());
 }
 
 #[test]
@@ -434,7 +607,7 @@ fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
         let frame = terminal
             .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
             .unwrap();
-        let grid = mouse.grid.unwrap().area;
+        let grid = mouse.panels.pop().unwrap().2.unwrap().area;
         assert_eq!((grid.width, grid.height), (24, 5));
         let top = &frame.buffer[(grid.right() + 1, grid.y)];
         let bottom = &frame.buffer[(grid.right() + 1, grid.bottom() - 1)];
@@ -476,10 +649,10 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
     let mut mouse = crate::mouse::MouseTargets::default();
     terminal
         .draw(|frame| {
-            mouse = crate::view::draw(frame, &app);
+            mouse = crate::view::draw(frame, &mut app);
         })
         .unwrap();
-    let grid = mouse.grid.as_ref().unwrap().area;
+    let grid = mouse.panels[0].2.as_ref().unwrap().area;
     let click = |app: &mut crate::app::App, column, row| {
         mouse.handle(
             app,
@@ -492,9 +665,234 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
         )
     };
     assert!(click(&mut app, grid.x + 1, grid.y));
-    assert_eq!(app.mirrors.actuator, 1);
+    assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 1);
     assert!(click(&mut app, grid.x + 1, grid.y));
-    assert_eq!(app.mirrors.actuator, 0);
+    assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 0);
     assert!(click(&mut app, grid.x, grid.y));
-    assert_eq!(app.mirrors.actuator, 2);
+    assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 2);
+}
+
+#[test]
+fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
+    let mut mirrors = mirrors();
+    let (mut model, [demanded, applied]) = model();
+    mirrors.set_slots(2);
+    mirrors.toggle_pin();
+    mirrors.switch_panel(true);
+    assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 2);
+    publish(&mut model, demanded, DEMANDED_PDM_COMMAND_V1, 1, [1.0; 3]);
+    publish(
+        &mut model,
+        applied,
+        APPLIED_DM_COMMAND_OPD_UM_V1,
+        1,
+        [2.0; 3],
+    );
+    apply_intents(&mut mirrors, &mut model, true);
+
+    let mut terminal = Terminal::new(TestBackend::new(132, 26)).unwrap();
+    let mut mouse = crate::mouse::MouseTargets::default();
+    terminal
+        .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+        .unwrap();
+    assert_eq!(mouse.panels.len(), 2);
+    assert_eq!(mirrors.sample(0).unwrap().values, [1.0; 3]);
+    assert_eq!(mirrors.sample(1).unwrap().values, [2.0; 3]);
+    let first_map = mouse.panels[0].2.as_ref().unwrap().area;
+    let second_map = mouse.panels[1].2.as_ref().unwrap().area;
+    assert!(first_map.right() <= second_map.x);
+
+    mirrors.set_slots(1);
+    assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 1);
+    assert!(mirrors.sample(0).is_none());
+    assert_eq!(mirrors.sample(1).unwrap().values, [2.0; 3]);
+    assert!(mirrors.is_pinned(0));
+    mirrors.set_slots(2);
+    assert!(matches!(
+        apply_intents(&mut mirrors, &mut model, true).as_slice(),
+        [AdapterRequest::RequestObservation { source, .. }] if *source == demanded
+    ));
+}
+
+pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
+    use pipewireao_gui::{
+        artifact::{ArrayLayout, ParameterBinding},
+        dm_control::{
+            Basis, BasisDefinition, FourierControlBinding, ShapeControlBinding, ShapeMode,
+        },
+        operator_view::NativeDeformableMirrorLimiter,
+        schemas::PDM_ENGINEERING_OFFSET_V1,
+    };
+    let mut mirrors = mirrors();
+    let mut spec = mirrors.document.as_ref().unwrap().views()[0].clone();
+    let OperatorViewSpec::DeformableMirrorActuatorMap(dm) = &mut spec else {
+        unreachable!();
+    };
+    let mut offset = dm.native_demanded.clone().unwrap();
+    offset.source.node_name = "dm.offset".into();
+    offset.source.media_name = "offset".into();
+    offset.expected_schema = PDM_ENGINEERING_OFFSET_V1.into();
+    offset.limiter = Some(NativeDeformableMirrorLimiter::Amplitude {
+        lower: vec![-1.0; 3],
+        upper: vec![1.0; 3],
+    });
+    dm.native_engineering_offset = Some(offset);
+    dm.native_shape_control = Some(Box::new(ShapeControlBinding {
+        parameter: ParameterBinding {
+            graph: "fixture-graph".into(),
+            parameter: "offset".into(),
+            title: "Offset".into(),
+            shape: vec![3],
+            layout: ArrayLayout::RowMajor,
+            schema: PDM_ENGINEERING_OFFSET_V1.into(),
+            units: Some("µm OPD".into()),
+        },
+        controlled_actuators: None,
+        bases: vec![
+            Basis {
+                id: "sampled".into(),
+                name: "Sampled".into(),
+                units: "µm OPD".into(),
+                coefficient_limit: 0.5,
+                normalization: "supplied".into(),
+                definition: BasisDefinition::Sampled {
+                    artifact_sha256: "a".repeat(64),
+                    modes: vec![ShapeMode {
+                        name: "Piston".into(),
+                        values: vec![1.0; 3],
+                    }],
+                },
+            },
+            Basis {
+                id: "fourier".into(),
+                name: "Fourier".into(),
+                units: "µm OPD".into(),
+                coefficient_limit: 0.5,
+                normalization: "sampled_rms".into(),
+                definition: BasisDefinition::Fourier(FourierControlBinding {
+                    axis_units: "cycles".into(),
+                    positions: vec![[-0.2, 0.0], [0.0, 0.2], [0.2, 0.0]],
+                    frequencies: vec![[1, 0], [0, 1], [0, 2]],
+                }),
+            },
+        ],
+    }));
+    mirrors.views[0] = ViewPanel::new(spec);
+    mirrors.panels = mirror_panels(&mirrors.views);
+    mirrors.actuators.resize(mirrors.panels.len(), 0);
+    mirrors.displays = mirrors
+        .panels
+        .iter()
+        .map(|&(_, role)| MapSettings::new(mirror_product(role)))
+        .collect();
+    let (model, [offset]) = model_with_sources([("dm.offset", "offset")]);
+    (mirrors, model, offset)
+}
+
+#[test]
+fn settings_search_and_explicit_shape_submission_keep_hidden_readback() {
+    use crossterm::event::KeyCode;
+    use pipewireao_gui::rtc::{RtcCommand, RtcRequest, RtcSnapshot};
+    use pipewireao_gui::{schemas::PDM_ENGINEERING_OFFSET_V1, view_panel::RtcPanelAction};
+
+    let (mut mirrors, mut model, source) = shape_fixture();
+    mirrors.select_panel(mirrors.panel_count() - 1);
+    assert!(matches!(
+        apply_intents(&mut mirrors, &mut model, true).as_slice(),
+        [AdapterRequest::RequestObservation { source: observed, .. }] if *observed == source
+    ));
+    publish(&mut model, source, PDM_ENGINEERING_OFFSET_V1, 1, [0.0; 3]);
+    apply_intents(&mut mirrors, &mut model, true);
+    let rtc = RtcSnapshot {
+        connected: true,
+        fresh_status: true,
+        generation: 1,
+        session_id: Some("fixture".into()),
+        ..Default::default()
+    };
+    mirrors.views[0].update_dm_control_at(&rtc, 0.0);
+    let mut send = |mirrors: &mut Mirrors, keys: &[KeyCode]| {
+        for &key in keys {
+            let (settings, view, display) = mirrors.settings_parts().unwrap();
+            settings.key(key, view, &rtc, true, display);
+        }
+    };
+    let edit = |mirrors: &mut Mirrors,
+                send: &mut dyn FnMut(&mut Mirrors, &[KeyCode]),
+                query: &str,
+                value: &str| {
+        send(mirrors, &[KeyCode::Char('/')]);
+        for _ in 0..30 {
+            send(mirrors, &[KeyCode::Backspace]);
+        }
+        send(
+            mirrors,
+            &query.chars().map(KeyCode::Char).collect::<Vec<_>>(),
+        );
+        send(mirrors, &[KeyCode::Enter, KeyCode::Enter]);
+        send(
+            mirrors,
+            &value.chars().map(KeyCode::Char).collect::<Vec<_>>(),
+        );
+    };
+
+    edit(&mut mirrors, &mut send, "FOURIER X CYC", "0");
+    send(&mut mirrors, &[KeyCode::Enter]);
+    assert_eq!(
+        mirrors.views[0]
+            .dm_control_state()
+            .unwrap()
+            .fourier_contribution(1)
+            .unwrap()
+            .frequency,
+        [0, 1]
+    );
+    assert!(!mirrors.views[0].dm_control_needs_update());
+    edit(&mut mirrors, &mut send, "Y cycles", "2");
+    send(&mut mirrors, &[KeyCode::Enter]);
+    assert_eq!(
+        mirrors.views[0]
+            .dm_control_state()
+            .unwrap()
+            .fourier_contribution(1)
+            .unwrap()
+            .frequency,
+        [0, 2]
+    );
+
+    edit(&mut mirrors, &mut send, "piston", "0.75");
+    send(&mut mirrors, &[KeyCode::Enter]);
+    assert!(!mirrors.views[0].dm_control_needs_update());
+    send(&mut mirrors, &[KeyCode::Esc]);
+
+    edit(&mut mirrors, &mut send, "piston", "0.25");
+    assert!(!mirrors.views[0].dm_control_needs_update());
+    send(&mut mirrors, &[KeyCode::Enter]);
+    let Some(RtcPanelAction::ApplyDmOffset { values, .. }) =
+        mirrors.views[0].take_dm_control_action(&rtc, true, 1.0)
+    else {
+        panic!("Expected an explicit offset action")
+    };
+    assert_eq!(values, [0.25; 3]);
+    mirrors.views[0].set_dm_control_request(RtcRequest {
+        id: "fixture-request".into(),
+        generation: 1,
+        session_id: rtc.session_id.clone(),
+        command: RtcCommand::Parameter {
+            graph: "fixture-graph".into(),
+            parameter: "offset".into(),
+            element_type: "F32_LE".into(),
+            dimensions: vec![3],
+            schema: PDM_ENGINEERING_OFFSET_V1.into(),
+            path: "/fixture".into(),
+        },
+    });
+    mirrors.close_settings();
+    assert!(apply_intents(&mut mirrors, &mut model, false).is_empty());
+    assert!(mirrors.views[0].dm_control_awaiting_observation());
+    mirrors.views[0].update_dm_control_at(&rtc, 32.0);
+    assert!(matches!(
+        apply_intents(&mut mirrors, &mut model, false).as_slice(),
+        [AdapterRequest::StopObservation { .. }]
+    ));
 }

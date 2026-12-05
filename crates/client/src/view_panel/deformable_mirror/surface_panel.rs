@@ -1,10 +1,11 @@
 //! Shared DM presentation over preview or validated live values.
 
-use std::convert::Infallible;
+use std::{borrow::Cow, convert::Infallible};
 
 use super::input::ActuatorHealth;
 use super::{
-    DeformableMirrorMeasurement, DeformableMirrorPresentation, DeformableMirrorValues, editor,
+    DeformableMirrorColourRange as ColourRange, DeformableMirrorMeasurement,
+    DeformableMirrorPresentation, DeformableMirrorValues, editor,
     fixture::{ClipSide, DeformableMirrorFixture, remove_piston},
     input::{ActuatorMapInput, ActuatorMapLayout},
     live_data::NativeDmData,
@@ -113,13 +114,6 @@ impl SurfaceData<'_> {
             Self::Native { data, .. } => &data.binding.units,
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum ColourRange {
-    Auto,
-    MirrorLimits,
-    Custom,
 }
 
 pub(super) struct SurfacePanel {
@@ -469,17 +463,10 @@ impl SurfacePanel {
         raw: std::borrow::Cow<'_, [f32]>,
         layout: &ActuatorMapLayout,
     ) -> DisplayedValues {
-        let piston_removed = self.presentation.remove_piston;
-        let mut values = if piston_removed {
-            remove_piston(&raw)
-        } else {
-            raw.into_owned()
-        };
-        let tip_tilt_removed =
-            self.presentation.remove_tip_tilt && subtract_tip_tilt(&mut values, layout);
+        let (values, tip_tilt_removed) = transform_values(raw, layout, &self.presentation);
         DisplayedValues {
-            values,
-            piston_removed,
+            values: values.into_owned(),
+            piston_removed: self.presentation.remove_piston,
             tip_tilt_removed,
         }
     }
@@ -494,15 +481,18 @@ impl SurfacePanel {
         clipping: &[f32],
     ) {
         let displayed_values = &displayed.values;
-        if self.presentation.use_mirror_limits
+        let mirror_limit = if self.presentation.use_mirror_limits
             || self.colour_range == Some(ColourRange::MirrorLimits)
         {
-            self.presentation.symmetric_limit = data.mirror_limit();
-        }
+            let limit = data.mirror_limit();
+            self.presentation.symmetric_limit = limit;
+            limit
+        } else {
+            None
+        };
         let symmetric_limit = self
             .presentation
-            .symmetric_limit
-            .unwrap_or_else(|| automatic_symmetric_limit(displayed_values));
+            .display_limit(mirror_limit, displayed_values);
 
         let map_layout = match data {
             SurfaceData::Preview(fixture) => &fixture.layout,
@@ -785,19 +775,10 @@ impl SurfacePanel {
                 match data {
                     SurfaceData::Native { data, draft } if data.has_sample() => {
                         if draft.is_some() {
-                            ui.weak("Observed offset")
+                            ui.weak(super::OBSERVED_OFFSET_LABEL)
                                 .on_hover_text("Frame metadata from the RTC offset readback.");
                         }
-                        // Admission validates rank, type, schema and vector length.
-                        crate::view_panel::metadata::SampleMetadata {
-                            dimensions: &data.values.len().to_string(),
-                            format: &format!("{:?}", crate::client::NdArrayElementType::F32Le),
-                            schema: Some(&data.binding.expected_schema),
-                            source: data.source(),
-                            header: data.header,
-                            records: &data.metadata_records,
-                        }
-                        .show(ui, None);
+                        data.metadata(&data.values.len().to_string()).show(ui, None);
                     }
                     SurfaceData::Preview(_) => {
                         ui.weak("Preview data");
@@ -861,15 +842,9 @@ impl SurfacePanel {
         displayed_values: &[f32],
     ) {
         let mirror_limit = data.mirror_limit();
-        let mut choice = self.colour_range.unwrap_or_else(|| {
-            if self.presentation.use_mirror_limits {
-                ColourRange::MirrorLimits
-            } else if self.presentation.symmetric_limit.is_some() {
-                ColourRange::Custom
-            } else {
-                ColourRange::Auto
-            }
-        });
+        let mut choice = self
+            .colour_range
+            .unwrap_or_else(|| self.presentation.colour_range());
         if choice == ColourRange::Custom {
             self.custom_limit = self.presentation.symmetric_limit;
         }
@@ -882,17 +857,13 @@ impl SurfacePanel {
                     "deformable-mirror-colour-limit-choice",
                     &self.view_id,
                 ))
-                .selected_text(match choice {
-                    ColourRange::Auto => "Auto",
-                    ColourRange::MirrorLimits => "Mirror limits",
-                    ColourRange::Custom => "Custom",
-                })
+                .selected_text(choice.label())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut choice, ColourRange::Auto, "Auto");
+                    ui.selectable_value(&mut choice, ColourRange::Auto, ColourRange::Auto.label());
                     if mirror_limit.is_some() {
-                        ui.selectable_value(&mut choice, ColourRange::MirrorLimits, "Mirror limits");
+                        ui.selectable_value(&mut choice, ColourRange::MirrorLimits, ColourRange::MirrorLimits.label());
                     }
-                    ui.selectable_value(&mut choice, ColourRange::Custom, "Custom");
+                    ui.selectable_value(&mut choice, ColourRange::Custom, ColourRange::Custom.label());
                 })
                 .response
                 .on_hover_text("Colour display range only; does not change commands or safety limits. Auto follows the greatest absolute displayed actuator value. Mirror limits uses the symmetric extent of configured command bounds in these units.");
@@ -911,7 +882,7 @@ impl SurfacePanel {
                         let speed = f64::from(*limit) * 0.01;
                         ui.add(
                             egui::DragValue::new(limit)
-                                .range(f32::from_bits(1)..=1.0e6)
+                                .range(DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE)
                                 .speed(speed)
                                 .custom_formatter(|value, _| {
                                     crate::array_display::format_level(value)
@@ -1146,6 +1117,18 @@ fn show_actuator_tooltip(
     if let Some(label) = transform_label {
         hover::show_row(ui, "Display", label);
     }
+}
+
+pub(super) fn transform_values<'a>(
+    mut values: Cow<'a, [f32]>,
+    layout: &ActuatorMapLayout,
+    presentation: &DeformableMirrorPresentation,
+) -> (Cow<'a, [f32]>, bool) {
+    if presentation.remove_piston {
+        values = Cow::Owned(remove_piston(&values));
+    }
+    let fitted = presentation.remove_tip_tilt && subtract_tip_tilt(values.to_mut(), layout);
+    (values, fitted)
 }
 
 // Fit both slopes together because valid actuators need not form a symmetric

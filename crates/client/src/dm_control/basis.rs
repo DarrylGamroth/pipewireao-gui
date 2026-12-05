@@ -52,6 +52,15 @@ pub struct FourierControlBinding {
 }
 
 impl FourierControlBinding {
+    /// Select a declared pair for a new X value, retaining Y when supported.
+    pub fn frequency_with_x(&self, x: i32, y: i32) -> Option<[i32; 2]> {
+        self.frequencies
+            .iter()
+            .copied()
+            .filter(|pair| pair[0] == x)
+            .min_by_key(|pair| pair[1] != y)
+    }
+
     pub(super) fn validate(&self, count: usize) -> Result<(), String> {
         validate_positions(self.positions.iter().map(|p| p.map(f64::from)), count, 0.5)?;
         if self.axis_units.trim().is_empty()

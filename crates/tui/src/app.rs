@@ -10,9 +10,11 @@ use pipewireao_gui::{
         CorrectionLoops, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh, RtcRequest,
         RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState,
     },
+    view_panel::RtcPanelAction,
     workspace::reduce_observation_event,
 };
 use pipewireao_gui_native::{
+    artifact_loader::stage_parameter_command,
     native_adapter::NativeAdapter,
     rtc_adapter::{RtcAdapter, RtcDiscovery},
     rtc_session::{NativeRtcSession, SubmitError, graph_session_matches, recovery_clock_ns},
@@ -118,6 +120,13 @@ impl App {
             || self.rtc.snapshot_ref().pending.is_some()
     }
 
+    pub fn show_page(&mut self, page: Page) {
+        if page != Page::Mirrors {
+            self.mirrors.close_settings();
+        }
+        self.page = page;
+    }
+
     fn error(&mut self, error: String) {
         self.log.error("GUI", &error);
         self.status = error;
@@ -160,6 +169,25 @@ impl App {
             .detach(&mut self.rtc, &mut self.log, self.selected.as_ref());
         self.rtc.disconnect();
         self.log.observe_rtc(self.rtc.snapshot_ref(), None);
+        if self
+            .mirrors
+            .views
+            .iter()
+            .any(|view| view.dm_control_awaiting_observation())
+        {
+            for view in &mut self.mirrors.views {
+                view.update_dm_control(self.rtc.snapshot_ref());
+            }
+            if let Some(error) = self
+                .mirrors
+                .views
+                .iter()
+                .filter_map(|view| view.dm_control_state()?.error())
+                .next()
+            {
+                self.status = error.to_owned();
+            }
+        }
         self.selected = None;
         self.page = Page::Sessions;
         self.refresh = RtcRefresh::default();
@@ -341,6 +369,11 @@ impl App {
             return true;
         }
         changed |= self.finish_check() | self.finish_write();
+        let now = self.started.elapsed().as_secs_f64();
+        for view in &mut self.mirrors.views {
+            view.update_dm_control_at(self.rtc.snapshot_ref(), now);
+        }
+        changed |= self.submit_mirror_edit(now);
         self.update_loops();
         let refresh_loops = self.page == Page::Sessions
             && !self.busy()
@@ -350,7 +383,7 @@ impl App {
         if let Some(command) = self.refresh.next_command(
             self.rtc.snapshot_ref(),
             &self.loop_graphs,
-            self.started.elapsed().as_secs_f64(),
+            now,
             refresh_loops,
         ) {
             if let Err(error) = self.submit_request(command, true) {
@@ -358,13 +391,101 @@ impl App {
             }
             changed = true;
         }
-        changed
-            | self
-                .mirrors
-                .update_clipping(self.started.elapsed().as_secs_f64())
+        changed | self.mirrors.update_clipping(now)
     }
 
-    fn graph_matches(&self) -> bool {
+    fn submit_mirror_edit(&mut self, now: f64) -> bool {
+        let Some(index) = self
+            .mirrors
+            .shape_control_view()
+            .filter(|_| self.page == Page::Mirrors)
+        else {
+            return false;
+        };
+        let session_matches = self.graph_matches();
+        let snapshot = self.rtc.snapshot_ref();
+        let view = &mut self.mirrors.views[index];
+        let Some(RtcPanelAction::ApplyDmOffset {
+            binding,
+            values,
+            generation,
+            session_id,
+            source,
+            ..
+        }) = view.take_dm_control_action(snapshot, session_matches, now)
+        else {
+            return false;
+        };
+        let declared = self
+            .binding
+            .as_ref()
+            .is_some_and(|session| session.graphs.contains(&binding.graph))
+            && view.dm_control_source() == Some(source)
+            && view
+                .dm_shape_control_binding()
+                .is_some_and(|control| control.parameter == binding)
+            && snapshot.generation == generation
+            && snapshot.session_id.as_deref() == Some(session_id.as_str());
+        let result = if declared {
+            stage_parameter_command(binding, &values)
+        } else {
+            Err("The shape-control target changed. Inspect the current offset".into())
+        };
+        let result = result.and_then(|(command, file)| {
+            self.session
+                .submit(
+                    &mut self.rtc,
+                    &mut self.log,
+                    self.selected.as_ref(),
+                    command,
+                    Some(file),
+                    false,
+                )
+                .map_err(|error| match error {
+                    SubmitError::Admission(detail) | SubmitError::NotSent(detail) => detail,
+                })
+        });
+        match result {
+            Ok(request) => view.set_dm_control_request(request),
+            Err(error) => {
+                self.log.error("RTC", &error);
+                view.set_dm_control_error(error);
+            }
+        }
+        true
+    }
+
+    fn mirror_settings_key(&mut self, key: KeyCode) -> bool {
+        if self.mirrors.settings_view().is_none() {
+            return false;
+        }
+        let entering = self
+            .mirrors
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.entering_text());
+        if !entering {
+            match key {
+                KeyCode::Esc | KeyCode::Char('s') => {
+                    self.mirrors.close_settings();
+                    return true;
+                }
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Enter
+                | KeyCode::Char('/') => {}
+                _ => return false,
+            }
+        }
+        let session_matches = self.graph_matches();
+        let (settings, view, display) = self.mirrors.settings_parts().expect("Settings are open");
+        settings.key(key, view, self.rtc.snapshot_ref(), session_matches, display);
+        true
+    }
+
+    pub fn graph_matches(&self) -> bool {
         graph_session_matches(
             self.binding.as_ref(),
             self.selected.as_ref(),
@@ -655,13 +776,17 @@ impl App {
             },
             None => {}
         }
+        if self.page == Page::Mirrors && self.mirror_settings_key(key) {
+            return false;
+        }
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Char('m') => self.page = Page::Mirrors,
-            KeyCode::Char('g') => self.page = Page::Graph,
-            KeyCode::Char('c') => self.page = Page::Sessions,
+            KeyCode::Char('m') => self.show_page(Page::Mirrors),
+            KeyCode::Char('g') => self.show_page(Page::Graph),
+            KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
+            KeyCode::Char('s') if self.page == Page::Mirrors => self.mirrors.toggle_settings(),
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
                     self.error(error);
@@ -677,8 +802,11 @@ impl App {
                     );
                 }
             }
-            KeyCode::Left | KeyCode::Right if self.page == Page::Mirrors => {
-                self.mirrors.switch_panel(key == KeyCode::Right);
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('[' | ']')
+                if self.page == Page::Mirrors =>
+            {
+                self.mirrors
+                    .switch_panel(matches!(key, KeyCode::Right | KeyCode::Char(']')));
             }
             KeyCode::Left if self.page == Page::Sessions => {
                 self.loop_row = self.loop_row.saturating_sub(1);
@@ -692,16 +820,17 @@ impl App {
             KeyCode::Char('v') if self.page == Page::Mirrors => {
                 self.mirrors.toggle_correction_roles()
             }
+            KeyCode::Char('p') if self.page == Page::Mirrors => self.mirrors.toggle_pin(),
             KeyCode::Up | KeyCode::Down if self.page == Page::Mirrors => {
                 self.mirrors.select_actuator(key == KeyCode::Down);
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Tab => {
-                self.page = match self.page {
+                self.show_page(match self.page {
                     Page::Sessions => Page::Mirrors,
                     Page::Mirrors => Page::Graph,
                     Page::Graph => Page::Sessions,
-                };
+                });
             }
             KeyCode::Up | KeyCode::Down => {
                 let (row, count) = if self.page == Page::Sessions {

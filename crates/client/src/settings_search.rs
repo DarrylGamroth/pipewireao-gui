@@ -62,7 +62,8 @@ pub(crate) fn searching(ui: &egui::Ui) -> bool {
     query(ui).is_some_and(|query| !query.is_empty())
 }
 
-pub(crate) fn matches(query: &str, text: &str) -> bool {
+/// Match all terms of a lowercased settings query against a label.
+pub fn matches(query: &str, text: &str) -> bool {
     let text = text.to_lowercase();
     query.split_whitespace().all(|term| text.contains(term))
 }

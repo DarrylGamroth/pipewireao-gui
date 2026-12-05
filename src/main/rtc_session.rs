@@ -460,18 +460,10 @@ impl PipeWireAoApp {
         {
             Err("Session or shape-control declaration changed; inspect the current offset before applying".into())
         } else {
-            crate::artifact_loader::stage_parameter_values(&binding, &values)
+            crate::artifact_loader::stage_parameter_command(binding, &values)
         };
         match result {
-            Ok(file) => {
-                let command = RtcCommand::Parameter {
-                    graph: binding.graph,
-                    parameter: binding.parameter,
-                    element_type: "F32_LE".into(),
-                    dimensions: binding.shape,
-                    schema: binding.schema,
-                    path: file.path().to_string_lossy().into_owned(),
-                };
+            Ok((command, file)) => {
                 self.submit_rtc_command_for_view(command, Some(file), Some(&view_id), false);
             }
             Err(error) => {
