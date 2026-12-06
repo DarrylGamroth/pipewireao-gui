@@ -659,8 +659,6 @@ impl RtcPropertyEditor {
         }) {
             self.pending_submit = None;
         }
-        ui.weak("Choose a target in the last row, enter its proposed value, then click Add to stage it.");
-        ui.weak("Mixed updates are submitted in sequence; they are not atomic. Stops on a failed or unknown result.");
         if let Some(status) = &self.batch_status {
             ui.label(status);
         }
@@ -859,6 +857,12 @@ impl RtcPropertyEditor {
             {
                 self.error = Some(error);
             }
+        }
+        if self.artifacts.len() + usize::from(target.drafts.has_drafts()) > 1 {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Updates run in sequence and stop on a failed or unknown result.",
+            );
         }
         let command = self.transaction_command(rtc);
         let ready = command.is_ok() && self.pending_submit.is_none();

@@ -237,6 +237,14 @@ pub enum RtcCommand {
 }
 
 impl RtcCommand {
+    pub(crate) fn lifecycle_available_in(&self, state: Option<RtcState>) -> bool {
+        match self {
+            Self::SessionStart | Self::Reset => state == Some(RtcState::Ready),
+            Self::SessionStop => state == Some(RtcState::Running),
+            _ => true,
+        }
+    }
+
     /// Whether this command could alter RTC state after transport submission.
     pub fn is_mutation(&self) -> bool {
         !matches!(
@@ -247,6 +255,41 @@ impl RtcCommand {
                 | Self::PropertyGeneration { .. }
                 | Self::ParameterGeneration { .. }
         )
+    }
+}
+
+/// Operator actions shown in the RTC Session panel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionControl {
+    Start,
+    Stop,
+    Reset,
+    Refresh,
+}
+
+impl SessionControl {
+    pub const ALL: [Self; 4] = [Self::Start, Self::Stop, Self::Reset, Self::Refresh];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::Reset => "Reset",
+            Self::Refresh => "Refresh",
+        }
+    }
+
+    pub const fn command(self) -> RtcCommand {
+        match self {
+            Self::Start => RtcCommand::SessionStart,
+            Self::Stop => RtcCommand::SessionStop,
+            Self::Reset => RtcCommand::Reset,
+            Self::Refresh => RtcCommand::Status,
+        }
+    }
+
+    pub fn available_in(self, state: Option<RtcState>) -> bool {
+        self.command().lifecycle_available_in(state)
     }
 }
 

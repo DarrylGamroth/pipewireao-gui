@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use pipewireao_gui::rtc::SessionControl;
 use ratatui::layout::{Position, Rect};
 
 use crate::{
@@ -12,6 +13,12 @@ pub enum Button {
     Workspace,
     Disconnect,
     SetLoop(usize, bool),
+    Session(SessionControl),
+    TransactionGraph(bool),
+    EditProperty,
+    SubmitTransaction,
+    DiscardTransaction,
+    ReloadTransaction,
     CorrectionRoles,
     Settings,
     PinMirror,
@@ -24,6 +31,7 @@ pub enum List {
     Sessions,
     Nodes,
     WfsRows,
+    Transaction,
 }
 
 #[derive(Default)]
@@ -68,6 +76,12 @@ impl MouseTargets {
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
+                Button::Session(control) => app.session_control(*control),
+                Button::TransactionGraph(forward) => app.switch_transaction_graph(*forward),
+                Button::EditProperty => app.begin_transaction_edit(),
+                Button::SubmitTransaction => app.review_transaction(),
+                Button::DiscardTransaction => app.discard_transaction(),
+                Button::ReloadTransaction => app.reload_transaction(),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
                 Button::Settings => app.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
@@ -142,6 +156,7 @@ impl MouseTargets {
                         List::Sessions => app.session_row = index,
                         List::Nodes => app.node_row = index,
                         List::WfsRows => app.wfs.select_row(index),
+                        List::Transaction => app.transaction.row = index,
                     }
                 }
             }

@@ -1,4 +1,7 @@
-use pipewireao_gui::{event_log::EventLogEntry, rtc::RtcResult};
+use pipewireao_gui::{
+    event_log::EventLogEntry,
+    rtc::{RtcResult, SessionControl},
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -8,7 +11,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Edit, Page},
+    app::{App, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -92,6 +95,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     draw_toolbar(frame, toolbar, app, &mut mouse);
     match app.page {
         Page::Sessions => draw_sessions(frame, browser, app, &mut mouse),
+        Page::Transaction => draw_transaction(frame, browser, app, &mut mouse),
         Page::Mirrors => {
             crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
             let session_matches = app.graph_matches();
@@ -146,7 +150,7 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
-        (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
+        (Some(Edit::Input(_) | Edit::Property(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
         (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
         (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],
         _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
@@ -166,7 +170,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("←→", "Loop"),
             ("o", "Open"),
             ("l", "Close"),
-            ("s", "Status"),
+            ("s", "Refresh"),
             ("q", "Quit"),
         ],
         (_, Page::Sessions) => &[
@@ -174,7 +178,16 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("Enter", "Attach"),
             ("r", "Discover"),
             ("Tab", "Page"),
-            ("s", "Status"),
+            ("s", "Refresh"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Transaction) => &[
+            ("↑↓", "Property"),
+            ("←→", "Graph"),
+            ("Enter", "Edit"),
+            ("u", "Submit"),
+            ("Del", "Discard"),
+            ("s", "Reload"),
             ("q", "Quit"),
         ],
         (_, Page::Mirrors) if app.mirrors.settings.is_some() => &[
@@ -242,10 +255,20 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     };
     let detail = match &app.edit {
         Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
-        Some(Edit::Confirm(drafts)) => drafts
-            .changes()
-            .next()
-            .map(|(_, base, value)| Line::raw(format!("{} → {value:?}", base.value_text()))),
+        Some(Edit::Property(input)) => Some(Line::raw(format!("Proposed value  {}", input.text))),
+        Some(Edit::Confirm(submission)) if app.page == Page::Transaction => {
+            let count = submission.drafts.changes().count();
+            Some(Line::raw(if count == 1 {
+                "Submit 1 proposed value?".to_owned()
+            } else {
+                format!("Submit {count} proposed values?")
+            }))
+        }
+        Some(Edit::Confirm(submission)) => {
+            submission.drafts.changes().next().map(|(_, base, value)| {
+                Line::raw(format!("{} → {}", base.value_text(), value_text(value)))
+            })
+        }
         Some(Edit::Checking { .. }) => None,
         None => app.target.as_ref().map(|target| {
             let rtc = app.rtc.snapshot_ref();
@@ -409,7 +432,8 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
 
 fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
     let loop_rows = app.correction_loops().len();
-    let [sessions, loops] = Layout::vertical([
+    let [controls, sessions, loops] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(if loop_rows == 0 {
             0
@@ -418,6 +442,18 @@ fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mouse
         }),
     ])
     .areas(area);
+    draw_actions(
+        frame,
+        controls,
+        mouse,
+        SessionControl::ALL.map(|control| {
+            (
+                control.label(),
+                Button::Session(control),
+                app.session_control_available(control),
+            )
+        }),
+    );
     let rows = app
         .entries
         .iter()
@@ -440,6 +476,155 @@ fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mouse
     if !loops.is_empty() {
         draw_loops(frame, loops, app, mouse);
     }
+}
+
+fn draw_actions(
+    frame: &mut Frame<'_>,
+    mut area: Rect,
+    mouse: &mut MouseTargets,
+    actions: impl IntoIterator<Item = (&'static str, Button, bool)>,
+) {
+    if area.is_empty() {
+        return;
+    }
+    for (label, action, enabled) in actions {
+        let width = label.len() as u16 + 2;
+        if width > area.width {
+            break;
+        }
+        let bounds = Rect::new(area.x, area.y, width, 1);
+        let text = Span::raw(format!("[{label}]"));
+        frame.render_widget(
+            Line::from(if enabled { text.cyan() } else { text.dim() }),
+            bounds,
+        );
+        if enabled {
+            mouse.buttons.push((bounds, action));
+        }
+        let used = (width + 1).min(area.width);
+        area.x += used;
+        area.width -= used;
+    }
+}
+
+fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let block = Block::bordered().title("RTC transaction");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let Some(graph) = app.transaction_graph() else {
+        frame.render_widget(Line::raw("No graph controls configured."), inner);
+        return;
+    };
+    let [graph_row, table, actions] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let [choices, name] =
+        Layout::horizontal([Constraint::Length(9), Constraint::Fill(1)]).areas(graph_row);
+    draw_actions(
+        frame,
+        choices,
+        mouse,
+        [
+            (
+                "<",
+                Button::TransactionGraph(false),
+                app.can_switch_transaction_graph(false),
+            ),
+            (
+                ">",
+                Button::TransactionGraph(true),
+                app.can_switch_transaction_graph(true),
+            ),
+        ],
+    );
+    frame.render_widget(Line::raw(format!("Graph  {graph}")), name);
+    let rows = app.transaction_rows();
+    let editable = app.transaction_is_editable();
+    if rows.is_empty() {
+        let message = if !app.graph_matches() {
+            "Attach to the configured RTC to view graph controls."
+        } else if app.rtc.snapshot_ref().properties.contains_key(graph) {
+            "No writable scalar controls reported for this graph."
+        } else {
+            "Waiting for RTC values…"
+        };
+        frame.render_widget(Line::raw(message).dim(), table);
+    } else {
+        let visible = usize::from(table.height.saturating_sub(1));
+        let selected = app.transaction.row.min(rows.len() - 1);
+        let first = (selected + 1).saturating_sub(visible);
+        let entries = rows
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+            .map(|(index, row)| {
+                let name = match row.key {
+                    pipewireao_gui::client::PropertyKey::Name(name) => name.clone(),
+                    pipewireao_gui::client::PropertyKey::Id(id) => id.to_string(),
+                };
+                let rendered = Row::new([
+                    name,
+                    row.observed.value_text(),
+                    row.proposed.map_or_else(|| "—".to_owned(), value_text),
+                ]);
+                if selected == index {
+                    rendered.style(Style::new().reversed())
+                } else {
+                    rendered
+                }
+            });
+        frame.render_widget(
+            Table::new(
+                entries,
+                [
+                    Constraint::Fill(2),
+                    Constraint::Fill(1),
+                    Constraint::Fill(1),
+                ],
+            )
+            .header(Row::new(["Property", "Observed", "Proposed"]).bold()),
+            table,
+        );
+        if visible > 0 {
+            mouse.list(
+                Rect::new(table.x, table.y + 1, table.width, table.height - 1),
+                MouseList::Transaction,
+                first,
+                rows.len(),
+            );
+        }
+    }
+    let has_drafts = app.transaction_has_drafts();
+    draw_actions(
+        frame,
+        actions,
+        mouse,
+        [
+            ("Edit", Button::EditProperty, editable && !rows.is_empty()),
+            (
+                "Submit transaction",
+                Button::SubmitTransaction,
+                editable && has_drafts,
+            ),
+            (
+                "Discard transaction",
+                Button::DiscardTransaction,
+                has_drafts,
+            ),
+            (
+                "Reload values",
+                Button::ReloadTransaction,
+                app.can_reload_transaction(),
+            ),
+        ],
+    );
 }
 
 fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {

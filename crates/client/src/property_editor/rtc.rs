@@ -260,8 +260,12 @@ impl RtcPropertyDrafts {
         })
     }
 
-    pub(crate) fn has_drafts(&self) -> bool {
+    pub fn has_drafts(&self) -> bool {
         !self.drafts.is_empty()
+    }
+
+    pub fn proposed(&self, key: &PropertyKey) -> Option<&PropertyValue> {
+        self.drafts.get(key).map(|draft| &draft.value)
     }
 
     /// Pending changes retain the exact key, owner value at edit start, and draft.
@@ -450,6 +454,11 @@ fn observed_value(info: &PropInfoSnapshot, scalar: &RtcScalar) -> Result<Propert
         }
     };
     Ok(value)
+}
+
+/// Identify a writable scalar advertised by this node and observed from its RTC.
+pub fn observed_rtc_control(info: &PropInfoSnapshot, observed: &RtcScalar) -> bool {
+    writable_name(info).is_ok() && observed_value(info, observed).is_ok()
 }
 
 /// Validate an explicit scalar through the same declared type and constraints as the editor.

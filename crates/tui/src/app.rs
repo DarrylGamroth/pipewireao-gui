@@ -1,4 +1,12 @@
-use std::{collections::BTreeSet, sync::Arc, time::Instant};
+mod transaction;
+
+pub use transaction::{Transaction, TransactionInput, value_text};
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Instant,
+};
 
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
@@ -8,7 +16,7 @@ use pipewireao_gui::{
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
     rtc::{
         CorrectionLoops, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh, RtcRequest,
-        RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState,
+        RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState, SessionControl,
     },
     view_panel::RtcPanelAction,
     workspace::reduce_observation_event,
@@ -29,18 +37,24 @@ pub struct Target {
 
 pub enum Edit {
     Input(String),
-    Confirm(RtcPropertyDrafts),
+    Property(TransactionInput),
+    Confirm(Submission),
     Checking {
         request: RtcRequest,
-        drafts: RtcPropertyDrafts,
+        submission: Submission,
     },
+}
+
+pub struct Submission {
+    pub graph: String,
+    pub drafts: RtcPropertyDrafts,
+    from_transaction: bool,
 }
 
 struct Write {
     request: RtcRequest,
     graph: String,
-    property: String,
-    expected: RtcScalar,
+    expected: BTreeMap<String, RtcScalar>,
     loop_title: Option<String>,
     reading_back: bool,
 }
@@ -49,6 +63,7 @@ struct Write {
 pub enum Page {
     #[default]
     Sessions,
+    Transaction,
     Mirrors,
     Measurements,
     Wfs,
@@ -73,6 +88,7 @@ pub struct App {
     pub status: String,
     pub target: Option<Target>,
     pub edit: Option<Edit>,
+    pub transaction: Transaction,
     binding: Option<SessionBinding>,
     discovery: Option<RtcDiscovery>,
     session: NativeRtcSession,
@@ -111,6 +127,7 @@ impl App {
             status: String::new(),
             target,
             edit: None,
+            transaction: Transaction::default(),
             binding,
             discovery: None,
             session: NativeRtcSession::default(),
@@ -133,6 +150,9 @@ impl App {
     pub fn show_page(&mut self, page: Page) {
         if page != Page::Mirrors {
             self.mirrors.close_settings();
+        }
+        if page == Page::Transaction && self.page != page {
+            self.transaction.reload = true;
         }
         self.page = page;
     }
@@ -199,6 +219,7 @@ impl App {
             }
         }
         self.selected = None;
+        self.transaction = Transaction::default();
         self.page = Page::Sessions;
         self.refresh = RtcRefresh::default();
         self.loops.update_session(self.rtc.snapshot_ref());
@@ -285,13 +306,12 @@ impl App {
                 })
             );
         }
-        let session_matches = self.selected.as_ref().is_some_and(|selected| {
-            self.binding
-                .as_ref()
-                .is_none_or(|binding| binding.label == selected.record.label)
-                && self.rtc.snapshot_ref().session_id.as_deref()
-                    == Some(selected.record.session_id.as_str())
-        });
+        let session_matches = self.selected_owner_matches()
+            && self.selected.as_ref().is_some_and(|selected| {
+                self.binding
+                    .as_ref()
+                    .is_none_or(|binding| binding.label == selected.record.label)
+            });
         if let Some(selected) = &self.selected
             && self.rtc.snapshot_ref().fresh_status
             && self.observed_remote.is_none()
@@ -394,17 +414,19 @@ impl App {
             return true;
         }
         changed |= self.finish_check() | self.finish_write();
+        changed |= self.poll_transaction();
         let now = self.started.elapsed().as_secs_f64();
         for view in &mut self.mirrors.views {
             view.update_dm_control_at(self.rtc.snapshot_ref(), now);
         }
         changed |= self.submit_mirror_edit(now);
         self.update_loops();
-        let refresh_loops = self.page == Page::Sessions
+        let rtc = self.rtc.snapshot_ref();
+        let refresh_status = !rtc.fresh_status && self.selected_owner_matches();
+        let refresh_loops = (refresh_status || self.page == Page::Sessions && self.graph_matches())
             && !self.busy()
             && self.edit.is_none()
-            && self.write.is_none()
-            && self.graph_matches();
+            && self.write.is_none();
         if let Some(command) = self.refresh.next_command(
             self.rtc.snapshot_ref(),
             &self.loop_graphs,
@@ -577,6 +599,37 @@ impl App {
         self.loops.closed(binding, self.rtc.snapshot_ref())
     }
 
+    fn selected_owner_matches(&self) -> bool {
+        let rtc = self.rtc.snapshot_ref();
+        rtc.connected
+            && self.selected.as_ref().is_some_and(|selected| {
+                rtc.session_id.as_deref() == Some(selected.record.session_id.as_str())
+            })
+    }
+
+    pub fn session_control_available(&self, control: SessionControl) -> bool {
+        let rtc = self.rtc.snapshot_ref();
+        self.page == Page::Sessions
+            && rtc.connected
+            && self.session.active.is_some()
+            && !self.busy()
+            && self.edit.is_none()
+            && self.write.is_none()
+            && (control == SessionControl::Refresh
+                || (self.selected_owner_matches()
+                    && rtc.fresh_status
+                    && control.available_in(rtc.state)))
+    }
+
+    pub fn session_control(&mut self, control: SessionControl) {
+        if self.session_control_available(control) {
+            self.status.clear();
+            if let Err(error) = self.submit(control.command()) {
+                self.error(error);
+            }
+        }
+    }
+
     pub fn loop_controls_available(&self) -> bool {
         !self.busy()
             && self.write.is_none()
@@ -592,11 +645,7 @@ impl App {
             return;
         }
         let binding = &self.correction_loops()[row];
-        let (id, property, title) = (
-            binding.id.clone(),
-            binding.property.clone(),
-            binding.title.clone(),
-        );
+        let (id, title) = (binding.id.clone(), binding.title.clone());
         self.loop_row = row;
         let result = self
             .loops
@@ -606,7 +655,7 @@ impl App {
                 self.rtc.snapshot_ref(),
                 recovery_clock_ns(),
             )
-            .and_then(|command| self.submit_write(command, property, Some(title)));
+            .and_then(|command| self.submit_write(command, Some(title)));
         if let Err(error) = result {
             self.error(error);
         }
@@ -629,7 +678,7 @@ impl App {
         instrument_matches && self.graph_matches()
     }
 
-    fn stage(&self, text: &str) -> Result<RtcPropertyDrafts, String> {
+    fn stage(&self, text: &str) -> Result<Submission, String> {
         let target = self.target.as_ref().ok_or("No edit target configured")?;
         let controls = rtc_graph_controls(self.graph.snapshot(), &target.graph)
             .ok_or("Waiting for advertised graph properties")?;
@@ -646,28 +695,48 @@ impl App {
             controls,
             self.rtc.snapshot_ref(),
         )?;
-        Ok(drafts)
-    }
-
-    fn confirm(&mut self, drafts: RtcPropertyDrafts) -> Result<(), String> {
-        let target = self.target.as_ref().ok_or("No edit target configured")?;
-        self.write_command(target, &drafts)?;
-        let request = self.submit(RtcCommand::Properties {
+        Ok(Submission {
             graph: target.graph.clone(),
-        })?;
-        self.edit = Some(Edit::Checking { request, drafts });
-        self.status = "Checking the current value…".into();
-        Ok(())
+            drafts,
+            from_transaction: false,
+        })
     }
 
-    fn write_command(
-        &self,
-        target: &Target,
-        drafts: &RtcPropertyDrafts,
-    ) -> Result<RtcCommand, String> {
-        let controls = rtc_graph_controls(self.graph.snapshot(), &target.graph)
+    fn restore_drafts(&mut self, submission: Submission) {
+        if submission.from_transaction
+            && self.transaction_graph() == Some(submission.graph.as_str())
+        {
+            self.transaction.drafts = submission.drafts;
+        }
+    }
+
+    fn confirm(&mut self, submission: Submission) {
+        let checked = self.write_command(&submission).and_then(|_| {
+            self.submit(RtcCommand::Properties {
+                graph: submission.graph.clone(),
+            })
+        });
+        match checked {
+            Ok(request) => {
+                self.edit = Some(Edit::Checking {
+                    request,
+                    submission,
+                });
+                self.status = "Checking the current values…".into();
+            }
+            Err(error) => {
+                self.restore_drafts(submission);
+                self.error(error);
+            }
+        }
+    }
+
+    fn write_command(&self, submission: &Submission) -> Result<RtcCommand, String> {
+        let controls = rtc_graph_controls(self.graph.snapshot(), &submission.graph)
             .ok_or("The graph's property metadata disappeared")?;
-        drafts.command(controls, self.rtc.snapshot_ref(), self.matches())
+        submission
+            .drafts
+            .command(controls, self.rtc.snapshot_ref(), self.matches())
     }
 
     fn finish_check(&mut self) -> bool {
@@ -677,7 +746,11 @@ impl App {
         if self.rtc.snapshot_ref().pending.as_ref() == Some(request) {
             return false;
         }
-        let Some(Edit::Checking { request, drafts }) = self.edit.take() else {
+        let Some(Edit::Checking {
+            request,
+            submission,
+        }) = self.edit.take()
+        else {
             unreachable!("edit was awaiting a read");
         };
         if !matches!(
@@ -687,15 +760,15 @@ impl App {
                 ..
             }),
         ) {
-            self.error("Could not verify the current value. Edit cancelled.".into());
+            self.restore_drafts(submission);
+            self.error("Could not verify current values. No update was submitted.".into());
             return true;
         }
-        let result = (|| {
-            let target = self.target.as_ref().expect("an edit has a target");
-            let command = self.write_command(target, &drafts)?;
-            self.submit_write(command, target.property.clone(), None)
-        })();
+        let result = self
+            .write_command(&submission)
+            .and_then(|command| self.submit_write(command, None));
         if let Err(error) = result {
+            self.restore_drafts(submission);
             self.error(error);
         }
         true
@@ -704,19 +777,17 @@ impl App {
     fn submit_write(
         &mut self,
         command: RtcCommand,
-        property: String,
         loop_title: Option<String>,
     ) -> Result<(), String> {
         let RtcCommand::PropertiesSet { graph, values } = &command else {
             unreachable!("scalar writes use PropertiesSet");
         };
         let graph = graph.clone();
-        let expected = values[&property].clone();
+        let expected = values.clone();
         let request = self.submit(command)?;
         self.write = Some(Write {
             request,
             graph,
-            property,
             expected,
             loop_title,
             reading_back: false,
@@ -758,26 +829,39 @@ impl App {
                 result: RtcResult::Properties { graph, values },
                 ..
             }) if write.reading_back => {
-                let readback = (graph == &write.graph)
-                    .then(|| values.get(&write.property))
-                    .flatten();
-                match (readback, write.loop_title.as_deref()) {
-                    // Loop controls already show the state confirmed by the RTC.
-                    (Some(value), Some(_)) if value == &write.expected => String::new(),
-                    (Some(RtcScalar::Bool(closed)), Some(title)) => {
-                        let state = if *closed { "closed" } else { "open" };
-                        format!("{title} loop is still {state}")
+                if graph != &write.graph {
+                    "Write acknowledged. Readback unavailable".into()
+                } else if let Some((property, expected)) = write
+                    .expected
+                    .first_key_value()
+                    .filter(|_| write.expected.len() == 1)
+                {
+                    match (values.get(property), write.loop_title.as_deref()) {
+                        (Some(value), Some(_)) if value == expected => String::new(),
+                        (Some(RtcScalar::Bool(closed)), Some(title)) => {
+                            let state = if *closed { "closed" } else { "open" };
+                            format!("{title} loop is still {state}")
+                        }
+                        (Some(value), None) if value == expected => {
+                            format!("{property} set to {}", value.value_text())
+                        }
+                        (Some(value), None) => format!(
+                            "{property} is {}. Requested {}",
+                            value.value_text(),
+                            expected.value_text()
+                        ),
+                        _ => "Write acknowledged. Readback unavailable".into(),
                     }
-                    (Some(value), None) if value == &write.expected => {
-                        format!("{} set to {}", write.property, value.value_text())
-                    }
-                    (Some(value), None) => format!(
-                        "{} is {}. Requested {}",
-                        write.property,
-                        value.value_text(),
-                        write.expected.value_text()
-                    ),
-                    _ => "Write acknowledged. Readback unavailable".into(),
+                } else if write.expected.keys().any(|key| !values.contains_key(key)) {
+                    "Write acknowledged. Readback incomplete".into()
+                } else if write
+                    .expected
+                    .iter()
+                    .all(|(key, expected)| values.get(key) == Some(expected))
+                {
+                    format!("{} properties updated", write.expected.len())
+                } else {
+                    "Observed values differ from the submitted transaction".into()
                 }
             }
             Some(RtcLastOutcome::Accepted { .. }) if !write.reading_back => {
@@ -836,20 +920,26 @@ impl App {
                 }
                 return false;
             }
-            Some(Edit::Confirm(drafts)) => {
+            Some(Edit::Property(input)) => {
+                self.transaction_input(input, key);
+                return false;
+            }
+            Some(Edit::Confirm(submission)) => {
                 match key {
-                    KeyCode::Char('y') => {
-                        if let Err(error) = self.confirm(drafts) {
-                            self.error(error);
-                        }
-                    }
-                    KeyCode::Esc | KeyCode::Char('n') => {}
-                    _ => self.edit = Some(Edit::Confirm(drafts)),
+                    KeyCode::Char('y') => self.confirm(submission),
+                    KeyCode::Esc | KeyCode::Char('n') => self.restore_drafts(submission),
+                    _ => self.edit = Some(Edit::Confirm(submission)),
                 }
                 return false;
             }
             Some(check @ Edit::Checking { .. }) => match key {
-                KeyCode::Esc => self.status = "Edit cancelled.".into(),
+                KeyCode::Esc => {
+                    let Edit::Checking { submission, .. } = check else {
+                        unreachable!()
+                    };
+                    self.restore_drafts(submission);
+                    self.status = "Edit cancelled.".into();
+                }
                 KeyCode::Char('d') => self.disconnect(),
                 KeyCode::Char('q') => return true,
                 _ => self.edit = Some(check),
@@ -876,6 +966,9 @@ impl App {
         } {
             return false;
         }
+        if self.page == Page::Transaction && self.transaction_key(key) {
+            return false;
+        }
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
@@ -888,6 +981,13 @@ impl App {
             KeyCode::Char('s') if self.has_panel_settings() => self.toggle_settings(),
             KeyCode::Char('h') => self.workspace.toggle(),
             KeyCode::F(2) => self.workspace.toggle_focus(),
+            KeyCode::Char('a') => self.show_page(Page::Transaction),
+            KeyCode::Char('S') => self.session_control(SessionControl::Start),
+            KeyCode::Char('T') => self.session_control(SessionControl::Stop),
+            KeyCode::Char('R') => self.session_control(SessionControl::Reset),
+            KeyCode::Char('s') if self.page == Page::Sessions => {
+                self.session_control(SessionControl::Refresh)
+            }
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
                     self.error(error);
@@ -944,7 +1044,8 @@ impl App {
             }
             KeyCode::Tab => {
                 self.show_page(match self.page {
-                    Page::Sessions => Page::Mirrors,
+                    Page::Sessions => Page::Transaction,
+                    Page::Transaction => Page::Mirrors,
                     Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
                     Page::Mirrors | Page::Measurements if self.wfs.has_sensors() => Page::Wfs,
                     Page::Mirrors | Page::Measurements | Page::Wfs => Page::Graph,

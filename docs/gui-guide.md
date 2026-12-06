@@ -102,17 +102,26 @@ right arrows select a sensor when more than one is configured.
 The connection and RTC status appear above the workspace. Open **Event log**
 under **Diagnostics** to inspect timestamped events and errors.
 
-Editing is opt-in for one scalar on a graph declared under `session.graphs`
-in the view configuration.
+Open **RTC > Session** for **Start**, **Stop**, **Reset**, and **Refresh**.
+The RTC's reported state determines which actions are available.
+
+Open **RTC > Transaction** to stage scalar changes for a graph declared
+under `session.graphs`. Use the arrow keys to select the graph and
+property. Press Enter to edit the proposed value, then Enter again to
+stage it. Use **Submit transaction** and press `y` to confirm. The TUI
+checks the current values before submitting and reads them back after
+the RTC acknowledges the write. **Reload values** refreshes the observed
+column. **Discard transaction** clears all proposed values.
+
+To open a single scalar edit directly with `e`, pass its graph and property
+when starting the TUI.
 
 ```sh
 cargo run --locked -p pipewireao-tui -- --view-config views.yaml --edit GRAPH NODE:PROPERTY
 ```
 
-Press `e` to enter a value, Enter to stage it, and `y` to confirm. The
-client checks the current value before submitting and reads it back after
-the RTC acknowledges the write. If the connection drops before the reply,
-reconnect and read the value to resolve the outcome.
+If the connection drops before the reply, reconnect and read the value
+before deciding whether to submit another change.
 
 ## Operator-view configuration
 

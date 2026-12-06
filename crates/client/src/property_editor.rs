@@ -2,7 +2,8 @@
 
 mod rtc;
 pub use rtc::{
-    RtcPropertyDrafts, rtc_graph_controls, validate_property_value, validate_rtc_scalar,
+    RtcPropertyDrafts, observed_rtc_control, rtc_graph_controls, validate_property_value,
+    validate_rtc_scalar,
 };
 pub(crate) mod rtc_controls;
 pub(crate) use rtc_controls::RtcPropertyEditor;

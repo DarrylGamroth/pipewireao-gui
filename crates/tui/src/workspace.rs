@@ -456,12 +456,15 @@ pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
     let mut groups = vec![Group::new(
         "rtc",
         "RTC",
-        vec![panel(
-            PanelTab::RtcSession,
-            "Session",
-            "RTC session".into(),
-            false,
-        )],
+        vec![
+            panel(PanelTab::RtcSession, "Session", "RTC session".into(), false),
+            panel(
+                PanelTab::RtcTransaction,
+                "Transaction",
+                "RTC transaction".into(),
+                false,
+            ),
+        ],
     )];
     groups.extend(views.finish());
     groups.extend([
@@ -487,6 +490,7 @@ pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
 pub fn active(app: &App) -> PanelTab {
     match app.page {
         Page::Sessions => PanelTab::RtcSession,
+        Page::Transaction => PanelTab::RtcTransaction,
         Page::Graph => PanelTab::Graph,
         Page::EventLog => PanelTab::EventLog,
         Page::Measurements => app
@@ -527,6 +531,7 @@ pub fn apply(app: &mut App, action: Action<PanelTab>) {
     }
     match id {
         PanelTab::RtcSession => app.show_page(Page::Sessions),
+        PanelTab::RtcTransaction => app.show_page(Page::Transaction),
         PanelTab::Graph => app.show_page(Page::Graph),
         PanelTab::EventLog => app.show_page(Page::EventLog),
         PanelTab::View(id) => {

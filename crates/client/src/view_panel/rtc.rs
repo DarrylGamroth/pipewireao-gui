@@ -12,7 +12,9 @@ use super::rtc_history::show_history;
 use crate::operator_view::CorrectionLoopBinding;
 #[cfg(test)]
 use crate::rtc::RtcScalar;
-use crate::rtc::{CorrectionLoops, RtcCommand, RtcSnapshot, background_read, observed_loop};
+use crate::rtc::{
+    CorrectionLoops, RtcCommand, RtcSnapshot, SessionControl, background_read, observed_loop,
+};
 use crate::settings_search::Section;
 
 #[derive(Clone)]
@@ -161,7 +163,7 @@ impl RtcPanel {
                     !command.is_mutation()
                         || (snapshot.fresh_status
                             && !self.loops.lifecycle_controls_disabled
-                            && lifecycle_command_available(command, snapshot))
+                            && command.lifecycle_available_in(snapshot.state))
                 }
                 RtcPanelAction::SetCorrectionLoop {
                     binding, closed, ..
@@ -360,22 +362,26 @@ impl RtcPanel {
             && !self.loops.lifecycle_controls_disabled;
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(verified, |ui| {
-                for (label, command) in [
-                    ("Start", RtcCommand::SessionStart),
-                    ("Stop", RtcCommand::SessionStop),
-                    ("Reset", RtcCommand::Reset),
+                for control in [
+                    SessionControl::Start,
+                    SessionControl::Stop,
+                    SessionControl::Reset,
                 ] {
                     let response = ui.add_enabled(
-                        lifecycle_command_available(&command, snapshot),
-                        egui::Button::new(label),
+                        control.available_in(snapshot.state),
+                        egui::Button::new(control.label()),
                     );
-                    let response = if label == "Reset" {
+                    let response = if control == SessionControl::Reset {
                         response.on_hover_text("Stop the RTC before resetting.")
                     } else {
                         response
                     };
                     if response.clicked() {
-                        self.issue_action(snapshot, RtcPanelAction::Command(command), actions);
+                        self.issue_action(
+                            snapshot,
+                            RtcPanelAction::Command(control.command()),
+                            actions,
+                        );
                     }
                 }
             });
@@ -387,7 +393,7 @@ impl RtcPanel {
             if ui
                 .add_enabled(
                     snapshot.connected && (idle || observing),
-                    egui::Button::new("Refresh"),
+                    egui::Button::new(SessionControl::Refresh.label()),
                 )
                 .clicked()
             {
@@ -484,15 +490,6 @@ impl RtcPanel {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-    }
-}
-
-fn lifecycle_command_available(command: &RtcCommand, snapshot: &RtcSnapshot) -> bool {
-    use crate::rtc::RtcState;
-    match command {
-        RtcCommand::SessionStart | RtcCommand::Reset => snapshot.state == Some(RtcState::Ready),
-        RtcCommand::SessionStop => snapshot.state == Some(RtcState::Running),
-        _ => true,
     }
 }
 

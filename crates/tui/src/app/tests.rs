@@ -12,6 +12,7 @@ use ratatui::{Terminal, backend::TestBackend};
 
 const GRAPH: &str = "fixture-graph";
 const PROPERTY: &str = "filter:count";
+const SECOND_PROPERTY: &str = "filter:other";
 
 fn app() -> (App, TestRtcPeer) {
     let mut app = App::new(
@@ -66,6 +67,25 @@ fn app() -> (App, TestRtcPeer) {
 fn update_graph(app: &mut App, revision: u64) {
     let generation = ConnectionGeneration(1);
     let source = NodeIdentity::with_object_serial(generation, 12, Some(23));
+    let property = |name: &str| PropInfoSnapshot {
+        key: PropertyKey::Name(name.into()),
+        name: name.into(),
+        display_name: None,
+        description: None,
+        group: None,
+        visibility: None,
+        shape: PropertyShape::Integer {
+            storage: IntegerStorage::Int,
+            constraint: IntegerConstraint {
+                default: 2,
+                minimum: Some(0),
+                maximum: Some(8),
+                step: Some(2),
+            },
+        },
+        writable: true,
+        role: PropertyRole::Value,
+    };
     app.graph.reduce_event(AdapterEvent::Graph {
         generation,
         revision,
@@ -80,25 +100,7 @@ fn update_graph(app: &mut App, revision: u64) {
             controls: vec![SourceControlObservation {
                 source,
                 prop_info_revision: revision,
-                properties: vec![PropInfoSnapshot {
-                    key: PropertyKey::Name(PROPERTY.into()),
-                    name: PROPERTY.into(),
-                    display_name: None,
-                    description: None,
-                    group: None,
-                    visibility: None,
-                    shape: PropertyShape::Integer {
-                        storage: IntegerStorage::Int,
-                        constraint: IntegerConstraint {
-                            default: 2,
-                            minimum: Some(0),
-                            maximum: Some(8),
-                            step: Some(2),
-                        },
-                    },
-                    writable: true,
-                    role: PropertyRole::Value,
-                }],
+                properties: vec![property(PROPERTY), property(SECOND_PROPERTY)],
                 props: None,
                 diagnostic: None,
             }],
@@ -108,13 +110,20 @@ fn update_graph(app: &mut App, revision: u64) {
 }
 
 fn reply(peer: &TestRtcPeer, request: RtcRequest, result: RtcResult) {
+    let state = match result {
+        RtcResult::Status {
+            lifecycle_state, ..
+        } => lifecycle_state,
+        RtcResult::Session { state } => state,
+        _ => RtcState::Running,
+    };
     peer.send(RtcEvent::Reply {
         generation: request.generation,
         reply: RtcReply {
             accepted: Some(true),
             id: request.id,
             session_id: Some("fixture-id".into()),
-            state: Some(RtcState::Running),
+            state: Some(state),
             response: Ok((
                 if request.command.is_mutation() {
                     RtcOutcome::Submitted
@@ -169,6 +178,264 @@ fn request_write(app: &mut App, peer: &TestRtcPeer) -> RtcRequest {
         }
     );
     write
+}
+
+fn status_reply(peer: &TestRtcPeer, state: RtcState) {
+    let request = peer.take_request().expect("a Status request");
+    assert_eq!(request.command, RtcCommand::Status);
+    reply(
+        peer,
+        request,
+        RtcResult::Status {
+            lifecycle_state: state,
+            running: state == RtcState::Running,
+            owned_nodes: 1,
+            owned_links: 0,
+            discarded_buffers: 0,
+        },
+    );
+}
+
+#[test]
+fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
+    use crate::mouse::Button;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let (mut app, peer) = app();
+    app.target = None;
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let mut mouse = None;
+    terminal
+        .draw(|frame| mouse = Some(crate::view::draw(frame, &mut app)))
+        .unwrap();
+    let mouse = mouse.unwrap();
+    let click = |control, app: &mut App| {
+        let area = mouse
+            .buttons
+            .iter()
+            .find_map(|(area, button)| {
+                matches!(button, Button::Session(candidate) if *candidate == control)
+                    .then_some(area)
+            })
+            .expect("enabled session button");
+        mouse.handle(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x,
+                row: area.y,
+                modifiers: KeyModifiers::empty(),
+            },
+        )
+    };
+    assert!(!app.session_control_available(SessionControl::Start));
+    assert!(!app.session_control_available(SessionControl::Reset));
+    app.key(KeyCode::Char('S'));
+    assert!(peer.take_request().is_none());
+    assert!(click(SessionControl::Stop, &mut app));
+    let request = peer.take_request().unwrap();
+    assert_eq!(request.command, RtcCommand::SessionStop);
+    assert!(!app.session_control_available(SessionControl::Refresh));
+    reply(
+        &peer,
+        request,
+        RtcResult::Session {
+            state: RtcState::Ready,
+        },
+    );
+    app.poll();
+    assert!(!app.session_control_available(SessionControl::Start));
+    status_reply(&peer, RtcState::Ready);
+    app.poll();
+    assert!(!app.session_control_available(SessionControl::Stop));
+    assert!(app.session_control_available(SessionControl::Reset));
+    app.key(KeyCode::Char('R'));
+    let request = peer.take_request().unwrap();
+    assert_eq!(request.command, RtcCommand::Reset);
+    reply(
+        &peer,
+        request,
+        RtcResult::Session {
+            state: RtcState::Ready,
+        },
+    );
+    app.poll();
+    assert!(!app.session_control_available(SessionControl::Start));
+    assert!(click(SessionControl::Refresh, &mut app));
+    status_reply(&peer, RtcState::Ready);
+    app.poll();
+    app.key(KeyCode::Char('S'));
+    let request = peer.take_request().unwrap();
+    assert_eq!(request.command, RtcCommand::SessionStart);
+    peer.send(RtcEvent::ConnectionLost {
+        generation: request.generation,
+        detail: "fixture disconnected".into(),
+    });
+    app.poll();
+    assert!(!app.session_control_available(SessionControl::Refresh));
+    assert!(matches!(
+        app.outcome(&request),
+        Some(RtcLastOutcome::Unknown { .. })
+    ));
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
+    let (mut app, peer) = app();
+    app.target = None;
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::Reveal(
+            pipewireao_gui::workspace::PanelTab::RtcTransaction,
+        ),
+    );
+    assert!(app.page == Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    app.key(KeyCode::Enter);
+    assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text == "2"));
+    app.key(KeyCode::Enter);
+    assert!(app.transaction_has_drafts());
+    app.key(KeyCode::Delete);
+    assert!(!app.transaction_has_drafts());
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let screen: String = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    for text in [
+        "RTC transaction",
+        "Observed",
+        "Proposed",
+        PROPERTY,
+        "[Submit transaction]",
+    ] {
+        assert!(screen.contains(text), "{text}");
+    }
+    app.key(KeyCode::Char('u'));
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Char('n'));
+    assert!(app.transaction_has_drafts());
+    app.key(KeyCode::Char('u'));
+    app.key(KeyCode::Char('y'));
+    assert_properties(&peer, 4);
+    app.poll();
+    assert!(app.status.contains("changed at the RTC"));
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Delete);
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('6'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('u'));
+    app.key(KeyCode::Char('y'));
+    assert_properties(&peer, 4);
+    app.poll();
+    let write = peer.take_request().unwrap();
+    assert_eq!(
+        write.command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(PROPERTY.into(), RtcScalar::Int(6))].into(),
+        }
+    );
+    reply(
+        &peer,
+        write,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    assert_properties(&peer, 6);
+    app.poll();
+    assert_eq!(app.status, "filter:count set to 6");
+    assert!(!app.transaction_has_drafts());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn transaction_submits_and_reads_back_multiple_scalar_values_together() {
+    let (mut app, peer) = app();
+    app.target = None;
+    app.show_page(Page::Transaction);
+    app.poll();
+    let answer = |first, second| {
+        let request = peer.take_request().unwrap();
+        assert_eq!(
+            request.command,
+            RtcCommand::Properties {
+                graph: GRAPH.into()
+            }
+        );
+        reply(
+            &peer,
+            request,
+            RtcResult::Properties {
+                graph: GRAPH.into(),
+                values: [
+                    (PROPERTY.into(), RtcScalar::Int(first)),
+                    (SECOND_PROPERTY.into(), RtcScalar::Int(second)),
+                ]
+                .into(),
+            },
+        );
+    };
+    answer(2, 4);
+    app.poll();
+    for value in ['4', '6'] {
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Char(value));
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Down);
+    }
+    app.key(KeyCode::Char('u'));
+    app.key(KeyCode::Char('y'));
+    answer(2, 4);
+    app.poll();
+    let write = peer.take_request().unwrap();
+    assert_eq!(
+        write.command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [
+                (PROPERTY.into(), RtcScalar::Int(4)),
+                (SECOND_PROPERTY.into(), RtcScalar::Int(6)),
+            ]
+            .into(),
+        }
+    );
+    reply(
+        &peer,
+        write,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    answer(4, 8);
+    app.poll();
+    assert_eq!(
+        app.status,
+        "Observed values differ from the submitted transaction"
+    );
+    assert!(!app.transaction_has_drafts());
+    assert!(peer.take_request().is_none());
 }
 
 #[test]
