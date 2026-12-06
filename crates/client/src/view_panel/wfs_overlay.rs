@@ -242,7 +242,7 @@ impl WfsOverlay {
             WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) => {
                 Section::new("Layers")
                     .keywords(
-                        "Subapertures Slope vectors Subaperture flux Flux scale Validity Opacity",
+                        "Subapertures Slope vectors Subaperture flux Colour map Validity Opacity",
                     )
                     .id_salt(("wfs-overlay-layers", self.spec.id()))
                     .default_open(true)
@@ -251,17 +251,6 @@ impl WfsOverlay {
                             settings_checkbox(ui, &mut layers.show_subapertures, "Subapertures");
                             settings_checkbox(ui, &mut layers.show_slope_vectors, "Slope vectors");
                             settings_checkbox(ui, &mut layers.show_flux, "Subaperture flux");
-                            let label = ui.label("Flux scale");
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut layers.flux_scale,
-                                    ShackHartmannPresentation::FLUX_SCALE_RANGE,
-                                )
-                                .logarithmic(true)
-                                .suffix("×"),
-                            )
-                            .labelled_by(label.id);
-                            ui.end_row();
                             settings_checkbox(ui, &mut layers.show_validity, "Validity");
                             opacity_control(ui, &mut layers.overlay_opacity);
                         });
@@ -777,7 +766,6 @@ mod tests {
         }
         let mut storage = Storage::default();
         let mut shack_hartmann = ShackHartmannPresentation::new(true);
-        shack_hartmann.flux_scale = 0.25;
         shack_hartmann.measurements = vec![ShackHartmannMeasurement::MeanFlux];
         let mut pyramid = pyramid::PyramidPresentation::new(None);
         pyramid.measurements.clear();
@@ -796,6 +784,13 @@ mod tests {
             eframe::get_value::<ShackHartmannPresentation>(&storage, "overlay").unwrap(),
             ShackHartmannPresentation::new(true)
         );
+        storage.0 = "(show_subapertures:true,show_slope_vectors:true,show_flux:true,show_validity:true,overlay_opacity:0.85,slope_scale:1.0,flux_scale:0.25)".into();
+        let migrated = eframe::get_value::<ShackHartmannPresentation>(&storage, "overlay")
+            .unwrap()
+            .normalized();
+        let mut expected = ShackHartmannPresentation::new(true);
+        expected.show_flux = true;
+        assert_eq!(migrated, expected);
         storage.0 = "(show_regions:true,show_region_centers:true,overlay_opacity:0.85)".into();
         assert_eq!(
             eframe::get_value::<pyramid::PyramidPresentation>(&storage, "overlay").unwrap(),

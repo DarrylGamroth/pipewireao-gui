@@ -3,7 +3,7 @@
 use egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use super::{
-    ShackHartmannPresentation,
+    ShackHartmannFluxScale, ShackHartmannPresentation,
     input::{ShackHartmannData, SubapertureGeometry},
 };
 use crate::array_display::Viewport;
@@ -35,6 +35,15 @@ pub(in crate::view_panel) fn paint_overlays(
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(canvas));
 
     let alpha = (presentation.overlay_opacity * 255.0).round() as u8;
+    let flux_scale = if presentation.show_flux {
+        ShackHartmannFluxScale::new(
+            (0..data.len())
+                .filter(|&index| data.validity(index) == Some(true))
+                .filter_map(|index| data.flux(index)),
+        )
+    } else {
+        None
+    };
     for index in 0..data.len() {
         let Some(geometry) = data.geometry(index) else {
             continue;
@@ -45,15 +54,20 @@ pub(in crate::view_panel) fn paint_overlays(
         let region_rect = region.canvas_rect(rect);
         let center = region_rect.center();
         if presentation.show_flux
-            && let Some(flux) = data.flux_display(index)
+            && let Some(flux) = data.flux(index).filter(|flux| flux.is_finite())
         {
-            let radius = (2.0 + 8.0 * (flux * presentation.flux_scale).sqrt())
-                .min((region_rect.width().min(region_rect.height()) * 0.5 - 0.5).max(0.0));
-            painter.circle_filled(
-                center,
-                radius,
-                Color32::from_rgba_unmultiplied(255, 205, 70, alpha / 2),
-            );
+            let color = match data.validity(index) {
+                Some(false) if presentation.show_validity => Some(ShackHartmannFluxScale::INVALID),
+                Some(true) => flux_scale.map(|scale| scale.color(flux)),
+                _ => None,
+            };
+            if let Some([red, green, blue]) = color {
+                painter.rect_filled(
+                    region_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(red, green, blue, alpha),
+                );
+            }
         }
         if presentation.show_subapertures {
             paint_subaperture_box(&painter, region_rect, alpha);
@@ -105,6 +119,9 @@ pub(in crate::view_panel) fn paint_overlays(
             }
         }
     }
+    if let Some(scale) = flux_scale {
+        paint_flux_legend(&painter, canvas, scale);
+    }
 }
 
 pub(in crate::view_panel) fn subaperture_at(
@@ -127,6 +144,39 @@ pub(in crate::view_panel) fn subaperture_at(
         }),
     )?;
     Some(index)
+}
+
+fn paint_flux_legend(painter: &egui::Painter, canvas: Rect, scale: ShackHartmannFluxScale) {
+    const WIDTH: f32 = 136.0;
+    if canvas.width() < WIDTH + 12.0 || canvas.height() < 56.0 {
+        return;
+    }
+    let origin = Pos2::new(canvas.left() + 6.0, canvas.bottom() - 32.0);
+    let background = Rect::from_min_size(origin, egui::vec2(WIDTH, 26.0));
+    painter.rect_filled(background, 3.0, Color32::from_black_alpha(220));
+    let ramp = Rect::from_min_size(origin + egui::vec2(5.0, 4.0), egui::vec2(WIDTH - 10.0, 6.0));
+    for step in 0..16 {
+        let left = egui::lerp(ramp.x_range(), step as f32 / 16.0);
+        let right = egui::lerp(ramp.x_range(), (step + 1) as f32 / 16.0);
+        let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(step) / 15.0);
+        painter.rect_filled(
+            Rect::from_x_y_ranges(left..=right, ramp.y_range()),
+            0.0,
+            Color32::from_rgb(red, green, blue),
+        );
+    }
+    for (x, value, alignment) in [
+        (ramp.left(), scale.low, egui::Align2::LEFT_TOP),
+        (ramp.right(), scale.high, egui::Align2::RIGHT_TOP),
+    ] {
+        painter.text(
+            Pos2::new(x, ramp.bottom() + 2.0),
+            alignment,
+            crate::array_display::format_level(value),
+            egui::FontId::monospace(10.0),
+            Color32::WHITE,
+        );
+    }
 }
 
 /// The full-image rectangle underlying the cropped and scaled pixel canvas.
@@ -294,56 +344,48 @@ mod tests {
     }
 
     #[test]
-    fn flux_glyphs_fit_their_subapertures_and_separate_at_lower_scale() {
+    fn flux_map_fills_exact_subapertures_and_excludes_invalid_flux_from_range() {
         let mut fixture = ShackHartmannFixture::new();
-        fixture.subapertures = [(0.25, 0.5), (0.75, 16.0)]
+        fixture.subapertures = [(0.2, 0.5, true), (0.5, 9000.0, false), (0.8, 16.0, true)]
             .into_iter()
-            .map(|(x, flux)| Subaperture {
+            .map(|(x, flux, valid)| Subaperture {
                 center: [x, 0.5],
                 half_extent: [0.1, 0.05],
                 slope: [0.; 2],
                 flux,
-                valid: true,
+                valid,
             })
             .collect();
         let mut presentation = ShackHartmannPresentation::new(false);
         presentation.show_flux = true;
-        presentation.show_validity = false;
-        let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0));
+        presentation.overlay_opacity = 1.0;
+        let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(180.0, 100.0));
         let context = egui::Context::default();
-        let radii = |presentation: &ShackHartmannPresentation| {
-            let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-                paint_overlays(ui.painter(), canvas, Viewport::FULL, &fixture, presentation);
-            });
-            fixture
-                .subapertures
+        let output = context.run_test_ui(egui::RawInput::default(), |ui| {
+            paint_overlays(
+                ui.painter(),
+                canvas,
+                Viewport::FULL,
+                &fixture,
+                &presentation,
+            );
+        });
+        for (subaperture, [red, green, blue]) in fixture.subapertures.iter().zip([
+            ShackHartmannFluxScale::gradient(0.0),
+            ShackHartmannFluxScale::INVALID,
+            ShackHartmannFluxScale::gradient(1.0),
+        ]) {
+            let bounds = subaperture_region(subaperture).unwrap().canvas_rect(canvas);
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.rect == bounds && rect.fill == Color32::from_rgb(red, green, blue))
+            }));
+        }
+        assert!(
+            output
+                .shapes
                 .iter()
-                .map(|subaperture| {
-                    let bounds = subaperture_region(subaperture).unwrap().canvas_rect(canvas);
-                    let circle = output
-                        .shapes
-                        .iter()
-                        .find_map(|clipped| match &clipped.shape {
-                            egui::Shape::Circle(circle) if circle.center == bounds.center() => {
-                                Some(circle)
-                            }
-                            _ => None,
-                        })
-                        .expect("flux circle");
-                    assert!(circle.radius > 0.0);
-                    assert!(bounds.contains_rect(Rect::from_center_size(
-                        circle.center,
-                        Vec2::splat(2.0 * circle.radius)
-                    )));
-                    circle.radius
-                })
-                .collect::<Vec<_>>()
-        };
-        let original = radii(&presentation);
-        assert_eq!(original[0], original[1]);
-        presentation.flux_scale = 0.1;
-        let reduced = radii(&presentation);
-        assert!(reduced[0] < reduced[1]);
-        assert!(reduced[0] < original[0]);
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(_)))
+        );
     }
 }

@@ -65,6 +65,42 @@ impl ShackHartmannMeasurement {
     }
 }
 
+/// Range and palette for valid Shack–Hartmann subaperture fluxes.
+#[derive(Clone, Copy)]
+pub struct ShackHartmannFluxScale {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl ShackHartmannFluxScale {
+    pub const INVALID: [u8; 3] = [235, 64, 77];
+
+    pub fn new(fluxes: impl Iterator<Item = f32>) -> Option<Self> {
+        let [low, high] = fluxes
+            .filter(|value| value.is_finite())
+            .map(f64::from)
+            .map(|flux| [flux, flux])
+            .reduce(|[low, high], [flux, _]| [low.min(flux), high.max(flux)])?;
+        Some(Self { low, high })
+    }
+
+    pub fn color(self, flux: f32) -> [u8; 3] {
+        let fraction = if self.low == self.high {
+            0.5
+        } else {
+            ((f64::from(flux) - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
+        };
+        Self::gradient(fraction)
+    }
+
+    pub fn gradient(fraction: f64) -> [u8; 3] {
+        let channel = |low: u8, high: u8| {
+            (f64::from(low) + fraction * (f64::from(high) - f64::from(low))).round() as u8
+        };
+        [channel(42, 145), channel(63, 245), channel(153, 235)]
+    }
+}
+
 /// Each pixel panel owns its layer visibility and display scales.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -75,20 +111,15 @@ pub struct ShackHartmannPresentation {
     pub show_validity: bool,
     pub overlay_opacity: f32,
     pub slope_scale: f32,
-    #[serde(default = "ShackHartmannPresentation::default_flux_scale")]
-    pub flux_scale: f32,
+    // Older workspaces saved a radius multiplier for flux circles.
+    #[serde(default, rename = "flux_scale", skip_serializing)]
+    legacy_flux_scale: f32,
     /// Summary measurements selected independently for this pixel panel.
     #[serde(default = "ShackHartmannMeasurement::all")]
     pub measurements: Vec<ShackHartmannMeasurement>,
 }
 
 impl ShackHartmannPresentation {
-    pub(super) const FLUX_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.01..=8.0;
-
-    fn default_flux_scale() -> f32 {
-        1.0
-    }
-
     pub(super) fn new(show_slope_vectors: bool) -> Self {
         Self {
             show_subapertures: true,
@@ -97,7 +128,7 @@ impl ShackHartmannPresentation {
             show_validity: true,
             overlay_opacity: 0.85,
             slope_scale: 1.0,
-            flux_scale: Self::default_flux_scale(),
+            legacy_flux_scale: 0.0,
             measurements: ShackHartmannMeasurement::all(),
         }
     }
@@ -105,10 +136,7 @@ impl ShackHartmannPresentation {
     pub(super) fn normalized(mut self) -> Self {
         self.overlay_opacity = finite_or(self.overlay_opacity, 0.85).clamp(0.05, 1.0);
         self.slope_scale = finite_or(self.slope_scale, 1.0).clamp(0.1, 8.0);
-        self.flux_scale = finite_or(self.flux_scale, Self::default_flux_scale()).clamp(
-            *Self::FLUX_SCALE_RANGE.start(),
-            *Self::FLUX_SCALE_RANGE.end(),
-        );
+        self.legacy_flux_scale = 0.0;
         self
     }
 }

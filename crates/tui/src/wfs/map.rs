@@ -1,18 +1,21 @@
 use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
-    view_panel::{SubapertureMeasurement, WfsReadout},
+    view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsReadout},
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Position, Rect},
     style::{Color, Stylize},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
 const SELECTED: Color = Color::Rgb(255, 255, 0);
-const INVALID: Color = Color::LightRed;
+const INVALID: Color = {
+    let [r, g, b] = ShackHartmannFluxScale::INVALID;
+    Color::Rgb(r, g, b)
+};
 const UNAVAILABLE: Color = Color::DarkGray;
 const FLUX_LABEL_WIDTH: usize = 10;
 
@@ -25,15 +28,7 @@ pub(super) fn draw(
     selected: usize,
     scale: MapScale,
 ) -> Rect {
-    let [map_area, details] = if area.width >= 72 {
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
-    } else {
-        Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(12.min(area.height.saturating_sub(3))),
-        ])
-        .areas(area)
-    };
+    let [details, map_area] = crate::view::map_regions(area, 11);
     let flux_range = samples.and_then(flux_range);
     let labels = flux_range
         .filter(|[low, high]| low < high)
@@ -53,17 +48,20 @@ pub(super) fn draw(
             .and_then(|sample| sample.flux)
             .map_or_else(|| "—".into(), |value| format!("{value:.3}"));
         let valid = values.map_or("—", |sample| if sample.valid { "Yes" } else { "No" });
-        let mut details_text = crate::view::readout_rows([
-            (
-                "Subaperture",
-                format!("{} / {}", selected + 1, layout.subaperture_origins.len()),
-            ),
-            ("Origin", format!("({column}, {row})")),
-            ("Slope X", super::slope_number(slopes.map(|s| s[0]), false)),
-            ("Slope Y", super::slope_number(slopes.map(|s| s[1]), false)),
-            ("Flux", flux),
-            ("Valid", valid.into()),
-        ]);
+        let mut details_text = crate::view::readout_rows(
+            [
+                (
+                    "Subaperture",
+                    format!("{} / {}", selected + 1, layout.subaperture_origins.len()),
+                ),
+                ("Origin", format!("({column}, {row})")),
+                ("Slope X", super::slope_number(slopes.map(|s| s[0]), false)),
+                ("Slope Y", super::slope_number(slopes.map(|s| s[1]), false)),
+                ("Flux", flux),
+                ("Valid", valid.into()),
+            ],
+            0,
+        );
         if !side_colorbar && let Some([low, high]) = flux_range {
             details_text.push(flux_legend(low, high));
         }
@@ -137,19 +135,18 @@ fn map_rows(layout: &NativeShackHartmannLayout) -> u32 {
 }
 
 fn flux_range(samples: &[SubapertureMeasurement]) -> Option<[f64; 2]> {
-    samples
-        .iter()
-        .filter(|sample| sample.valid)
-        .filter_map(|sample| sample.flux.filter(|value| value.is_finite()))
-        .map(f64::from)
-        .map(|flux| [flux, flux])
-        .reduce(|[low, high], [flux, _]| [low.min(flux), high.max(flux)])
+    let scale = ShackHartmannFluxScale::new(
+        samples
+            .iter()
+            .filter(|sample| sample.valid)
+            .filter_map(|sample| sample.flux),
+    )?;
+    Some([scale.low, scale.high])
 }
 
 fn flux_color(fraction: f64) -> Color {
-    let channel =
-        |low: u8, high: u8| (f64::from(low) + fraction * f64::from(high - low)).round() as u8;
-    Color::Rgb(channel(42, 145), channel(63, 245), channel(153, 235))
+    let [red, green, blue] = ShackHartmannFluxScale::gradient(fraction);
+    Color::Rgb(red, green, blue)
 }
 
 fn subaperture_color(
@@ -165,12 +162,8 @@ fn subaperture_color(
     }
     match (sample.and_then(|sample| sample.flux), range) {
         (Some(flux), Some([low, high])) if flux.is_finite() => {
-            let fraction = if low == high {
-                0.5
-            } else {
-                ((f64::from(flux) - low) / (high - low)).clamp(0.0, 1.0)
-            };
-            flux_color(fraction)
+            let [red, green, blue] = ShackHartmannFluxScale { low, high }.color(flux);
+            Color::Rgb(red, green, blue)
         }
         _ => UNAVAILABLE,
     }

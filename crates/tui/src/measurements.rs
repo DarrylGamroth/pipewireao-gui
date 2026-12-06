@@ -12,10 +12,10 @@ use ratatui::{
     style::{Color, Style, Stylize},
     symbols::Marker,
     text::{Line, Span},
-    widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, List, ListState, Paragraph},
+    widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph},
 };
 
-use crate::mouse::{List as MouseList, MouseTargets};
+use crate::mouse::MouseTargets;
 mod settings;
 
 #[derive(Default)]
@@ -23,7 +23,6 @@ pub struct Measurements {
     views: Vec<ViewPanel>,
     open: Vec<bool>,
     observing: Vec<usize>,
-    selector_hidden: bool,
     pub settings: Option<settings::Settings>,
     pub selected: usize,
     pub slots: usize,
@@ -55,25 +54,29 @@ impl Measurements {
         !self.views.is_empty()
     }
 
-    pub fn selector_visible(&self) -> bool {
-        !self.selector_hidden
+    pub fn views(&self) -> &[ViewPanel] {
+        &self.views
     }
 
-    pub fn toggle_selector(&mut self) {
-        self.selector_hidden = !self.selector_hidden;
+    pub fn panel_open(&self, index: usize) -> bool {
+        self.open.get(index).copied().unwrap_or_default()
     }
 
     pub fn selected_is_open(&self) -> bool {
-        self.open.get(self.selected).copied().unwrap_or_default()
+        self.panel_open(self.selected)
+    }
+
+    pub fn set_open(&mut self, index: usize, visible: bool) {
+        if let Some(open) = self.open.get_mut(index) {
+            *open = visible;
+            if !visible && !self.observing.contains(&index) {
+                self.views[index].hide(&mut Vec::new());
+            }
+        }
     }
 
     pub fn toggle_selected(&mut self) {
-        if let Some(open) = self.open.get_mut(self.selected) {
-            *open = !*open;
-            if !*open && !self.observing.contains(&self.selected) {
-                self.views[self.selected].hide(&mut Vec::new());
-            }
-        }
+        self.set_open(self.selected, !self.selected_is_open());
     }
 
     pub fn select(&mut self, index: usize) {
@@ -187,20 +190,16 @@ impl Measurements {
     }
 }
 
-fn regions(area: Rect, selector_visible: bool, settings: bool) -> [Rect; 2] {
+fn regions(area: Rect, settings: bool) -> [Rect; 2] {
     if settings {
-        return crate::view::settings_sidebar(area);
-    }
-    let width = if selector_visible {
-        (area.width / 3).min(29)
+        crate::view::settings_sidebar(area)
     } else {
-        0
-    };
-    Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area)
+        [area, Rect::default()]
+    }
 }
 
-pub fn slots(area: Rect, selector_visible: bool, settings: bool) -> usize {
-    crate::mirror_view::slots(regions(area, selector_visible, settings)[0])
+pub fn slots(area: Rect, settings: bool) -> usize {
+    crate::mirror_view::slots(regions(area, settings)[0])
 }
 
 pub fn draw(
@@ -209,52 +208,20 @@ pub fn draw(
     measurements: &mut Measurements,
     mouse: &mut MouseTargets,
 ) {
-    let [plots, selector] = regions(
-        area,
-        measurements.selector_visible(),
-        measurements.settings.is_some(),
-    );
+    let [plots, sidebar] = regions(area, measurements.settings.is_some());
     if let Some(settings) = measurements.settings.as_mut() {
         let view = &mut measurements.views[measurements.selected];
         let (title, id) = (view.title().to_owned(), view.id().to_owned());
         if let Some(chart) = view.chart_settings() {
-            mouse.settings = settings.draw(frame, selector, &title, &id, &chart);
+            mouse.settings = settings.draw(frame, sidebar, &title, &id, &chart);
         }
-    } else if !selector.is_empty() {
-        let items = measurements
-            .views
-            .iter()
-            .zip(&measurements.open)
-            .map(|(view, open)| format!("[{}] {}", if *open { "x" } else { " " }, view.title()));
-        let block = Block::bordered().title("Measurements");
-        let inner = block.inner(selector);
-        let mut selection = ListState::default()
-            .with_selected(measurements.has_plots().then_some(measurements.selected));
-        frame.render_stateful_widget(
-            List::new(items)
-                .block(block)
-                .highlight_style(Style::new().reversed()),
-            selector,
-            &mut selection,
-        );
-        mouse.list(
-            inner,
-            MouseList::Measurements,
-            selection.offset(),
-            measurements.views.len(),
-        );
     }
     let visible = measurements.visible();
     if visible.is_empty() {
-        let message = match (
-            measurements.has_plots(),
-            measurements.selector_visible(),
-            measurements.settings.is_some(),
-        ) {
-            (true, _, true) => "Close Settings to choose a plot.",
-            (true, true, false) => "Select a measurement and press Enter to show it.",
-            (true, false, false) => "Press h to show the measurement selector.",
-            (false, _, _) => "No measurement plots configured.",
+        let message = if measurements.has_plots() {
+            "Open Workspace to show a measurement plot."
+        } else {
+            "No measurement plots configured."
         };
         frame.render_widget(Paragraph::new(message), plots);
         return;

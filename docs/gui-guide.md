@@ -23,8 +23,17 @@ Use the left and right arrows to select a loop, then press `o` to open it or
 
 To inspect live deformable mirrors, pass the same view configuration you use
 in the GUI after `-- --view-config`. Attaching to the configured RTC opens
-**Mirrors** when the configuration declares mirror panels. Click a panel name
-to switch products, then click an actuator to see its value. Products for the
+**Mirrors** when the configuration declares mirror panels.
+
+The **Workspace** shows the configured panels with their authored groups.
+Press `h` or click **Workspace** to show or hide it. Press `F2` to move
+keyboard focus between Workspace and the panel. Use `/` to search panel
+names and bindings, Enter to accept the search, and Enter again to open
+the selected panel. Use the arrow keys to navigate and Space or the checkbox
+to show or hide a chart or mirror panel. On a narrow terminal, Workspace
+opens over the current panel and closes when you open a panel.
+
+Open a mirror product in Workspace, then click an actuator to see its value. Products for the
 same mirror share the selected actuator, including Shape control. Repeated clicks
 cycle between the two actuators when they share a terminal cell. The wheel
 moves the selection in the list or map under the pointer. You can also use
@@ -67,9 +76,8 @@ observed offset.
 
 Press `t` or select **Measurements** to plot configured time series and X–Y
 measurements. Classic opens **Wavefront RMS** and **WFS mean slopes · X–Y**
-by default. Use the arrow keys or the mouse to select a plot in the right
-sidebar and Enter to show or hide it. Press `h` or click **Hide selector**
-or **Show selector** to give the plots more room or bring back the list.
+by default. Choose plots in Workspace or use the arrow keys in Measurements
+to select a plot and Enter to show or hide it.
 Press `s` to open **Settings** for the selected chart. Use `/` to search,
 Enter to edit or apply a setting, and the left or right arrow to cycle choices.
 Keep history in background continues collecting for open charts off screen.
@@ -80,13 +88,16 @@ Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For Shack–Hartmann sensors, the map colours each subaperture by flux.
 Invalid subapertures are red and the selected subaperture is yellow.
 Select a subaperture with the mouse or arrow keys to see its flux and
-slope values. Press Enter to switch between the map and the table.
+slope values above the map. Press Enter to switch between the map and the table.
 Press `s` for **Settings** to enter a subaperture number or choose **Fit**
 or **1×** under **Map scale**.
 For pyramid sensors, each **Pupil** row shows its detector origin and raw
 flux in ADU per exposure. Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and
 right arrows select a sensor when more than one is configured.
+
+The connection and RTC status appear above the workspace. Open **Event log**
+under **Diagnostics** to inspect timestamped events and errors.
 
 Editing is opt-in for one scalar on a graph declared under `session.graphs`
 in the view configuration.
@@ -158,6 +169,11 @@ from view and group IDs. Unknown or
 duplicate overlay declarations, invalid bindings and missing references fail
 configuration validation. The former standalone Shack-Hartmann view kind and
 all earlier operator-view schemas are rejected.
+
+In the graphical SHWFS panel, **Layers → Subaperture flux** fills each
+subaperture with its flux colour. The legend spans the observed valid
+subapertures in the matched frame. With **Validity** enabled, invalid
+subapertures are red.
 
 There is no built-in pyramid Differential signal panel or configured
 Differential-signal view kind. Adding a configured kind requires a concrete

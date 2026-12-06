@@ -188,7 +188,7 @@ fn scalar_write_is_confirmed_and_retains_queued_readback_on_disconnect() {
     assert!(app.status.contains("Reading back"));
     assert_properties(&peer, 4);
     app.key(KeyCode::Char('d'));
-    assert_eq!(app.status, "Readback confirmed 4");
+    assert_eq!(app.status, "filter:count set to 4");
     assert!(!app.rtc.snapshot_ref().connected);
     assert!(peer.take_request().is_none());
 }
@@ -325,7 +325,19 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     property_reply(read, true);
     app.poll();
     assert_eq!(app.loop_closed(0), Some(true));
-    assert!(app.status.starts_with("Readback confirmed"));
+    assert!(app.status.is_empty(), "{}", app.status);
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let screen = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(screen.contains("Closed    [Open]"));
 
     app.key(KeyCode::Char('o'));
     let request = peer.take_request().unwrap();
@@ -336,6 +348,24 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
             values: [(CLOSED.into(), RtcScalar::Bool(false))].into(),
         }
     );
+    reply(
+        &peer,
+        request,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    property_reply(peer.take_request().unwrap(), true);
+    app.poll();
+    assert_eq!(app.loop_closed(0), Some(true));
+    assert_eq!(app.status, "Correction loop is still closed");
+    assert!(peer.take_request().is_none());
+
+    app.key(KeyCode::Char('o'));
+    let request = peer.take_request().unwrap();
     peer.send(RtcEvent::ConnectionLost {
         generation: request.generation,
         detail: "fixture disconnected".into(),

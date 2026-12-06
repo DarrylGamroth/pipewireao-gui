@@ -282,7 +282,7 @@ fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
     assert!(!mouse.settings.is_empty());
     app.key(KeyCode::Esc);
     assert!(app.measurements.settings.is_none());
-    assert!(app.measurements.selector_visible());
+    assert!(app.workspace.visible());
 }
 
 #[test]
@@ -391,22 +391,19 @@ fn equal_axes_keep_the_measured_extent_when_the_canvas_resizes() {
 }
 
 #[test]
-fn selector_moves_out_of_the_way_without_retiring_visible_plots() {
+fn workspace_moves_out_of_the_way_without_retiring_visible_plots() {
     let area = Rect::new(0, 0, 120, 32);
     let mut app = crate::app::App::new(None, None);
     app.measurements = measurements();
     app.show_page(crate::app::Page::Measurements);
     let (mut model, _) = model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
-    let [plots, selector] = regions(area, app.measurements.selector_visible(), false);
-    assert_eq!(plots.right(), selector.left());
-    assert_eq!(selector.right(), area.right());
+    let [sidebar, plots] = app.workspace.regions(area);
+    assert_eq!(sidebar.right(), plots.left());
+    assert_eq!(plots.right(), area.right());
     assert_eq!(observe(&mut app.measurements, &mut model).len(), 2);
 
-    app.key(crossterm::event::KeyCode::Char('h'));
-    assert_eq!(
-        regions(area, app.measurements.selector_visible(), false)[0],
-        area
-    );
+    app.key(KeyCode::Char('h'));
+    assert_eq!(app.workspace.regions(area)[1], area);
     assert!(observe(&mut app.measurements, &mut model).is_empty());
     assert_eq!(app.measurements.visible(), [0, 1]);
 
@@ -418,7 +415,7 @@ fn selector_moves_out_of_the_way_without_retiring_visible_plots() {
     let (button, _) = mouse
         .buttons
         .iter()
-        .find(|(_, button)| matches!(button, crate::mouse::Button::ToggleMeasurementSelector))
+        .find(|(_, button)| matches!(button, crate::mouse::Button::Workspace))
         .unwrap();
     mouse.handle(
         &mut app,
@@ -429,7 +426,7 @@ fn selector_moves_out_of_the_way_without_retiring_visible_plots() {
             modifiers: crossterm::event::KeyModifiers::empty(),
         },
     );
-    assert!(app.measurements.selector_visible());
+    assert!(app.workspace.visible());
     assert_eq!(app.measurements.visible(), [0, 1]);
 }
 

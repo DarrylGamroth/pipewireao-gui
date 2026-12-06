@@ -625,7 +625,7 @@ fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
     );
     apply_intents(&mut mirrors, &mut model, true);
 
-    for (width, beside) in [(110, true), (42, false)] {
+    for (width, beside) in [(110, true), (36, false)] {
         let mut terminal = Terminal::new(TestBackend::new(width, 28)).unwrap();
         let mut mouse = crate::mouse::MouseTargets::default();
         let frame = terminal

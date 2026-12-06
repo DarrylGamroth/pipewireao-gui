@@ -31,6 +31,7 @@ pub use layout::{
 pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};
 pub use rtc_graph_controls::RtcGraphControlsPanel;
 pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessionPickerView};
+pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
     ChartSettings, MeasurementAxes, MeasurementPlot, TimeSeriesPresentation, measurement_grid,

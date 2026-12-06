@@ -245,13 +245,14 @@ fn native_shwfs_uses_declared_detector_and_complete_groups() {
                 .any(|shape| image_rect(&shape.shape).is_some()),
             "selected pixels remain usable"
         );
+        let [red, green, blue] = ShackHartmannFluxScale::gradient(0.5);
+        let flux_color = egui::Color32::from_rgba_unmultiplied(red, green, blue, 217);
         output
             .shapes
             .iter()
-            .filter(|shape| {
-                matches!(&shape.shape, egui::Shape::Circle(circle)
-            if circle.fill == egui::Color32::from_rgba_unmultiplied(255, 205, 70, 108))
-            })
+            .filter(
+                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == flux_color),
+            )
             .count()
     };
     // Warm font/layout preparation before this identity-association scenario's

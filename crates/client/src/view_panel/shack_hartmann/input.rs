@@ -25,9 +25,6 @@ pub(in crate::view_panel) trait ShackHartmannData {
     fn slope_display(&self, index: usize) -> Option<[f32; 2]> {
         self.slope(index)
     }
-    fn flux_display(&self, index: usize) -> Option<f32> {
-        self.flux(index)
-    }
 
     /// An explicit owner or preview-fixture summary; the GUI never reduces pixels or vectors.
     fn statistics(&self) -> Option<SensorStatistics>;

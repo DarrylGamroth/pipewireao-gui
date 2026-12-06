@@ -2,7 +2,10 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, instrument::InstrumentDefinition},
     view_panel::{DeformableMirrorSample, DeformableMirrorValues, ViewPanel},
-    workspace::panel_routing::ViewRole,
+    workspace::{
+        PanelTab,
+        panel_routing::{PanelRoute, ViewRole},
+    },
 };
 
 use crate::mirror_settings::{MapSettings, Settings};
@@ -15,6 +18,7 @@ pub struct Mirrors {
     observed: Vec<(usize, DeformableMirrorValues)>,
     active: Vec<usize>,
     selected: usize,
+    selected_hidden: bool,
     slots: usize,
     pinned: Vec<usize>,
     pub settings: Option<Settings>,
@@ -136,7 +140,9 @@ impl Mirrors {
             .filter(|&index| index != self.selected)
             .take(self.slots.saturating_sub(1))
             .collect::<Vec<_>>();
-        panels.push(self.selected);
+        if !self.selected_hidden {
+            panels.push(self.selected);
+        }
         panels.sort_unstable();
         panels
     }
@@ -144,13 +150,44 @@ impl Mirrors {
     pub fn toggle_pin(&mut self) {
         if let Some(index) = self.pinned.iter().position(|&index| index == self.selected) {
             self.pinned.remove(index);
-        } else if !self.panels.is_empty() && self.pinned.len() < 3 {
+        } else if self.panel_open(self.selected) && self.pinned.len() < 3 {
             self.pinned.push(self.selected);
         }
     }
 
     pub fn is_pinned(&self, index: usize) -> bool {
         self.pinned.contains(&index)
+    }
+
+    pub fn panel_index(&self, tab: &PanelTab) -> Option<usize> {
+        let PanelRoute::View(id, role) = tab.route() else {
+            return None;
+        };
+        let role = if role == ViewRole::Primary {
+            ViewRole::Values(DeformableMirrorValues::Demanded)
+        } else {
+            role
+        };
+        self.panels
+            .iter()
+            .position(|&(view, product)| self.views[view].id() == id && product == role)
+    }
+
+    pub fn panel_open(&self, index: usize) -> bool {
+        index < self.panels.len()
+            && (index == self.selected && !self.selected_hidden || self.is_pinned(index))
+    }
+
+    pub fn hide_panel(&mut self, index: usize) {
+        self.pinned.retain(|&pinned| pinned != index);
+        if index == self.selected {
+            self.close_settings();
+            if let Some(next) = self.pinned.first().copied() {
+                self.select_panel(next);
+            } else {
+                self.selected_hidden = true;
+            }
+        }
     }
 
     pub fn switch_panel(&mut self, forward: bool) {
@@ -166,14 +203,18 @@ impl Mirrors {
     }
 
     pub fn select_panel(&mut self, index: usize) {
-        if index >= self.panels.len() || index == self.selected {
+        if index >= self.panels.len() {
+            return;
+        }
+        let was_hidden = std::mem::take(&mut self.selected_hidden);
+        if index == self.selected && !was_hidden {
             return;
         }
         let (previous, previous_role) = self.panels[self.selected];
         self.selected = index;
         let (view, role) = self.panels[index];
-        if (view, role) != (previous, previous_role)
-            && (role == ViewRole::ShapeControl || self.settings.is_some())
+        if role == ViewRole::ShapeControl
+            || ((view, role) != (previous, previous_role) && self.settings.is_some())
         {
             self.views[previous].cancel_queued_dm_control_edit();
             self.settings = Some(self.settings_for_panel());
@@ -207,6 +248,7 @@ impl Mirrors {
         format!("{} · {}", self.views[index].title(), role.label())
     }
 
+    #[cfg(test)]
     pub fn panel_count(&self) -> usize {
         self.panels.len()
     }
@@ -284,7 +326,7 @@ impl Mirrors {
     pub fn toggle_settings(&mut self) {
         if self.settings.is_some() {
             self.close_settings();
-        } else if self.has_panels() {
+        } else if self.panel_open(self.selected) {
             self.settings = Some(self.settings_for_panel());
         }
     }

@@ -4,30 +4,23 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListState, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
-use crate::{
-    mirrors::Mirrors,
-    mouse::{List as MouseList, MouseTargets},
-    view::MapScale,
-};
+use crate::{mirrors::Mirrors, mouse::MouseTargets, view::MapScale};
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
 const SELECTED: [u8; 3] = [255, 255, 0];
 
-pub fn regions(area: Rect, settings: bool) -> [Rect; 3] {
-    let [navigation, content] =
-        Layout::horizontal([Constraint::Percentage(30), Constraint::Fill(1)]).areas(area);
+pub fn regions(area: Rect, settings: bool) -> [Rect; 2] {
     if !settings {
-        return [navigation, content, Rect::default()];
+        return [area, Rect::default()];
     }
-    let [maps, settings] = if content.width >= 76 {
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(content)
+    if area.width >= 76 {
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
     } else {
-        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(content)
-    };
-    [navigation, maps, settings]
+        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area)
+    }
 }
 
 pub fn slots(maps: Rect) -> usize {
@@ -37,36 +30,17 @@ pub fn slots(maps: Rect) -> usize {
 }
 
 pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
-    let [navigation, maps, _] = regions(area, mirrors.settings.is_some());
-    let count = mirrors.panel_count();
-    let titles = (0..count).map(|index| {
-        let title = mirrors.title(index);
-        if mirrors.is_pinned(index) {
-            format!("* {title}")
-        } else {
-            title
-        }
-    });
-    let mut selected =
-        ListState::default().with_selected((count > 0).then_some(mirrors.selected()));
-    let navigation_block = Block::bordered().title("Panels");
-    let navigation_inner = navigation_block.inner(navigation);
-    let list = List::new(titles)
-        .block(navigation_block)
-        .highlight_style(ratatui::style::Style::new().reversed());
-    frame.render_stateful_widget(list, navigation, &mut selected);
-    mouse.list(
-        navigation_inner,
-        MouseList::Mirrors,
-        selected.offset(),
-        count,
-    );
+    let [maps, _] = regions(area, mirrors.settings.is_some());
     let visible = mirrors.visible_panels();
     if visible.is_empty() {
         frame.render_widget(
-            Paragraph::new("Open a view configuration with live DM panels using --view-config.")
-                .block(Block::bordered().title("Deformable mirrors"))
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(if mirrors.has_panels() {
+                "Open Workspace to show a mirror panel."
+            } else {
+                "Open a view configuration with live DM panels using --view-config."
+            })
+            .block(Block::bordered().title("Deformable mirrors"))
+            .wrap(Wrap { trim: true }),
             maps,
         );
         return;
@@ -128,7 +102,7 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
     let feedback = sample.feedback(actuator);
     let feedback_available = sample.feedback(0).is_some();
     let show_roles = presentation.show_correction_roles && feedback_available;
-    let mut selection = vec![
+    let selection = [
         (
             "Actuator",
             if position.is_some() {
@@ -150,6 +124,11 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
             ("Maximum", format!("{maximum:.4e}")),
         ]);
     }
+    let mut lines = readout_columns(
+        crate::view::readout_rows(selection, 15),
+        crate::view::readout_rows(measurements, 7),
+        inner.width,
+    );
     if let Some(feedback) = &feedback {
         let clipped = (0..count)
             .filter(|&index| {
@@ -162,31 +141,31 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
         let role = feedback
             .correction_role
             .map_or("Unavailable", ActuatorCorrectionRole::label);
-        selection.extend([
-            ("Correction role", role.into()),
-            ("Clipping", side.into()),
-            ("Clipped", clipped.to_string()),
-        ]);
+        lines.extend(crate::view::readout_rows(
+            [
+                ("Correction role", role.into()),
+                ("Clipping", side.into()),
+                ("Clipped", clipped.to_string()),
+            ],
+            15,
+        ));
     } else if sample.feedback_declared() {
-        selection.extend([
-            ("Correction role", "Unavailable".into()),
-            ("Clipping", "Unavailable".into()),
-        ]);
+        lines.extend(crate::view::readout_rows(
+            [
+                ("Correction role", "Unavailable".into()),
+                ("Clipping", "Unavailable".into()),
+            ],
+            15,
+        ));
     }
-    let mut lines = readout_columns(
-        crate::view::readout_rows(selection),
-        crate::view::readout_rows(measurements),
-        inner.width,
-    );
     if fit_unavailable {
         lines.push(Line::from(
             "Tip/tilt fit unavailable for these actuator samples.",
         ));
     }
-    let map_height = (inner.height / 2).clamp(2, 6);
-    let details_height = (lines.len() as u16 + 2).min(inner.height.saturating_sub(map_height));
-    let [details, map] =
-        Layout::vertical([Constraint::Length(details_height), Constraint::Fill(1)]).areas(inner);
+    // Match the readout height for neighbouring products with and without feedback.
+    let readout_rows = if inner.width >= 54 { 11 } else { 14 };
+    let [details, map] = crate::view::map_regions(inner, readout_rows.max(lines.len() as u16 + 2));
     let lower = format!("{:+.3e}", -limit);
     let upper = format!("{limit:+.3e}");
     let colorbar = if show_roles {
@@ -232,7 +211,12 @@ fn readout_columns(
     right: Vec<Line<'static>>,
     available: u16,
 ) -> Vec<Line<'static>> {
-    let left_width = left.iter().map(Line::width).max().unwrap_or_default();
+    let left_width = left
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or_default()
+        .max(30);
     let right_width = right.iter().map(Line::width).max().unwrap_or_default();
     let gap = 4;
     if left_width + gap + right_width > usize::from(available) {

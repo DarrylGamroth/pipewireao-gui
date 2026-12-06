@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
+    widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table},
 };
 
 use crate::{
@@ -12,38 +12,43 @@ use crate::{
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
-fn areas(area: Rect, page: Page) -> [Rect; 5] {
+fn areas(area: Rect, page: Page, header_rows: u16, footer_rows: u16) -> [Rect; 5] {
     Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(header_rows),
         Constraint::Length(1),
         Constraint::Fill(2),
-        if matches!(page, Page::Mirrors | Page::Measurements | Page::Wfs) {
+        if matches!(
+            page,
+            Page::Mirrors | Page::Measurements | Page::Wfs | Page::EventLog
+        ) {
             Constraint::Length(0)
         } else {
             Constraint::Fill(1)
         },
-        Constraint::Length(4),
+        Constraint::Length(footer_rows),
     ])
     .areas(area)
 }
 
-pub fn mirror_slots(area: Rect, settings: bool) -> usize {
-    let [_, _, contents, _, _] = areas(area, Page::Mirrors);
-    let [_, maps, _] = crate::mirror_view::regions(contents, settings);
-    crate::mirror_view::slots(maps)
+pub fn content_area(area: Rect, page: Page, app: &App) -> Rect {
+    app.workspace
+        .regions(areas(area, page, header_rows(app), footer_rows(app))[2])[1]
 }
 
-pub fn measurement_slots(area: Rect, selector_visible: bool, settings: bool) -> usize {
-    crate::measurements::slots(
-        areas(area, Page::Measurements)[2],
-        selector_visible,
-        settings,
-    )
+fn header_rows(app: &App) -> u16 {
+    4 + u16::from(!app.status.is_empty())
+}
+
+fn footer_rows(app: &App) -> u16 {
+    1 + u16::from(app.edit.is_some() || app.target.is_some())
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
-    let [header, toolbar, browser, log, footer] = areas(frame.area(), app.page);
+    app.workspace.resize(frame.area().width);
+    let [header, toolbar, body, log, footer] =
+        areas(frame.area(), app.page, header_rows(app), footer_rows(app));
+    let [workspace, browser] = app.workspace.regions(body);
 
     let rtc = app.rtc.snapshot_ref();
     let session = app
@@ -72,14 +77,20 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         }
         _ => String::new(),
     };
-    frame.render_widget(
-        Paragraph::new(format!(
-            "RTC {session} · {state}{counts}\nPipeWire {:?} · {} nodes · {} ports",
+    let mut status = vec![
+        Line::raw(format!("RTC {session} · {state}{counts}")),
+        Line::raw(format!(
+            "PipeWire {:?} · {} nodes · {} ports",
             graph.connection_status,
             graph.nodes.len(),
             graph.ports.len()
-        ))
-        .block(Block::bordered().title("PipeWireAO")),
+        )),
+    ];
+    if !app.status.is_empty() {
+        status.push(Line::raw(app.status.replace(['\r', '\n'], " ")));
+    }
+    frame.render_widget(
+        Paragraph::new(status).block(Block::bordered().title("PipeWireAO")),
         header,
     );
 
@@ -90,7 +101,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
             let session_matches = app.graph_matches();
             if let Some((settings, view, display)) = app.mirrors.settings_parts() {
-                let [_, _, area] = crate::mirror_view::regions(browser, true);
+                let [_, area] = crate::mirror_view::regions(browser, true);
                 mouse.settings = settings.draw(frame, area, view, rtc, session_matches, display);
             }
         }
@@ -101,13 +112,34 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             .wfs
             .draw(frame, browser, app.graph.snapshot(), &mut mouse),
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
+        Page::EventLog => draw_event_log(frame, browser, app.log.entries()),
+    }
+    if !workspace.is_empty() {
+        let groups = crate::workspace::groups(app);
+        let active = crate::workspace::active(app);
+        let mirrors = &app.mirrors;
+        let charts = app.measurements.views();
+        mouse.workspace = workspace;
+        mouse.workspace_search = app.workspace.draw(frame, workspace, &groups, &active, &|id| {
+            mirrors.panel_index(id).is_some()
+                || matches!(id, pipewireao_gui::workspace::PanelTab::View(id) if charts.iter().any(|view| view.id() == id))
+        });
     }
 
     if !log.is_empty() {
         draw_event_log(frame, log, app.log.entries());
     }
 
+    draw_footer(frame, footer, app);
+    mouse
+}
+
+fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     let keys = match app.page {
+        _ if app.workspace.searching() => "Enter Use search  Esc Cancel",
+        _ if app.workspace.focused => {
+            "↑↓ Panel  ←→ Expand/Collapse  Enter Open  Space Show/Hide  / Search  h Hide  Esc Return"
+        }
         _ if app.editing_settings() => "Enter Apply  Esc Cancel",
         Page::Sessions if !app.correction_loops().is_empty() => {
             "↑↓ Session  Enter Attach  ←→ Loop  o Open  l Close  s Status  q Quit"
@@ -120,16 +152,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
         _ if app.settings_open() => "↑↓ Setting  ←→ Change choice  Enter Edit  / Search  Esc Close",
-        Page::Measurements if app.measurements.selector_visible() => {
-            "↑↓ Select  Enter Show/Hide plot  s Settings  h Hide selector  q Quit"
-        }
-        Page::Measurements => "←→ Plot  s Settings  h Show selector  q Quit",
+        Page::Measurements => "←→ Plot  Enter Show/Hide  s Settings  h Workspace  q Quit",
         Page::Wfs if app.wfs.showing_map() => {
             "←→ Sensor  ↑↓ Subaperture  Enter Table  s Settings  q Quit"
         }
         Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  s Settings  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  s Settings  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
+        Page::EventLog => "h Workspace  c Sessions  q Quit",
     };
     let instruction = match &app.edit {
         Some(Edit::Input(text)) => format!("Value: {text}  ·  Enter Stage  Esc Cancel"),
@@ -140,33 +170,26 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
                 format!("{} → {value:?}  ·  y Submit  n Cancel", base.value_text())
             }),
         Some(Edit::Checking { .. }) => "Esc Cancel".into(),
-        None => app.target.as_ref().map_or_else(
-            || {
-                if app.correction_loops().is_empty() && app.mirrors.settings.is_none() {
-                    "Read-only".into()
-                } else {
-                    String::new()
-                }
-            },
-            |target| {
-                let value = rtc
-                    .properties
-                    .get(&target.graph)
-                    .and_then(|values| values.get(&target.property));
-                format!(
-                    "{} / {} = {}  ·  e Edit",
-                    target.graph,
-                    target.property,
-                    value.map_or("Unavailable".into(), |value| value.value_text())
-                )
-            },
-        ),
+        None => app.target.as_ref().map_or_else(String::new, |target| {
+            let rtc = app.rtc.snapshot_ref();
+            let value = rtc
+                .properties
+                .get(&target.graph)
+                .and_then(|values| values.get(&target.property));
+            format!(
+                "{} / {} = {}  ·  e Edit",
+                target.graph,
+                target.property,
+                value.map_or("Unavailable".into(), |value| value.value_text())
+            )
+        }),
     };
-    frame.render_widget(
-        Paragraph::new(format!("{keys}\n{instruction}\n{}", app.status)).wrap(Wrap { trim: true }),
-        footer,
-    );
-    mouse
+    let lines = [keys, instruction.as_str()]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| Line::raw(line.replace(['\r', '\n'], " ")))
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), footer);
 }
 
 fn draw_event_log<'a>(
@@ -224,6 +247,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     }
     for (label, button, active, visible) in [
         (
+            if app.workspace.visible() {
+                "[Hide workspace]"
+            } else {
+                "[Workspace]"
+            },
+            Button::Workspace,
+            app.workspace.focused,
+            true,
+        ),
+        (
             "[Sessions]",
             Button::Page(Page::Sessions),
             app.page == Page::Sessions,
@@ -264,18 +297,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.page == Page::Wfs && app.wfs.has_map(),
         ),
         (
-            if app.measurements.selector_visible() {
-                "[Hide selector]"
-            } else {
-                "[Show selector]"
-            },
-            Button::ToggleMeasurementSelector,
-            false,
-            app.page == Page::Measurements
-                && app.measurements.has_plots()
-                && app.measurements.settings.is_none(),
-        ),
-        (
             "[Attach]",
             Button::Attach,
             false,
@@ -309,7 +330,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             false,
             app.page == Page::Measurements
                 && app.measurements.has_plots()
-                && app.measurements.selector_visible()
                 && app.measurements.settings.is_none(),
         ),
         (
@@ -499,15 +519,23 @@ pub(crate) fn settings_sidebar(area: Rect) -> [Rect; 2] {
     .areas(area)
 }
 
+pub(crate) fn map_regions(area: Rect, readout_rows: u16) -> [Rect; 2] {
+    let map_height = (area.height / 2).clamp(2, 6);
+    let details = readout_rows.min(area.height.saturating_sub(map_height));
+    Layout::vertical([Constraint::Length(details), Constraint::Fill(1)]).areas(area)
+}
+
 pub(crate) fn readout_rows<'a>(
     rows: impl IntoIterator<Item = (&'a str, String)>,
+    minimum_label_width: usize,
 ) -> Vec<Line<'static>> {
     let rows: Vec<_> = rows.into_iter().collect();
     let label_width = rows
         .iter()
         .map(|(label, _)| Line::raw(*label).width())
         .max()
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .max(minimum_label_width);
     rows.into_iter()
         .map(|(label, value)| {
             let gap = label_width - Line::raw(label).width() + 2;

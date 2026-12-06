@@ -524,10 +524,6 @@ impl ShackHartmannData for NativeInput<'_> {
             self.data.products.as_ref()?.slope_to_image,
         )
     }
-    fn flux_display(&self, index: usize) -> Option<f32> {
-        let value = self.flux(index)? * self.data.products.as_ref()?.flux_display_scale;
-        value.is_finite().then_some(value)
-    }
 }
 
 pub(super) fn scale_slope(slope: [f32; 2], scale: [f32; 2]) -> Option<[f32; 2]> {
@@ -877,7 +873,6 @@ mod tests {
         assert_eq!(input.flux(0), Some(2000.0));
         assert_eq!(input.validity(0), Some(true));
         assert_eq!(input.slope_display(0), Some([2.0 / 352.0, -3.0 / 352.0]));
-        assert_eq!(input.flux_display(0), Some(2.0));
         assert_eq!(input.statistics().unwrap().mean_flux, 2000.0);
         assert_eq!(data.units(), Some(("detector pixel", "ADU per exposure")));
     }
@@ -904,7 +899,7 @@ mod tests {
     #[test]
     fn latest_detector_advance_hides_dynamic_layers_until_exact_products_arrive() {
         use crate::view_panel::shack_hartmann::{
-            ShackHartmannPresentation, render::paint_overlays,
+            ShackHartmannFluxScale, ShackHartmannPresentation, render::paint_overlays,
         };
         let mut data = data();
         fill(&mut data, [7, 7, 7]);
@@ -928,7 +923,10 @@ mod tests {
             let colors = [
                 egui::Color32::from_rgba_unmultiplied(100, 220, 255, alpha),
                 egui::Color32::from_rgba_unmultiplied(80, 255, 140, alpha),
-                egui::Color32::from_rgba_unmultiplied(255, 205, 70, alpha / 2),
+                {
+                    let [r, g, b] = ShackHartmannFluxScale::gradient(0.5);
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
+                },
                 egui::Color32::from_rgba_unmultiplied(90, 255, 140, alpha),
             ];
             colors.map(|color| {
@@ -936,7 +934,9 @@ mod tests {
                     .shapes
                     .iter()
                     .filter(|shape| match &shape.shape {
-                        egui::Shape::Rect(value) => value.stroke.color == color,
+                        egui::Shape::Rect(value) => {
+                            value.stroke.color == color || value.fill == color
+                        }
                         egui::Shape::Circle(value) => {
                             value.fill == color || value.stroke.color == color
                         }
@@ -982,7 +982,7 @@ mod tests {
     #[test]
     fn native_layer_toggles_control_the_shared_renderer() {
         use crate::view_panel::shack_hartmann::{
-            ShackHartmannPresentation, render::paint_overlays,
+            ShackHartmannFluxScale, ShackHartmannPresentation, render::paint_overlays,
         };
         let mut data = data();
         fill(&mut data, [7, 7, 7]);
@@ -1010,7 +1010,7 @@ mod tests {
                 .shapes
                 .iter()
                 .filter(|shape| match &shape.shape {
-                    egui::Shape::Rect(value) => value.stroke.color == color,
+                    egui::Shape::Rect(value) => value.stroke.color == color || value.fill == color,
                     egui::Shape::Circle(value) => {
                         value.fill == color || value.stroke.color == color
                     }
@@ -1028,10 +1028,10 @@ mod tests {
                 1,
                 egui::Color32::from_rgba_unmultiplied(80, 255, 140, alpha),
             ),
-            (
-                2,
-                egui::Color32::from_rgba_unmultiplied(255, 205, 70, alpha / 2),
-            ),
+            (2, {
+                let [r, g, b] = ShackHartmannFluxScale::gradient(0.5);
+                egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
+            }),
             (
                 3,
                 egui::Color32::from_rgba_unmultiplied(90, 255, 140, alpha),

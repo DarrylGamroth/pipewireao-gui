@@ -10,7 +10,7 @@ use pipewireao_gui::workspace_navigation::matches_search;
 use pipewireao_gui::{
     client::ConnectionStatus,
     view_panel::DeformableMirrorValues,
-    workspace_navigation::{Action, Group, Panel},
+    workspace_navigation::{Action, Group, Panel, ViewGroups},
 };
 
 impl PipeWireAoApp {
@@ -98,47 +98,17 @@ impl PipeWireAoApp {
                 id: tab,
             }
         };
-        let group = |id: &str, title: &str, panels| Group {
-            id: id.into(),
-            title: title.into(),
-            panels,
-            groups: Vec::new(),
-        };
-        let mut groups = vec![group(
+        let mut groups = vec![Group::new(
             "rtc",
             "RTC",
             vec![panel(PanelTab::RtcSession), panel(PanelTab::RtcTransaction)],
         )];
-        let mut configured: std::collections::HashMap<_, _> = self
-            .view_groups
-            .iter()
-            .map(|spec| {
-                (
-                    spec.id.clone(),
-                    group(&format!("view-group.{}", spec.id), &spec.title, Vec::new()),
-                )
-            })
-            .collect();
-        let mut defaults = Vec::new();
+        let mut views = ViewGroups::new(&self.view_groups);
         for view in &self.views {
-            let parent = if let Some(id) = self.view_group_ids.get(view.id()) {
-                configured
-                    .get_mut(id)
-                    .expect("validated configured view group exists")
-            } else {
-                let (id, title) = match view.kind() {
-                    "deformable_mirror_actuator_map" => {
-                        ("deformable-mirrors", "Deformable mirrors")
-                    }
-                    "video_source" => ("video-sources", "Video/Source"),
-                    "ndarray" => ("ndarrays", "ndarray"),
-                    "node_properties" => ("node-properties", "Node properties"),
-                    _ => ("status", "Status"),
-                };
-                configured
-                    .get_mut(id)
-                    .unwrap_or_else(|| default_group(&mut defaults, id, title))
-            };
+            let parent = views.parent(
+                self.view_group_ids.get(view.id()).map(String::as_str),
+                view.kind(),
+            );
             let tabs = super::workspace::view_tabs(view);
             if view.has_dm_panels() {
                 let products = tabs
@@ -151,8 +121,8 @@ impl PipeWireAoApp {
                         product
                     })
                     .collect();
-                parent.groups.push(group(
-                    &format!("view.{}", view.id()),
+                parent.groups.push(Group::new(
+                    format!("view.{}", view.id()),
                     view.title(),
                     products,
                 ));
@@ -160,15 +130,18 @@ impl PipeWireAoApp {
                 parent.panels.extend(tabs.map(&panel));
             }
         }
-        groups.extend(configured_groups(&self.view_groups, None, &mut configured));
-        groups.extend(defaults);
-        groups.push(group("graph", "PipeWire", vec![panel(PanelTab::Graph)]));
-        groups.push(group(
+        groups.extend(views.finish());
+        groups.push(Group::new(
+            "graph",
+            "PipeWire",
+            vec![panel(PanelTab::Graph)],
+        ));
+        groups.push(Group::new(
             "diagnostics",
             "Diagnostics",
             vec![panel(PanelTab::EventLog)],
         ));
-        groups.push(group(
+        groups.push(Group::new(
             "local-files",
             "Local files",
             vec![panel(PanelTab::FitsInspection)],
@@ -289,50 +262,6 @@ impl PipeWireAoApp {
             | PanelTab::PyramidDifferentialSignalPreview => "unavailable legacy panel",
         }
     }
-}
-
-fn default_group<'a>(
-    groups: &'a mut Vec<Group<PanelTab>>,
-    id: &str,
-    title: &str,
-) -> &'a mut Group<PanelTab> {
-    let index = if let Some(index) = groups
-        .iter()
-        .position(|group| group.id == format!("category.{id}"))
-    {
-        index
-    } else {
-        groups.push(Group {
-            id: format!("category.{id}"),
-            title: title.into(),
-            panels: Vec::new(),
-            groups: Vec::new(),
-        });
-        groups.len() - 1
-    };
-    &mut groups[index]
-}
-
-/// The validated YAML hierarchy is finite and acyclic; declaration order is
-/// presentation order, including forward parent references.
-fn configured_groups(
-    specs: &[pipewireao_gui::operator_view::GroupSpec],
-    parent: Option<&str>,
-    contents: &mut std::collections::HashMap<String, Group<PanelTab>>,
-) -> Vec<Group<PanelTab>> {
-    specs
-        .iter()
-        .filter(|spec| spec.parent.as_deref() == parent)
-        .map(|spec| {
-            let mut group = contents
-                .remove(&spec.id)
-                .expect("each configured group is assembled once");
-            group
-                .groups
-                .extend(configured_groups(specs, Some(&spec.id), contents));
-            group
-        })
-        .collect()
 }
 
 #[cfg(test)]

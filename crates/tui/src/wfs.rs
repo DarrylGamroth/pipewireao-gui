@@ -8,7 +8,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
-    widgets::{Block, List, ListState, Paragraph, Row, Table, TableState},
+    widgets::{Block, Paragraph, Row, Table, TableState},
 };
 
 use crate::{
@@ -22,6 +22,8 @@ struct Sensor {
     id: String,
     title: String,
     detector: String,
+    media: String,
+    kind: &'static str,
     readout: Option<WfsReadout>,
     scale: MapScale,
 }
@@ -63,15 +65,19 @@ impl Wfs {
                     if !products {
                         return None;
                     }
-                    let (title, source) = match view {
-                        OperatorViewSpec::NdArray(spec) => (&spec.title, &spec.source),
-                        OperatorViewSpec::VideoSource(spec) => (&spec.title, &spec.source),
+                    let (title, source, kind) = match view {
+                        OperatorViewSpec::NdArray(spec) => (&spec.title, &spec.source, "ndarray"),
+                        OperatorViewSpec::VideoSource(spec) => {
+                            (&spec.title, &spec.source, "video_source")
+                        }
                         _ => return None,
                     };
                     Some(Sensor {
                         id: view.id().to_owned(),
                         title: title.clone(),
                         detector: source.node_name.clone(),
+                        media: source.media_name.clone(),
+                        kind,
                         readout: WfsReadout::new(overlay),
                         scale: MapScale::default(),
                     })
@@ -82,6 +88,33 @@ impl Wfs {
         self.settings = None;
         self.selected = self.selected.min(self.sensors.len().saturating_sub(1));
         self.select_row(self.rows.selected().unwrap_or_default());
+    }
+
+    pub fn workspace_panels(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'static str,
+            pipewireao_gui::workspace_navigation::Panel<pipewireao_gui::workspace::PanelTab>,
+        ),
+    > + '_ {
+        self.sensors.iter().enumerate().map(|(index, sensor)| {
+            (
+                sensor.kind,
+                pipewireao_gui::workspace_navigation::Panel {
+                    id: pipewireao_gui::workspace::PanelTab::View(sensor.id.clone()),
+                    label: sensor.title.clone(),
+                    title: sensor.title.clone(),
+                    status: String::new(),
+                    details: format!("{} {} {}", sensor.id, sensor.detector, sensor.media),
+                    visible: index == self.selected,
+                },
+            )
+        })
+    }
+
+    pub fn sensor_index(&self, id: &str) -> Option<usize> {
+        self.sensors.iter().position(|sensor| sensor.id == id)
     }
 
     pub fn has_sensors(&self) -> bool {
@@ -241,6 +274,10 @@ impl Wfs {
         if index < self.sensors.len() && index != self.selected {
             self.selected = index;
             self.rows = TableState::default();
+            if self.settings.is_some() {
+                self.settings = None;
+                self.toggle_settings();
+            }
             self.select_row(0);
         }
     }
@@ -310,33 +347,7 @@ impl Wfs {
             frame.render_widget(Paragraph::new("No WFS measurements configured."), area);
             return;
         };
-        let content = if self.sensors.len() > 1 {
-            let layout = if area.width >= 100 {
-                Layout::horizontal([Constraint::Length(26), Constraint::Fill(1)])
-            } else {
-                Layout::vertical([Constraint::Length(5), Constraint::Fill(1)])
-            };
-            let [navigation, content] = layout.areas(area);
-            let block = Block::bordered().title("Wavefront sensors");
-            let inner = block.inner(navigation);
-            let mut selection = ListState::default().with_selected(Some(self.selected));
-            frame.render_stateful_widget(
-                List::new(self.sensors.iter().map(|sensor| sensor.title.as_str()))
-                    .block(block)
-                    .highlight_style(Style::new().reversed()),
-                navigation,
-                &mut selection,
-            );
-            mouse.list(
-                inner,
-                MouseList::WfsSensors,
-                selection.offset(),
-                self.sensors.len(),
-            );
-            content
-        } else {
-            area
-        };
+        let content = area;
         let block = Block::bordered().title(&*sensor.title);
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new("Data unavailable").block(block), content);

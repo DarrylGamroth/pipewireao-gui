@@ -41,6 +41,7 @@ struct Write {
     graph: String,
     property: String,
     expected: RtcScalar,
+    loop_title: Option<String>,
     reading_back: bool,
 }
 
@@ -52,6 +53,7 @@ pub enum Page {
     Measurements,
     Wfs,
     Graph,
+    EventLog,
 }
 
 pub struct App {
@@ -67,6 +69,7 @@ pub struct App {
     pub node_row: usize,
     pub loop_row: usize,
     pub page: Page,
+    pub workspace: crate::workspace::Workspace,
     pub status: String,
     pub target: Option<Target>,
     pub edit: Option<Edit>,
@@ -104,6 +107,7 @@ impl App {
             node_row: 0,
             loop_row: 0,
             page: Page::default(),
+            workspace: crate::workspace::Workspace::default(),
             status: String::new(),
             target,
             edit: None,
@@ -588,7 +592,11 @@ impl App {
             return;
         }
         let binding = &self.correction_loops()[row];
-        let (id, property) = (binding.id.clone(), binding.property.clone());
+        let (id, property, title) = (
+            binding.id.clone(),
+            binding.property.clone(),
+            binding.title.clone(),
+        );
         self.loop_row = row;
         let result = self
             .loops
@@ -598,7 +606,7 @@ impl App {
                 self.rtc.snapshot_ref(),
                 recovery_clock_ns(),
             )
-            .and_then(|command| self.submit_write(command, property));
+            .and_then(|command| self.submit_write(command, property, Some(title)));
         if let Err(error) = result {
             self.error(error);
         }
@@ -685,7 +693,7 @@ impl App {
         let result = (|| {
             let target = self.target.as_ref().expect("an edit has a target");
             let command = self.write_command(target, &drafts)?;
-            self.submit_write(command, target.property.clone())
+            self.submit_write(command, target.property.clone(), None)
         })();
         if let Err(error) = result {
             self.error(error);
@@ -693,7 +701,12 @@ impl App {
         true
     }
 
-    fn submit_write(&mut self, command: RtcCommand, property: String) -> Result<(), String> {
+    fn submit_write(
+        &mut self,
+        command: RtcCommand,
+        property: String,
+        loop_title: Option<String>,
+    ) -> Result<(), String> {
         let RtcCommand::PropertiesSet { graph, values } = &command else {
             unreachable!("scalar writes use PropertiesSet");
         };
@@ -705,6 +718,7 @@ impl App {
             graph,
             property,
             expected,
+            loop_title,
             reading_back: false,
         });
         self.status = "Write submitted. Waiting for RTC reply…".into();
@@ -747,10 +761,23 @@ impl App {
                 let readback = (graph == &write.graph)
                     .then(|| values.get(&write.property))
                     .flatten();
-                if readback == Some(&write.expected) {
-                    format!("Readback confirmed {}", write.expected.value_text())
-                } else {
-                    format!("Readback differs from {}", write.expected.value_text())
+                match (readback, write.loop_title.as_deref()) {
+                    // Loop controls already show the state confirmed by the RTC.
+                    (Some(value), Some(_)) if value == &write.expected => String::new(),
+                    (Some(RtcScalar::Bool(closed)), Some(title)) => {
+                        let state = if *closed { "closed" } else { "open" };
+                        format!("{title} loop is still {state}")
+                    }
+                    (Some(value), None) if value == &write.expected => {
+                        format!("{} set to {}", write.property, value.value_text())
+                    }
+                    (Some(value), None) => format!(
+                        "{} is {}. Requested {}",
+                        write.property,
+                        value.value_text(),
+                        write.expected.value_text()
+                    ),
+                    _ => "Write acknowledged. Readback unavailable".into(),
                 }
             }
             Some(RtcLastOutcome::Accepted { .. }) if !write.reading_back => {
@@ -829,6 +856,18 @@ impl App {
             },
             None => {}
         }
+        if self.workspace.focused && (key != KeyCode::Char('q') || self.workspace.searching()) {
+            if let Some(action) = self.workspace.key(key) {
+                if matches!(
+                    action,
+                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
+                ) {
+                    self.workspace.leave();
+                }
+                crate::workspace::apply(self, action);
+            }
+            return false;
+        }
         if match self.page {
             Page::Mirrors => self.mirror_settings_key(key),
             Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
@@ -847,9 +886,8 @@ impl App {
             KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.has_panel_settings() => self.toggle_settings(),
-            KeyCode::Char('h') if self.page == Page::Measurements => {
-                self.measurements.toggle_selector()
-            }
+            KeyCode::Char('h') => self.workspace.toggle(),
+            KeyCode::F(2) => self.workspace.toggle_focus(),
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
                 if let Err(error) = self.submit(RtcCommand::Status) {
                     self.error(error);
@@ -889,18 +927,14 @@ impl App {
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Enter if self.page == Page::Wfs => self.wfs.toggle_view(),
-            KeyCode::Enter
-                if self.page == Page::Measurements && self.measurements.selector_visible() =>
-            {
+            KeyCode::Enter if self.page == Page::Measurements => {
                 self.measurements.toggle_selected()
             }
-            KeyCode::Left | KeyCode::Right if self.page == Page::Measurements => {
-                self.measurements.move_selection(key == KeyCode::Right);
-            }
-            KeyCode::Up | KeyCode::Down if self.page == Page::Measurements => {
-                if self.measurements.selector_visible() {
-                    self.measurements.move_selection(key == KeyCode::Down);
-                }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+                if self.page == Page::Measurements =>
+            {
+                self.measurements
+                    .move_selection(matches!(key, KeyCode::Right | KeyCode::Down));
             }
             KeyCode::Left | KeyCode::Right if self.page == Page::Wfs => {
                 self.wfs.move_sensor(key == KeyCode::Right);
@@ -914,10 +948,10 @@ impl App {
                     Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
                     Page::Mirrors | Page::Measurements if self.wfs.has_sensors() => Page::Wfs,
                     Page::Mirrors | Page::Measurements | Page::Wfs => Page::Graph,
-                    Page::Graph => Page::Sessions,
+                    Page::Graph | Page::EventLog => Page::Sessions,
                 });
             }
-            KeyCode::Up | KeyCode::Down => {
+            KeyCode::Up | KeyCode::Down if matches!(self.page, Page::Sessions | Page::Graph) => {
                 let (row, count) = if self.page == Page::Sessions {
                     (&mut self.session_row, self.entries.len())
                 } else {

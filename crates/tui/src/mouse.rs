@@ -10,13 +10,13 @@ use crate::{
 pub enum Button {
     Page(Page),
     Attach,
+    Workspace,
     Disconnect,
     SetLoop(usize, bool),
     CorrectionRoles,
     Settings,
     PinMirror,
     ToggleMeasurement,
-    ToggleMeasurementSelector,
     ToggleWfsView,
 }
 
@@ -24,9 +24,6 @@ pub enum Button {
 pub enum List {
     Sessions,
     Nodes,
-    Mirrors,
-    Measurements,
-    WfsSensors,
     WfsRows,
 }
 
@@ -37,6 +34,8 @@ pub struct MouseTargets {
     pub panels: Vec<(usize, Rect, Option<Grid>)>,
     pub charts: Vec<(usize, Rect)>,
     pub settings: Rect,
+    pub workspace: Rect,
+    pub workspace_search: Rect,
     pub wfs_map: Rect,
 }
 
@@ -62,7 +61,11 @@ impl MouseTargets {
                 .iter()
                 .find(|(area, _)| area.contains(position))
         {
+            if !matches!(button, Button::Workspace) {
+                app.workspace.leave();
+            }
             match button {
+                Button::Workspace => app.workspace.toggle(),
                 Button::Page(page) => app.show_page(*page),
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
@@ -71,11 +74,31 @@ impl MouseTargets {
                 Button::Settings => app.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
-                Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
                 Button::ToggleWfsView => app.wfs.toggle_view(),
             }
             return true;
         }
+        if self.workspace.contains(position) {
+            let action = if let Some(forward) = step {
+                app.workspace.focused = true;
+                app.workspace
+                    .key(if forward { KeyCode::Down } else { KeyCode::Up })
+            } else {
+                app.workspace
+                    .click(position, self.workspace, self.workspace_search)
+            };
+            if let Some(action) = action {
+                if matches!(
+                    action,
+                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
+                ) {
+                    app.workspace.leave();
+                }
+                crate::workspace::apply(app, action);
+            }
+            return true;
+        }
+        app.workspace.leave();
         if self.settings.contains(position) {
             if let Some(forward) = step {
                 app.key(if forward { KeyCode::Down } else { KeyCode::Up });
@@ -113,24 +136,13 @@ impl MouseTargets {
                 return false;
             }
             if let Some(forward) = step {
-                let key = match (list, forward) {
-                    (List::Mirrors, true) => KeyCode::Char(']'),
-                    (List::Mirrors, false) => KeyCode::Char('['),
-                    (List::WfsSensors, true) => KeyCode::Right,
-                    (List::WfsSensors, false) => KeyCode::Left,
-                    (_, true) => KeyCode::Down,
-                    (_, false) => KeyCode::Up,
-                };
-                app.key(key);
+                app.key(if forward { KeyCode::Down } else { KeyCode::Up });
             } else {
                 let index = offset + usize::from(position.y - area.y);
                 if index < count {
                     match list {
                         List::Sessions => app.session_row = index,
                         List::Nodes => app.node_row = index,
-                        List::Mirrors => app.mirrors.select_panel(index),
-                        List::Measurements => app.measurements.select(index),
-                        List::WfsSensors => app.wfs.select_sensor(index),
                         List::WfsRows => app.wfs.select_row(index),
                     }
                 }

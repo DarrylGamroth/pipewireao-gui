@@ -1,8 +1,11 @@
 //! Target-neutral workspace hierarchy and selection, independent of docking and RTCs.
 
-use std::hash::Hash;
+use std::{collections::HashMap, hash::Hash};
 
-use crate::panel_actions::{self, Icon};
+use crate::{
+    operator_view::GroupSpec,
+    panel_actions::{self, Icon},
+};
 
 /// An existing panel identity and its current presentation metadata.
 pub struct Panel<K> {
@@ -24,6 +27,23 @@ pub struct Group<K> {
     pub groups: Vec<Group<K>>,
 }
 
+impl<K> Group<K> {
+    pub fn new(id: impl Into<String>, title: impl Into<String>, panels: Vec<Panel<K>>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            panels,
+            groups: Vec::new(),
+        }
+    }
+
+    pub fn matches(&self, query: &str, ancestors: &str) -> bool {
+        let path = format!("{ancestors} {}", self.title);
+        self.panels.iter().any(|panel| panel.matches(query, &path))
+            || self.groups.iter().any(|group| group.matches(query, &path))
+    }
+}
+
 impl<K: PartialEq> Group<K> {
     fn find(&self, id: &K) -> Option<&Panel<K>> {
         self.panels
@@ -31,22 +51,91 @@ impl<K: PartialEq> Group<K> {
             .find(|panel| &panel.id == id)
             .or_else(|| self.groups.iter().find_map(|group| group.find(id)))
     }
-
-    fn matches(&self, query: &str, ancestors: &str) -> bool {
-        let path = format!("{ancestors} {}", self.title);
-        self.panels.iter().any(|panel| panel.matches(query, &path))
-            || self.groups.iter().any(|group| group.matches(query, &path))
-    }
 }
 
 impl<K> Panel<K> {
-    fn matches(&self, query: &str, ancestors: &str) -> bool {
+    pub fn matches(&self, query: &str, ancestors: &str) -> bool {
         matches_search(
             query,
             &format!("{ancestors} {} {}", self.label, self.title),
             &self.details,
         )
     }
+}
+
+/// Assemble authored groups and category fallbacks for panels supported by a host.
+pub struct ViewGroups<'a, K> {
+    specs: &'a [GroupSpec],
+    configured: HashMap<String, Group<K>>,
+    defaults: Vec<Group<K>>,
+}
+
+impl<'a, K> ViewGroups<'a, K> {
+    pub fn new(specs: &'a [GroupSpec]) -> Self {
+        Self {
+            specs,
+            configured: specs
+                .iter()
+                .map(|spec| {
+                    let group =
+                        Group::new(format!("view-group.{}", spec.id), &spec.title, Vec::new());
+                    (spec.id.clone(), group)
+                })
+                .collect(),
+            defaults: Vec::new(),
+        }
+    }
+
+    pub fn parent(&mut self, configured: Option<&str>, kind: &str) -> &mut Group<K> {
+        if let Some(id) = configured {
+            return self.configured.get_mut(id).expect("validated view group");
+        }
+        let (id, title) = match kind {
+            "deformable_mirror_actuator_map" => ("deformable-mirrors", "Deformable mirrors"),
+            "video_source" => ("video-sources", "Video/Source"),
+            "ndarray" => ("ndarrays", "ndarray"),
+            "node_properties" => ("node-properties", "Node properties"),
+            "time_series" => ("charts", "Charts"),
+            _ => ("status", "Status"),
+        };
+        let id = format!("category.{id}");
+        let index = self
+            .defaults
+            .iter()
+            .position(|group| group.id == id)
+            .unwrap_or_else(|| {
+                self.defaults.push(Group::new(id, title, Vec::new()));
+                self.defaults.len() - 1
+            });
+        &mut self.defaults[index]
+    }
+
+    pub fn finish(mut self) -> Vec<Group<K>> {
+        let mut groups = configured_groups(self.specs, None, &mut self.configured);
+        groups.extend(self.defaults);
+        groups
+    }
+}
+
+/// The validated YAML hierarchy is finite and acyclic. Declaration order is presentation order.
+fn configured_groups<K>(
+    specs: &[GroupSpec],
+    parent: Option<&str>,
+    contents: &mut HashMap<String, Group<K>>,
+) -> Vec<Group<K>> {
+    specs
+        .iter()
+        .filter(|spec| spec.parent.as_deref() == parent)
+        .map(|spec| {
+            let mut group = contents
+                .remove(&spec.id)
+                .expect("each configured group is assembled once");
+            group
+                .groups
+                .extend(configured_groups(specs, Some(&spec.id), contents));
+            group
+        })
+        .collect()
 }
 
 /// Actions emitted by the workspace hierarchy.
