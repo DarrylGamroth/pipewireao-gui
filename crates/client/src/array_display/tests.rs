@@ -2057,7 +2057,7 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
         .collect();
     bars.sort_by(|first, second| first.left().total_cmp(&second.left()));
     assert_eq!(bars.len(), 2);
-    assert!(bars[1].left() - bars[0].left() <= 58.0);
+    assert!((0.0..=4.0).contains(&(bars[1].left() - bars[0].right())));
 
     let start = bars[1].center();
     let mouse = egui::PointerButton::Primary;

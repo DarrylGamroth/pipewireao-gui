@@ -455,11 +455,17 @@ impl ArrayDisplay {
                 egui::Sense::click_and_drag(),
             )
             .on_hover_text(COLORBAR_HELP);
-        crate::scalar_viewport::paint_colorbar(
+        let align = if layout.secondary_colorbar.is_some() {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        };
+        crate::scalar_viewport::paint_colorbar_with(
             ui,
             layout.colorbar,
-            &self.colormap,
             self.normalization.map(|scale| (scale.black, scale.white)),
+            align,
+            |level| crate::colormap::sample(level, &self.colormap),
         );
 
         if let (Some(rect), Some(scale)) = (layout.secondary_colorbar, scale) {
@@ -479,6 +485,7 @@ impl ArrayDisplay {
                 ui,
                 rect,
                 levels.map(|levels| (levels.black, levels.white)),
+                egui::Align::Min,
                 scale.color,
             );
         }

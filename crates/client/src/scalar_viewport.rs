@@ -151,7 +151,7 @@ impl ReadoutLayout {
 
 fn colorbar_column(width: f32, paired: bool) -> f32 {
     if paired {
-        54.0_f32.min(width * 0.2)
+        64.0_f32.min(width * 0.2)
     } else {
         80.0_f32.min(width * 0.4)
     }
@@ -217,7 +217,7 @@ pub(crate) fn paint_colorbar(
     colormap: &ScalarColormap,
     levels: Option<(f64, f64)>,
 ) {
-    paint_colorbar_with(ui, rect, levels, |level| {
+    paint_colorbar_with(ui, rect, levels, egui::Align::Min, |level| {
         crate::colormap::sample(level, colormap)
     });
 }
@@ -226,20 +226,19 @@ pub(crate) fn paint_colorbar_with(
     ui: &egui::Ui,
     rect: egui::Rect,
     levels: Option<(f64, f64)>,
+    align: egui::Align,
     color: impl Fn(u8) -> egui::Color32,
 ) {
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let label_height = 16.0_f32.min(rect.height() * 0.25);
-    let bar = egui::Rect::from_center_size(
-        egui::pos2(
-            rect.left() + 12.0_f32.min(rect.width() * 0.5),
-            rect.center().y,
-        ),
+    let bar = egui::Align2([align, egui::Align::Center]).align_size_within_rect(
         egui::vec2(
             24.0_f32.min(rect.width()),
             (rect.height() - 2.0 * label_height).max(0.0),
         ),
+        rect,
     );
+
     let mut mesh = egui::Mesh::default();
     for level in 0..=255_u8 {
         let y = egui::lerp(bar.bottom()..=bar.top(), f32::from(level) / 255.0);
@@ -259,18 +258,12 @@ pub(crate) fn paint_colorbar_with(
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
-    for (value, position, align) in [
-        (
-            levels.map(|(_, white)| white),
-            rect.left_top(),
-            egui::Align2::LEFT_TOP,
-        ),
-        (
-            levels.map(|(black, _)| black),
-            rect.left_bottom(),
-            egui::Align2::LEFT_BOTTOM,
-        ),
+    for (value, vertical_align) in [
+        (levels.map(|(_, white)| white), egui::Align::Min),
+        (levels.map(|(black, _)| black), egui::Align::Max),
     ] {
+        let align = egui::Align2([align, vertical_align]);
+        let position = align.pos_in_rect(&rect);
         painter.text(
             position,
             align,
@@ -326,7 +319,7 @@ mod tests {
             let flux = layout.secondary_colorbar.unwrap();
             assert!(layout.canvas.right() < layout.colorbar.left());
             assert!(layout.colorbar.right() <= flux.left());
-            assert!(flux.left() - layout.colorbar.left() <= 58.0);
+            assert!(flux.left() - layout.colorbar.right() <= 4.0);
             assert_eq!(flux.y_range(), layout.canvas.y_range());
             assert_eq!(layout.canvas.width(), layout.canvas.height());
             assert!(
