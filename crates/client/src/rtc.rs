@@ -478,7 +478,7 @@ mod adapter;
 pub use adapter::{RtcAdapter, RtcAdapterEvent, RtcAdapterRequest, RtcCapabilities};
 
 mod updates;
-pub use updates::{UpdateBatch, UpdateProgress};
+pub use updates::{UpdateBatch, UpdateProgress, transaction_graph};
 
 mod correction_loops;
 pub use correction_loops::{CorrectionLoops, LoopIntent};

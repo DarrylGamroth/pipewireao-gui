@@ -1,3 +1,5 @@
+use pipewireao_gui::artifact::ArtifactPreview;
+
 use super::*;
 use pipewireao_gui::rtc::{RtcSessionLifecycle, RtcSessionRecord};
 use std::time::{Duration, Instant};

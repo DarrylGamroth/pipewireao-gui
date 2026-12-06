@@ -12,7 +12,35 @@ use pipewireao_gui::{
     },
 };
 
-use crate::{artifact_loader::StagedFile, rtc_adapter::RtcAdapter};
+use crate::{
+    artifact_loader::{PreparedArtifact, StagedFile},
+    rtc_adapter::RtcAdapter,
+};
+
+/// A native update owns the artifact payload until the transport takes a lease.
+pub struct PreparedUpdate {
+    pub command: RtcCommand,
+    pub file: Option<Arc<StagedFile>>,
+    pub binding: Option<pipewireao_gui::artifact::ParameterBinding>,
+}
+
+impl PreparedUpdate {
+    pub fn scalar(command: RtcCommand) -> Self {
+        Self {
+            command,
+            file: None,
+            binding: None,
+        }
+    }
+
+    pub fn artifact(prepared: &PreparedArtifact) -> Self {
+        Self {
+            command: prepared.command(),
+            file: Some(prepared.file.clone()),
+            binding: Some(prepared.binding.clone()),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct NativeRtcSession {

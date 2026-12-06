@@ -6,10 +6,7 @@ use crate::{
     configuration_service::{ConfigurationService, ServiceError},
 };
 use pipewireao_gui::{
-    artifact::{
-        ArtifactPreview, CatalogSelection, ParameterBinding, catalog_registration_arguments,
-        validate_catalog_binding,
-    },
+    artifact::{CatalogSelection, ParameterBinding, catalog_registration_arguments},
     configuration::{CatalogArtifact, CatalogPage, ConfigurationSnapshot},
     rtc::RtcSnapshot,
 };
@@ -310,31 +307,12 @@ impl PipeWireAoApp {
                 if epoch != self.artifact_import.epoch {
                     return Ok(());
                 }
-                let artifact: CatalogArtifact =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                if artifact.id != id {
-                    return Err("Owner returned a different artifact identity".into());
-                }
-                validate_catalog_binding(&artifact, &value, &binding, &session_label)?;
-                let path = value
-                    .get("prepared_path")
-                    .and_then(Value::as_str)
-                    .ok_or("Owner omitted prepared payload")?;
-                let preview = ArtifactPreview {
-                    file: format!("{} · {}", artifact.label(), artifact.id),
-                    dataset: "Stored artifact".into(),
-                    source_type: "Float32".into(),
-                    shape: binding.shape.clone(),
-                    units: binding.units.clone(),
-                    attributes: std::collections::BTreeMap::from([
-                        ("Artifact ID".into(), artifact.id),
-                        ("Content OID".into(), artifact.content_oid),
-                        ("Commit OID".into(), artifact.commit_oid),
-                        ("Object format".into(), artifact.object_format),
-                    ]),
-                };
-                self.artifact_import.job =
-                    Some(ArtifactJob::catalog(PathBuf::from(path), binding, preview)?);
+                self.artifact_import.job = Some(ArtifactJob::prepare_catalog_response(
+                    value,
+                    &id,
+                    binding,
+                    &session_label,
+                )?);
                 self.rtc_graph_controls_panel.reset_import_choices(true);
             }
             None => return Err("Unexpected configuration response".into()),
@@ -441,11 +419,7 @@ impl PipeWireAoApp {
         if !self.artifact_binding_current(&candidate.binding) {
             return Err("Parameter declaration changed; select the artifact again".into());
         }
-        Ok(super::rtc_updates::PreparedUpdate {
-            command: candidate.command(),
-            file: Some(candidate.file.clone()),
-            binding: Some(candidate.binding.clone()),
-        })
+        Ok(super::rtc_updates::PreparedUpdate::artifact(candidate))
     }
 
     pub(super) fn forget_staged_artifacts(&mut self) {
@@ -456,7 +430,10 @@ impl PipeWireAoApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pipewireao_gui::{artifact::ArrayLayout, rtc::RtcCommand};
+    use pipewireao_gui::{
+        artifact::{ArrayLayout, ArtifactPreview, validate_catalog_binding},
+        rtc::RtcCommand,
+    };
 
     fn declaration() -> ParameterBinding {
         ParameterBinding {

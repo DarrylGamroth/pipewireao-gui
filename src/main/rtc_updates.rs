@@ -1,17 +1,10 @@
 //! Ordered GUI submissions over the existing RTC operations; no atomic mixed commit.
 use super::PipeWireAoApp;
-use crate::artifact_loader::StagedFile;
 use pipewireao_gui::{
-    artifact::{CatalogSelection, ParameterBinding},
-    rtc::{RtcCommand, UpdateProgress as Progress},
+    artifact::CatalogSelection,
+    rtc::{RtcCommand, UpdateProgress as Progress, transaction_graph},
 };
-use std::sync::Arc;
-
-pub(super) struct PreparedUpdate {
-    pub command: RtcCommand,
-    pub file: Option<Arc<StagedFile>>,
-    pub binding: Option<ParameterBinding>,
-}
+pub(super) use pipewireao_gui_native::rtc_session::PreparedUpdate;
 
 pub(super) type UpdateBatch = pipewireao_gui::rtc::UpdateBatch<PreparedUpdate>;
 
@@ -43,53 +36,20 @@ impl PipeWireAoApp {
         if !self.rtc_selected_status_fresh || !self.graph_session_matches() {
             return Err("The selected RTC session no longer matches the configured graph".into());
         }
-        if artifacts.len() > 64 {
-            return Err("At most 64 parameter targets may be staged".into());
-        }
-        let mut graph = None;
-        let mut updates = Vec::new();
-        if let Some(command) = properties {
-            let RtcCommand::PropertiesSet {
-                graph: name,
-                values,
-            } = &command
-            else {
-                return Err("Only scalar-property updates can be staged with artifacts".into());
-            };
-            if values.is_empty() {
-                return Err("The scalar transaction is empty".into());
-            }
-            graph = Some(name.clone());
-            updates.push(PreparedUpdate {
-                command,
-                file: None,
-                binding: None,
-            });
-        }
-        let mut targets = std::collections::BTreeSet::new();
-        for selection in artifacts {
-            if graph
-                .as_ref()
-                .is_some_and(|graph| graph != &selection.binding.graph)
-                || !targets.insert((
-                    selection.binding.graph.clone(),
-                    selection.binding.parameter.clone(),
-                ))
-            {
-                return Err(
-                    "A staged sequence requires one graph and unique parameter targets".into(),
-                );
-            }
-            graph = Some(selection.binding.graph.clone());
-            updates.push(self.prepared_update(&selection)?);
-        }
-        if graph.as_ref().is_some_and(|graph| {
-            !self
-                .session_binding
-                .as_ref()
-                .is_some_and(|binding| binding.graphs.contains(graph))
-        }) {
+        let graph = transaction_graph(
+            properties.as_ref(),
+            artifacts.iter().map(|selection| &selection.binding),
+        )?;
+        if !self
+            .session_binding
+            .as_ref()
+            .is_some_and(|binding| binding.graphs.iter().any(|declared| declared == graph))
+        {
             return Err("The graph is not declared for this RTC session".into());
+        }
+        let mut updates: Vec<_> = properties.into_iter().map(PreparedUpdate::scalar).collect();
+        for selection in artifacts {
+            updates.push(self.prepared_update(&selection)?);
         }
         UpdateBatch::new(&self.rtc_model.snapshot(), updates)
     }

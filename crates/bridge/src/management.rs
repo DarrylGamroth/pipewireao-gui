@@ -7,7 +7,7 @@ use crate::{
 #[cfg(test)]
 use pipewireao_gui::management;
 use pipewireao_gui::{
-    artifact::{ArtifactPreview, CatalogSelection, ParameterBinding, validate_catalog_binding},
+    artifact::{CatalogSelection, ParameterBinding},
     configuration::{CatalogArtifact, CatalogPage},
     management::{Action, ErrorKind, Event, PreparedToken, Request, Response},
     operator_view::OperatorViewDocument,
@@ -19,7 +19,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::Read,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -751,31 +750,12 @@ impl ManagementSession {
                 context,
             } => {
                 self.bound_context(&context.fence, Some(&selection.binding))?;
-                let artifact: CatalogArtifact =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                if artifact.id != selection.id {
-                    return Err("Owner returned a different artifact identity".into());
-                }
-                validate_catalog_binding(&artifact, &value, &selection.binding, &context.label)?;
-                let path = value
-                    .get("prepared_path")
-                    .and_then(Value::as_str)
-                    .ok_or("Owner omitted immutable materialization")?;
-                let preview = ArtifactPreview {
-                    file: format!("{} · {}", artifact.label(), artifact.id),
-                    dataset: "Stored artifact".into(),
-                    source_type: "Float32".into(),
-                    shape: selection.binding.shape.clone(),
-                    units: selection.binding.units.clone(),
-                    attributes: BTreeMap::from([
-                        ("Artifact ID".into(), artifact.id),
-                        ("Content OID".into(), artifact.content_oid),
-                        ("Commit OID".into(), artifact.commit_oid),
-                        ("Object format".into(), artifact.object_format),
-                    ]),
-                };
-                let mut job =
-                    ArtifactJob::catalog(PathBuf::from(path), selection.binding.clone(), preview)?;
+                let mut job = ArtifactJob::prepare_catalog_response(
+                    value,
+                    &selection.id,
+                    selection.binding.clone(),
+                    &context.label,
+                )?;
                 job.join_on_drop();
                 self.pending = Some(Pending::Artifact {
                     id,

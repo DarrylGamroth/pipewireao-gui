@@ -1,11 +1,6 @@
-use std::path::PathBuf;
-
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    artifact::{
-        ArtifactPreview, ParameterBinding, catalog_matches_parameter,
-        catalog_registration_arguments, validate_catalog_binding,
-    },
+    artifact::{ParameterBinding, catalog_matches_parameter, catalog_registration_arguments},
     configuration::{CatalogArtifact, CatalogPage},
     rtc::RtcSnapshot,
 };
@@ -250,28 +245,11 @@ impl ArtifactPicker {
                 self.fetch(artifact.id)?;
             }
             Phase::Fetching(id) => {
-                let artifact: CatalogArtifact =
-                    serde_json::from_value(result.clone()).map_err(|e| e.to_string())?;
-                if artifact.id != *id {
-                    return Err("Owner returned a different artifact identity".into());
-                }
-                validate_catalog_binding(&artifact, &result, &self.binding, &self.label)?;
-                let path = result
-                    .get("prepared_path")
-                    .and_then(Value::as_str)
-                    .ok_or("Owner omitted prepared payload")?;
-                let preview = ArtifactPreview {
-                    file: artifact.label().to_owned(),
-                    dataset: artifact.id.clone(),
-                    source_type: "Float32".into(),
-                    shape: self.binding.shape.clone(),
-                    units: self.binding.units.clone(),
-                    attributes: Default::default(),
-                };
-                self.phase = Phase::Preparing(ArtifactJob::catalog(
-                    PathBuf::from(path),
+                self.phase = Phase::Preparing(ArtifactJob::prepare_catalog_response(
+                    result,
+                    id,
                     self.binding.clone(),
-                    preview,
+                    &self.label,
                 )?);
             }
             _ => return Err("Unexpected catalog response".into()),

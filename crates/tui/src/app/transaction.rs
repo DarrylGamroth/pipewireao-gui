@@ -1,13 +1,14 @@
 mod artifacts;
 
 pub use artifacts::{ArtifactPicker, StagedArtifact};
+use pipewireao_gui_native::rtc_session::PreparedUpdate;
 
 use super::*;
 use pipewireao_gui::{
     artifact::ParameterBinding,
     client::{NodeIdentity, PropertyValue},
     property_editor::observed_rtc_control,
-    rtc::{UpdateBatch, UpdateProgress},
+    rtc::{UpdateBatch, UpdateProgress, transaction_graph},
 };
 
 #[derive(Default)]
@@ -43,13 +44,8 @@ pub enum TransactionRow<'a> {
 }
 
 pub(super) struct TransactionBatch {
-    updates: UpdateBatch<Update>,
+    updates: UpdateBatch<PreparedUpdate>,
     scalar: Option<(String, BTreeMap<String, RtcScalar>)>,
-}
-
-enum Update {
-    Scalar(RtcCommand),
-    Artifact(StagedArtifact),
 }
 
 impl TransactionBatch {
@@ -367,7 +363,7 @@ impl App {
                 .contains(&artifact.prepared.binding)
     }
 
-    pub(super) fn begin_transaction_batch(&mut self, mut submission: Submission) {
+    pub(super) fn begin_transaction_batch(&mut self, submission: Submission) {
         let result = (|| {
             if !self.matches()
                 || submission.artifacts.iter().any(|artifact| {
@@ -382,6 +378,13 @@ impl App {
             } else {
                 None
             };
+            transaction_graph(
+                scalar.as_ref(),
+                submission
+                    .artifacts
+                    .iter()
+                    .map(|artifact| &artifact.prepared.binding),
+            )?;
             Ok(scalar)
         })();
         let scalar = match result {
@@ -398,8 +401,13 @@ impl App {
         });
         let updates = scalar
             .into_iter()
-            .map(Update::Scalar)
-            .chain(submission.artifacts.drain(..).map(Update::Artifact))
+            .map(PreparedUpdate::scalar)
+            .chain(
+                submission
+                    .artifacts
+                    .iter()
+                    .map(|artifact| PreparedUpdate::artifact(&artifact.prepared)),
+            )
             .collect();
         match UpdateBatch::new(self.rtc.snapshot_ref(), updates) {
             Ok(updates) => {
@@ -440,20 +448,17 @@ impl App {
                     self.error(updates.stopped_status("RTC graph binding changed"));
                     return true;
                 }
-                let (command, file) =
-                    match updates.next_update().expect("ready batch has an update") {
-                        Update::Scalar(command) => (command.clone(), None),
-                        Update::Artifact(artifact) if self.artifact_binding_current(artifact) => (
-                            artifact.prepared.command(),
-                            Some(artifact.prepared.file.clone()),
-                        ),
-                        Update::Artifact(_) => {
-                            self.error(updates.stopped_status("RTC parameter declaration changed"));
-                            return true;
-                        }
-                    };
+                let update = updates.next_update().expect("ready batch has an update");
+                if update
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| !self.transaction_parameters().contains(binding))
+                {
+                    self.error(updates.stopped_status("RTC parameter declaration changed"));
+                    return true;
+                }
                 match self
-                    .submit_with_artifact(command, file, false)
+                    .submit_with_artifact(update.command.clone(), update.file.clone(), false)
                     .and_then(|request| updates.mark_submitted(&request))
                 {
                     Ok(()) => {

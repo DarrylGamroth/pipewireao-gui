@@ -13,7 +13,10 @@ use std::{
 };
 
 use crate::artifact_reader::{ArtifactDataset, reader_for};
-use pipewireao_gui::artifact::{ArrayLayout, ArtifactPreview, ParameterBinding};
+use pipewireao_gui::{
+    artifact::{ArrayLayout, ArtifactPreview, ParameterBinding, validate_catalog_binding},
+    configuration::CatalogArtifact,
+};
 #[path = "artifact_staging.rs"]
 mod staging;
 pub use staging::{StagedFile, stage_parameter_command, stage_parameter_values};
@@ -109,6 +112,39 @@ impl ArtifactJob {
             prepare(&path, dataset, binding)
                 .map(|candidate| ImportResult::Prepared(Box::new(candidate)))
         })
+    }
+
+    /// Check the returned identity and declaration before opening an owner-prepared payload.
+    pub fn prepare_catalog_response(
+        result: serde_json::Value,
+        id: &str,
+        binding: ParameterBinding,
+        session_label: &str,
+    ) -> Result<Self, String> {
+        let artifact: CatalogArtifact =
+            serde_json::from_value(result.clone()).map_err(|error| error.to_string())?;
+        if artifact.id != id {
+            return Err("Owner returned a different artifact identity".into());
+        }
+        validate_catalog_binding(&artifact, &result, &binding, session_label)?;
+        let path = result
+            .get("prepared_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Owner omitted prepared payload")?;
+        let preview = ArtifactPreview {
+            file: format!("{} · {}", artifact.label(), artifact.id),
+            dataset: "Stored artifact".into(),
+            source_type: "Float32".into(),
+            shape: binding.shape.clone(),
+            units: binding.units.clone(),
+            attributes: std::collections::BTreeMap::from([
+                ("Artifact ID".into(), artifact.id),
+                ("Content OID".into(), artifact.content_oid),
+                ("Commit OID".into(), artifact.commit_oid),
+                ("Object format".into(), artifact.object_format),
+            ]),
+        };
+        Self::catalog(PathBuf::from(path), binding, preview)
     }
 
     /// Validate the owner's persistent immutable materialization off the UI thread.

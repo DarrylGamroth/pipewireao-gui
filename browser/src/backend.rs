@@ -647,26 +647,12 @@ impl ManagementState {
             return Err("Wait for the active transaction".into());
         }
         let current = fence(app).ok_or("Verify the RTC before submitting")?;
-        let mut updates = Vec::new();
-        let mut graph = None;
-        if let Some(command) = properties {
-            let RtcCommand::PropertiesSet {
-                graph: ref name, ..
-            } = command
-            else {
-                return Err("Expected scalar properties".into());
-            };
-            graph = Some(name.clone());
-            updates.push(Update::Scalar(command));
-        }
+        pipewireao_gui::rtc::transaction_graph(
+            properties.as_ref(),
+            artifacts.iter().map(|selection| &selection.binding),
+        )?;
+        let mut updates: Vec<_> = properties.into_iter().map(Update::Scalar).collect();
         for selection in artifacts {
-            if graph
-                .as_ref()
-                .is_some_and(|graph| graph != &selection.binding.graph)
-            {
-                return Err("A transaction must select one graph".into());
-            }
-            graph = Some(selection.binding.graph.clone());
             let prepared = self
                 .prepared
                 .iter()

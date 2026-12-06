@@ -2,6 +2,35 @@
 use super::{RtcLastOutcome, RtcRequest, RtcSnapshot};
 use std::collections::VecDeque;
 
+/// Require one graph, a nonempty scalar operation when present, and distinct artifact targets.
+pub fn transaction_graph<'a>(
+    scalar: Option<&'a super::RtcCommand>,
+    artifacts: impl IntoIterator<Item = &'a crate::artifact::ParameterBinding>,
+) -> Result<&'a str, String> {
+    let mut graph = match scalar {
+        Some(super::RtcCommand::PropertiesSet { graph, values }) if !values.is_empty() => {
+            Some(graph.as_str())
+        }
+        Some(super::RtcCommand::PropertiesSet { .. }) => {
+            return Err("The scalar transaction is empty".into());
+        }
+        Some(_) => return Err("Expected a scalar property update".into()),
+        None => None,
+    };
+    let mut targets = std::collections::BTreeSet::new();
+    for binding in artifacts {
+        if graph.is_some_and(|graph| graph != binding.graph) || !targets.insert(&binding.parameter)
+        {
+            return Err("A transaction requires one graph and unique parameter targets".into());
+        }
+        if targets.len() > 64 {
+            return Err("At most 64 parameter targets may be staged".into());
+        }
+        graph = Some(&binding.graph);
+    }
+    graph.ok_or_else(|| "Stage at least one update operation".into())
+}
+
 /// Ordered, bounded submissions; the host owns transport and resource preparation.
 pub struct UpdateBatch<T> {
     generation: u64,
@@ -277,6 +306,42 @@ mod tests {
             result,
         });
     }
+    #[test]
+    fn transaction_targets_must_be_distinct_and_belong_to_one_graph() {
+        use crate::artifact::{ArrayLayout, ParameterBinding};
+        use crate::rtc::{RtcCommand, RtcScalar};
+
+        let binding = |graph: &str, parameter: &str| ParameterBinding {
+            title: parameter.into(),
+            graph: graph.into(),
+            parameter: parameter.into(),
+            shape: vec![1],
+            layout: ArrayLayout::RowMajor,
+            schema: String::new(),
+            units: None,
+        };
+        let a = binding("filter", "calibration");
+        let b = binding("filter", "reference");
+        let foreign = binding("other", "offset");
+        let scalar = RtcCommand::PropertiesSet {
+            graph: "filter".into(),
+            values: [("loop:gain".into(), RtcScalar::Int(1))].into(),
+        };
+        assert_eq!(
+            transaction_graph(Some(&scalar), [&a, &b]).unwrap(),
+            "filter"
+        );
+        assert_eq!(transaction_graph(None, [&a]).unwrap(), "filter");
+        assert!(transaction_graph(Some(&scalar), [&foreign]).is_err());
+        assert!(transaction_graph(None, [&a, &a]).is_err());
+        assert!(transaction_graph(Some(&RtcCommand::Status), [&a]).is_err());
+        assert!(transaction_graph(None, []).is_err());
+        let many = (0..65)
+            .map(|index| binding("filter", &index.to_string()))
+            .collect::<Vec<_>>();
+        assert!(transaction_graph(Some(&scalar), &many).is_err());
+    }
+
     #[test]
     fn mixed_sequence_preserves_order_and_advances_on_acknowledgement_not_adoption() {
         let mut snapshot = snapshot();
