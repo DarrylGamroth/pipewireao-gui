@@ -186,14 +186,11 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
 
     model.reduce_event(group(frames.to_vec()));
     let screen = render(&mut wfs, model.snapshot());
-    for text in [
-        "(2, 0)",
-        "2.50000e-1",
-        "-5.00000e-1",
-        "1.60000e3",
-        "Yes",
-        "No",
-    ] {
+    let slope_columns = format!(
+        "{:<14} {:<12} {:<12}",
+        "(2, 0)", " 2.50000e-1", "-5.00000e-1"
+    );
+    for text in [&slope_columns, "1.60000e3", "Yes", "No"] {
         assert!(screen.contains(text), "missing {text}");
     }
     wfs.move_row(true);
@@ -218,7 +215,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     let readout = render(&mut wfs, model.snapshot());
     for line in [
         "Subaperture  1 / 2",
-        "Slope X      0.25000",
+        "Slope X       0.25000",
         "Slope Y      -0.50000",
         "Flux         1600.000",
         "Slopes (detector pixel)",

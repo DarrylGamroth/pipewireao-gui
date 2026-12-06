@@ -391,8 +391,8 @@ impl Wfs {
                     Row::new(vec![
                         (index + 1).to_string(),
                         format!("({column}, {row})"),
-                        number(slope.map(|v| v[0])),
-                        number(slope.map(|v| v[1])),
+                        slope_number(slope.map(|v| v[0]), true),
+                        slope_number(slope.map(|v| v[1]), true),
                         number(sample.and_then(|s| s.flux)),
                         sample
                             .map_or("—", |s| if s.valid { "Yes" } else { "No" })
@@ -462,6 +462,18 @@ fn step(index: usize, forward: bool) -> usize {
         index.saturating_add(1)
     } else {
         index.saturating_sub(1)
+    }
+}
+
+fn slope_number(value: Option<f32>, scientific: bool) -> String {
+    let Some(value) = value else {
+        return "—".into();
+    };
+    let sign = if value.is_sign_negative() { "" } else { " " };
+    if scientific {
+        format!("{sign}{value:.5e}")
+    } else {
+        format!("{sign}{value:.5}")
     }
 }
 

@@ -48,10 +48,7 @@ pub(super) fn draw(
     });
     if let Some(&[row, column]) = layout.subaperture_origins.get(selected) {
         let values = samples.and_then(|rows| rows.get(selected));
-        let [slope_x, slope_y] = values.and_then(|sample| sample.slope).map_or_else(
-            || ["—".into(), "—".into()],
-            |slopes| slopes.map(|slope| format!("{slope:.5}")),
-        );
+        let slopes = values.and_then(|sample| sample.slope);
         let flux = values
             .and_then(|sample| sample.flux)
             .map_or_else(|| "—".into(), |value| format!("{value:.3}"));
@@ -62,8 +59,8 @@ pub(super) fn draw(
                 format!("{} / {}", selected + 1, layout.subaperture_origins.len()),
             ),
             ("Origin", format!("({column}, {row})")),
-            ("Slope X", slope_x),
-            ("Slope Y", slope_y),
+            ("Slope X", super::slope_number(slopes.map(|s| s[0]), false)),
+            ("Slope Y", super::slope_number(slopes.map(|s| s[1]), false)),
             ("Flux", flux),
             ("Valid", valid.into()),
         ]);
