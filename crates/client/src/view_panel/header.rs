@@ -3,8 +3,8 @@
 use super::{
     DeformableMirrorValues, ViewPanel, ViewState,
     layout::{
-        AWAITING_DATA, DATA_AVAILABLE, DATA_STALE, DATA_UNAVAILABLE, settings_value,
-        show_settings_grid,
+        AWAITING_DATA, DATA_AVAILABLE, DATA_INCOMPATIBLE, DATA_STALE, DATA_UNAVAILABLE,
+        settings_value, show_settings_grid,
     },
 };
 use crate::settings_search::Section;
@@ -207,6 +207,7 @@ impl ViewPanel {
             AWAITING_DATA
                 | DATA_AVAILABLE
                 | DATA_UNAVAILABLE
+                | DATA_INCOMPATIBLE
                 | "PipeWire disconnected"
                 | "PipeWire connecting"
                 | "native observation unavailable in preview"

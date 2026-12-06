@@ -29,7 +29,7 @@ use super::{
     finite_panel_extent,
     header::PanelDetails,
     layout::{
-        DATA_UNAVAILABLE, PanelArea, PanelContent, paint_awaiting_data, settings_checkbox,
+        DATA_UNAVAILABLE, PanelArea, PanelContent, paint_data_status, settings_checkbox,
         settings_value, show_panel_content, show_settings_grid,
     },
 };
@@ -731,7 +731,7 @@ impl TimeSeriesPanel {
                             }
                             Some(IndicatorState::Stale) => ("Stale", ui.visuals().warn_fg_color),
                             None => {
-                                paint_awaiting_data(ui, canvas, 4.0);
+                                paint_data_status(ui, canvas, 4.0, DATA_UNAVAILABLE);
                                 return;
                             }
                         };

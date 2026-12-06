@@ -2,12 +2,13 @@ use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec},
-    view_panel::{WfsReadout, WfsSamples},
+    view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples},
 };
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
+    text::Line,
     widgets::{Block, Paragraph, Row, Table, TableState},
 };
 
@@ -350,12 +351,24 @@ impl Wfs {
         let content = area;
         let block = Block::bordered().title(&*sensor.title);
         let Some(readout) = &sensor.readout else {
-            frame.render_widget(Paragraph::new("Data unavailable").block(block), content);
+            frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;
+        };
+        let samples = readout.samples(snapshot, &sensor.id);
+        let block = if samples.is_none() {
+            block.title_top(
+                Line::from(format!(
+                    "{} · Geometry only",
+                    readout.missing_samples_status(snapshot)
+                ))
+                .dim()
+                .right_aligned(),
+            )
+        } else {
+            block
         };
         let inner = block.inner(content);
         frame.render_widget(block, content);
-        let samples = readout.samples(snapshot, &sensor.id);
         if !self.show_table
             && let Some(layout) = readout.shack_hartmann_layout()
         {

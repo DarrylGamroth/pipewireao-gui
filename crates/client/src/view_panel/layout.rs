@@ -19,8 +19,8 @@ const MINIMUM_STACKED_SETTINGS_HEIGHT: f32 = 120.0;
 const MAXIMUM_STACKED_SETTINGS_HEIGHT: f32 = 260.0;
 const READOUT_CONTENT_WIDTH: f32 = 104.0;
 
-pub(crate) const AWAITING_DATA: &str = "Awaiting data";
-pub(crate) const DATA_UNAVAILABLE: &str = "Data unavailable";
+pub const AWAITING_DATA: &str = "Awaiting data";
+pub const DATA_UNAVAILABLE: &str = "Data unavailable";
 pub(crate) const DATA_AVAILABLE: &str = "Data available";
 pub(crate) const DATA_STALE: &str = "Data stale";
 pub(crate) const DATA_INCOMPATIBLE: &str = "Incompatible data";
@@ -383,14 +383,19 @@ pub(crate) fn show_panel_header(
     .response
 }
 
-/// Paint the shared empty-data message inside a caller-owned canvas.
-pub(crate) fn paint_awaiting_data(ui: &egui::Ui, canvas: egui::Rect, corner_radius: f32) {
+/// Paint a data status inside a caller-owned canvas.
+pub(crate) fn paint_data_status(
+    ui: &egui::Ui,
+    canvas: egui::Rect,
+    corner_radius: f32,
+    status: &str,
+) {
     ui.painter()
         .rect_filled(canvas, corner_radius, ui.visuals().extreme_bg_color);
     ui.painter().text(
         canvas.center(),
         egui::Align2::CENTER_CENTER,
-        DATA_UNAVAILABLE,
+        status,
         egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );

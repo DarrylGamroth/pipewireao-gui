@@ -712,7 +712,7 @@ pub(super) fn show_unavailable_content(
                     finite_panel_extent(available.y, 380.0).clamp(1.0, 620.0),
                 );
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                super::layout::paint_awaiting_data(ui, rect, 4.0);
+                super::layout::paint_data_status(ui, rect, 4.0, super::DATA_UNAVAILABLE);
             }
             super::layout::PanelArea::Settings => {
                 if let Some(diagnostic) = diagnostic {

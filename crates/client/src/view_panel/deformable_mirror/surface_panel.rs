@@ -19,7 +19,7 @@ use crate::settings_search::Section;
 use crate::view_panel::{
     PanelContent, finite_panel_extent, hover,
     layout::{
-        PanelArea, measurement_checkboxes, paint_awaiting_data, readout_block_height,
+        PanelArea, measurement_checkboxes, paint_data_status, readout_block_height,
         settings_checkbox, settings_checkbox_enabled, show_panel_content, show_readouts,
         show_settings_grid,
     },
@@ -518,8 +518,7 @@ impl SurfacePanel {
         } = data
             && !native.has_sample()
         {
-            paint_awaiting_data(ui, canvas, 4.0);
-            response.on_hover_text(native.status());
+            paint_data_status(ui, canvas, 4.0, native.status());
             return;
         }
 
@@ -2118,12 +2117,9 @@ mod tests {
                 size,
             );
             assert_eq!(canvas_rect(&absent), expected, "sample loss changed canvas");
-            assert!(
-                absent
-                    .shapes
-                    .iter()
-                    .any(|shape| text_position(&shape.shape, DATA_UNAVAILABLE).is_some())
-            );
+            assert!(absent.shapes.iter().any(|shape| {
+                text_position(&shape.shape, crate::view_panel::AWAITING_DATA).is_some()
+            }));
             let recovered = frame_at_size(
                 &context,
                 &mut panel,

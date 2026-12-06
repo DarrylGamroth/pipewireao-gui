@@ -162,7 +162,12 @@ impl DeformableMirrorPanel {
                         crate::view_panel::finite_panel_extent(available.y, 620.0),
                     );
                     let (canvas, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    crate::view_panel::layout::paint_awaiting_data(ui, canvas, 4.0);
+                    crate::view_panel::layout::paint_data_status(
+                        ui,
+                        canvas,
+                        4.0,
+                        crate::view_panel::DATA_UNAVAILABLE,
+                    );
                 } else {
                     details.show(ui);
                 }

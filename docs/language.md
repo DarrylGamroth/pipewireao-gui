@@ -80,10 +80,11 @@ fields use the shared grid and normal body font.
 
 ## Panel states and formatting
 
-Use **Awaiting data** once, centered in an empty scientific display. Pixel,
-SHWFS, video and DM displays share its painter and normal body font. The
-configured panel title and Metadata already identify the product and source;
-do not repeat transport negotiation or product names in the empty-state label.
+Use **Awaiting data** when the sources are present and the display is waiting
+for a usable sample. Use **Data unavailable** when no source is available to the
+panel. Draw the message once. In the TUI, add **Geometry only** when a WFS panel
+can show the instrument layout while its measurements are missing. The configured
+panel title and Metadata identify the product and source.
 An available sample needs no additional Live or observation-established label.
 Keep stale data, incompatible data, connection failures and control outcomes
 distinct and visible where relevant. These presentation rules do not rename
@@ -91,11 +92,12 @@ native observation states or change scientific admission.
 
 | Identifier / label | Meaning | Authority / scope |
 | --- | --- | --- |
-| `AWAITING_DATA` / Awaiting data | Expected scientific data has not been admitted for display | Operator-requested generic empty state; private GUI presentation |
+| `AWAITING_DATA` / Awaiting data | The sources are present and no usable sample is ready | Shared panel presentation |
+| `DATA_UNAVAILABLE` / Data unavailable | No source is available for the display | Shared panel presentation |
 | `DATA_AVAILABLE` / Data available | Presentation status for admitted owned data; healthy header text is omitted | Existing sample availability; private GUI presentation |
 | `DATA_STALE` / Data stale | Existing observation is stale | Existing `ObservationState::Stale`; private GUI presentation |
 | `DATA_INCOMPATIBLE` / Incompatible data | Scientific sample validation failed | Existing scientific validation; private GUI presentation |
-| `paint_awaiting_data` | Shared empty-canvas background and centered body text; caller owns geometry | Existing panel layout/rendering boundary |
+| `paint_data_status` | Shared empty-canvas background and centered body text; caller owns geometry | Existing panel layout/rendering boundary |
 
 Use normal body text and the shared Settings table for session counts and
 metadata. DM footers show numeric readouts, without derived actuator utilization

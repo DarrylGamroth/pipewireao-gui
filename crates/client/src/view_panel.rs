@@ -25,8 +25,8 @@ pub use deformable_mirror::{
     OBSERVED_OFFSET_LABEL,
 };
 pub use layout::{
-    PanelArea, PanelContent, SettingsLayout, ShelfArea, ShelfLayout, ShelfOptions,
-    ShelfOrientation, ShelfSide,
+    AWAITING_DATA, DATA_UNAVAILABLE, PanelArea, PanelContent, SettingsLayout, ShelfArea,
+    ShelfLayout, ShelfOptions, ShelfOrientation, ShelfSide,
 };
 pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};
 pub use rtc_graph_controls::RtcGraphControlsPanel;

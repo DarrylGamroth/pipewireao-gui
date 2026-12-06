@@ -222,7 +222,8 @@ impl FitsInspectionPanel {
                     }
                 });
             }
-            self.display.show_waiting(ui);
+            self.display
+                .show_waiting(ui, crate::view_panel::DATA_UNAVAILABLE);
         }
     }
 

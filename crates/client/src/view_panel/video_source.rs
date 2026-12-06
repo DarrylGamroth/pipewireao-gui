@@ -270,7 +270,12 @@ impl VideoSourcePanel {
                             )
                             .err();
                     } else {
-                        self.display.show_waiting(ui);
+                        let status = if self.selected_source.is_some() {
+                            super::AWAITING_DATA
+                        } else {
+                            super::DATA_UNAVAILABLE
+                        };
+                        self.display.show_waiting(ui, status);
                     }
                 }
                 PanelArea::Settings => {

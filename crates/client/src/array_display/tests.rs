@@ -577,7 +577,7 @@ fn settings_remain_usable_while_waiting_without_resetting_presentation() {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             },
-            |ui| display.show_waiting(ui),
+            |ui| display.show_waiting(ui, crate::view_panel::DATA_UNAVAILABLE),
         );
         assert_eq!(
             rendered_text_positions(&output, "Data unavailable").len(),

@@ -23,7 +23,9 @@ fn all_wrapped_readouts_fit_without_a_hover_scrollbar() {
                 )),
                 ..Default::default()
             };
-            let output = context.run_test_ui(input.clone(), |ui| display.show_waiting(ui));
+            let output = context.run_test_ui(input.clone(), |ui| {
+                display.show_waiting(ui, crate::view_panel::DATA_UNAVAILABLE)
+            });
             let mut hovered = None;
             let mut values = 0;
             for shape in &output.shapes {
@@ -45,7 +47,9 @@ fn all_wrapped_readouts_fit_without_a_hover_scrollbar() {
             input
                 .events
                 .push(egui::Event::PointerMoved(hovered.unwrap()));
-            let output = context.run_test_ui(input, |ui| display.show_waiting(ui));
+            let output = context.run_test_ui(input, |ui| {
+                display.show_waiting(ui, crate::view_panel::DATA_UNAVAILABLE)
+            });
             assert!(
                 !output.shapes.iter().any(|shape| {
                     matches!(&shape.shape, egui::Shape::Rect(rect)
@@ -81,7 +85,7 @@ fn empty_selection_reserves_no_footer_for_waiting_or_image() {
                 );
                 assert_eq!(display_canvas_size(ui, None), available);
                 if waiting {
-                    display.show_waiting(ui);
+                    display.show_waiting(ui, crate::view_panel::DATA_UNAVAILABLE);
                 } else {
                     display.show(ui, &frame, false).unwrap();
                 }

@@ -2066,7 +2066,7 @@ fn native_dm_products_request_and_release_only_the_selected_panel_observation() 
     assert!(!panel.supports_preview());
     assert_eq!(
         panel.native_dm_status(DeformableMirrorValues::Applied),
-        Some(crate::view_panel::layout::AWAITING_DATA)
+        Some(crate::view_panel::DATA_UNAVAILABLE)
     );
     let snapshot = ClientSnapshot {
         connection_status: ConnectionStatus::Connected,
