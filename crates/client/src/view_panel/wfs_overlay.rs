@@ -11,15 +11,15 @@ use super::{
     image_region::image_coordinate_at,
     layout::{measurement_checkboxes, settings_checkbox, show_readouts, show_settings_grid},
     shack_hartmann::{
-        ShackHartmannMeasurement, ShackHartmannPresentation,
+        ShackHartmannFluxScale, ShackHartmannMeasurement, ShackHartmannPresentation,
         fixture::ShackHartmannFixture,
         input::ShackHartmannData,
-        render::{image_canvas, paint_overlays, subaperture_at},
+        render::{flux_scale, image_canvas, paint_overlays, subaperture_at},
     },
 };
 use crate::settings_search::Section;
 use crate::{
-    array_display::{ScalarFrame, Viewport},
+    array_display::{AdditionalScale, DisplayLevels, ScalarFrame, Viewport},
     operator_view::OverlaySpec,
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,7 @@ pub(super) struct WfsOverlay {
     presentation: WfsOverlayPresentation,
     preview: bool,
     native: Option<native::NativeShackHartmannData>,
+    flux_drag_start: std::cell::Cell<Option<(f64, f64)>>,
     native_pyramid: Option<pyramid::native::NativePyramidData>,
 }
 
@@ -106,6 +107,7 @@ impl WfsOverlay {
             model,
             presentation,
             preview: false,
+            flux_drag_start: std::cell::Cell::new(None),
         }
     }
 
@@ -121,6 +123,7 @@ impl WfsOverlay {
     }
 
     pub(super) fn restore(&mut self, presentation: &WfsOverlayPresentation) {
+        self.flux_drag_start.set(None);
         match (&self.spec, presentation) {
             (
                 OverlaySpec::ShackHartmannWavefrontSensor(_),
@@ -275,6 +278,44 @@ impl WfsOverlay {
         }
     }
 
+    pub(super) fn flux_colorbar(&self, frame: &dyn ScalarFrame) -> Option<AdditionalScale<'_>> {
+        let WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) = &self.presentation
+        else {
+            return None;
+        };
+        if !layers.show_flux {
+            return None;
+        }
+        let (scale, units) = if frame.node_identity().is_some() {
+            let native = self.native.as_ref()?;
+            (
+                native.input(frame).and_then(|data| flux_scale(&data)),
+                native.units().map(|(_, flux)| flux),
+            )
+        } else {
+            let WfsFixture::ShackHartmann(fixture) =
+                self.registered_fixture([frame.columns(), frame.rows()])?
+            else {
+                return None;
+            };
+            (flux_scale(fixture), None)
+        };
+        Some(AdditionalScale {
+            automatic_levels: scale.map(|scale| DisplayLevels {
+                black: scale.low,
+                white: scale.high,
+            }),
+            levels: &layers.flux_levels,
+            drag_start: &self.flux_drag_start,
+            color: |value| {
+                let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(value) / 255.0);
+                egui::Color32::from_rgb(red, green, blue)
+            },
+            title: "Subaperture flux",
+            units,
+        })
+    }
+
     pub(super) fn paint(
         &self,
         ui: &egui::Ui,
@@ -362,6 +403,7 @@ impl WfsOverlay {
         }
     }
     pub(super) fn hide(&mut self, view_id: &str, intents: &mut Vec<crate::client::ClientIntent>) {
+        self.flux_drag_start.set(None);
         if let Some(native) = &mut self.native {
             native.hide(view_id, intents);
         }
@@ -767,6 +809,10 @@ mod tests {
         let mut storage = Storage::default();
         let mut shack_hartmann = ShackHartmannPresentation::new(true);
         shack_hartmann.measurements = vec![ShackHartmannMeasurement::MeanFlux];
+        shack_hartmann.flux_levels.set(Some(DisplayLevels {
+            black: 4.0,
+            white: 10.0,
+        }));
         let mut pyramid = pyramid::PyramidPresentation::new(None);
         pyramid.measurements.clear();
         for presentation in [

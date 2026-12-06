@@ -2004,6 +2004,100 @@ fn external_colorbar_keeps_drag_and_double_click_reset() {
 }
 
 #[test]
+fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
+    let context = egui::Context::default();
+    let frame = gray8(2, 2, vec![20, 80, 140, 200]);
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    let automatic = DisplayLevels {
+        black: 100.0,
+        white: 200.0,
+    };
+    let flux_levels = Cell::new(None);
+    let drag_start = Cell::new(None);
+    let show = |display: &mut ArrayDisplay, events| {
+        context.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                display
+                    .show_with_readouts(
+                        ui,
+                        &frame,
+                        true,
+                        &[],
+                        Some(AdditionalScale {
+                            automatic_levels: Some(automatic),
+                            levels: &flux_levels,
+                            drag_start: &drag_start,
+                            color: |_| egui::Color32::BLUE,
+                            title: "Subaperture flux",
+                            units: Some("ADU"),
+                        }),
+                        |_| {},
+                    )
+                    .unwrap();
+            },
+        )
+    };
+    let painted = show(&mut display, vec![]);
+    let detector_levels = (display.black, display.white);
+    let mut bars: Vec<_> = painted
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() == 512 => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .collect();
+    bars.sort_by(|first, second| first.left().total_cmp(&second.left()));
+    assert_eq!(bars.len(), 2);
+    assert!((0.0..=4.0).contains(&(bars[1].left() - bars[0].right())));
+
+    let start = bars[1].center();
+    let mouse = egui::PointerButton::Primary;
+    let at = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: mouse,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let span = |levels: DisplayLevels| levels.white - levels.black;
+    for delta in [egui::vec2(0.0, 30.0), egui::vec2(30.0, 0.0)] {
+        let before = flux_levels.get().unwrap_or(automatic);
+        show(
+            &mut display,
+            vec![egui::Event::PointerMoved(start), at(start, true)],
+        );
+        show(&mut display, vec![egui::Event::PointerMoved(start + delta)]);
+        show(&mut display, vec![at(start + delta, false)]);
+        let after = flux_levels.get().expect("manual flux levels");
+        if delta.y > 0.0 {
+            assert!(after.black > before.black);
+            assert!((span(after) - span(before)).abs() < 1e-8);
+        } else {
+            assert!(span(after) < span(before));
+            assert!(
+                (after.black.midpoint(after.white) - before.black.midpoint(before.white)).abs()
+                    < 1e-8
+            );
+        }
+        assert_eq!((display.black, display.white), detector_levels);
+    }
+    for _ in 0..2 {
+        show(&mut display, pointer_click(start, mouse));
+    }
+    assert!(flux_levels.get().is_none());
+    assert!(drag_start.get().is_none());
+    assert_eq!((display.black, display.white), detector_levels);
+}
+
+#[test]
 fn wide_image_retains_reserved_space_before_measurement_footer() {
     let context = egui::Context::default();
     let frame = gray8(8, 1, vec![10; 8]);

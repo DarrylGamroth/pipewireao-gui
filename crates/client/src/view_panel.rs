@@ -153,6 +153,7 @@ impl PixelPanelContext<'_> {
                 frame,
                 square_pixels,
                 &overlay.summary_labels(),
+                overlay.flux_colorbar(frame),
                 |ui| overlay.show_summary(ui, frame),
             )?
         } else {

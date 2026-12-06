@@ -10,7 +10,7 @@ mod render;
 mod scale;
 mod textures;
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use egui;
 
@@ -21,6 +21,60 @@ use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
 pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport};
 pub(crate) use render::format_level;
+
+pub(crate) struct AdditionalScale<'a> {
+    pub automatic_levels: Option<DisplayLevels>,
+    pub levels: &'a Cell<Option<DisplayLevels>>,
+    pub drag_start: &'a Cell<Option<(f64, f64)>>,
+    pub color: fn(u8) -> egui::Color32,
+    pub title: &'a str,
+    pub units: Option<&'a str>,
+}
+
+const COLORBAR_HELP: &str = "Left drag vertically for brightness and horizontally for contrast. Double-click to reset levels.";
+
+impl AdditionalScale<'_> {
+    fn update(&self, response: &egui::Response) -> Option<DisplayLevels> {
+        if response.double_clicked_by(egui::PointerButton::Primary) {
+            self.levels.set(None);
+            self.drag_start.set(None);
+        }
+        if let Some(levels) = self.levels.get().or(self.automatic_levels) {
+            let mut start = self.drag_start.get();
+            if let Some(((black, white), delta)) =
+                colorbar_drag(response, (levels.black, levels.white), &mut start)
+            {
+                let (black, white) = dragged_levels(black, white, delta, response.rect.height());
+                if black.is_finite() && white.is_finite() && black < white {
+                    self.levels.set(Some(DisplayLevels { black, white }));
+                }
+            }
+            self.drag_start.set(start);
+        }
+        self.levels.get().or(self.automatic_levels)
+    }
+}
+
+fn colorbar_drag(
+    response: &egui::Response,
+    levels: (f64, f64),
+    start: &mut Option<(f64, f64)>,
+) -> Option<((f64, f64), egui::Vec2)> {
+    let primary = egui::PointerButton::Primary;
+    if response.drag_started_by(primary) {
+        *start = Some(levels);
+    }
+    let drag = if response.dragged_by(primary) {
+        start.zip(response.total_drag_delta())
+    } else {
+        None
+    };
+    if response.drag_stopped_by(primary) {
+        *start = None;
+    }
+    drag
+}
+
 use render::*;
 pub use scale::Scale;
 use scale::{
@@ -234,7 +288,7 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
     ) -> Result<Option<DisplayedImage>, String> {
-        self.show_with_readouts(ui, frame, preserve_square_pixels, &[], |_| {})
+        self.show_with_readouts(ui, frame, preserve_square_pixels, &[], None, |_| {})
     }
 
     pub(crate) fn show_with_readouts(
@@ -243,6 +297,7 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
         additional_labels: &[&str],
+        scale: Option<AdditionalScale<'_>>,
         show_additional: impl FnOnce(&mut egui::Ui),
     ) -> Result<Option<DisplayedImage>, String> {
         let max_side = ui.input(|input| input.max_texture_side);
@@ -292,6 +347,7 @@ impl ArrayDisplay {
             full_frame,
             preserve_aspect,
             side_overview,
+            scale.is_some(),
             |ui, width| {
                 let own = self.measurement_footer_height(ui, width);
                 let additional = readout_block_height(ui, width, additional_labels.iter().copied());
@@ -311,6 +367,7 @@ impl ArrayDisplay {
                 &texture,
                 (available, cropped_frame),
                 preserve_aspect,
+                scale,
             )
             .map(|image| (image, canvas))
         })?;
@@ -359,9 +416,16 @@ impl ArrayDisplay {
         texture: &egui::TextureHandle,
         (available, native): (egui::Vec2, egui::Vec2),
         preserve_aspect: bool,
+        scale: Option<AdditionalScale<'_>>,
     ) -> Result<DisplayedImage, String> {
         let vector = frame.is_vector();
-        let mut layout = crate::scalar_viewport::allocate(ui, available, native, preserve_aspect);
+        let mut layout = crate::scalar_viewport::allocate(
+            ui,
+            available,
+            native,
+            preserve_aspect,
+            scale.is_some(),
+        );
         if vector {
             // Horizontal zoom changes the visible samples, so the strip only
             // needs to get shorter when the panel itself runs out of height.
@@ -384,17 +448,47 @@ impl ArrayDisplay {
                 .fit_to_exact_size(layout.canvas.size())
                 .sense(egui::Sense::click_and_drag()),
         );
-        let colorbar_response = ui.interact(
-            layout.colorbar, response.id.with("colorbar"), egui::Sense::click_and_drag(),
-        ).on_hover_text(
-            "Left drag vertically for brightness and horizontally for contrast. Double-click to reset levels.",
-        );
-        crate::scalar_viewport::paint_colorbar(
+        let colorbar_response = ui
+            .interact(
+                layout.colorbar,
+                response.id.with("colorbar"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_text(COLORBAR_HELP);
+        let align = if layout.secondary_colorbar.is_some() {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        };
+        crate::scalar_viewport::paint_colorbar_with(
             ui,
             layout.colorbar,
-            &self.colormap,
             self.normalization.map(|scale| (scale.black, scale.white)),
+            align,
+            |level| crate::colormap::sample(level, &self.colormap),
         );
+
+        if let (Some(rect), Some(scale)) = (layout.secondary_colorbar, scale) {
+            let title = match scale.units {
+                Some(units) => format!("{} ({units})", scale.title),
+                None => scale.title.to_owned(),
+            };
+            let response = ui
+                .interact(
+                    rect,
+                    response.id.with("additional-scale"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_text(format!("{title}\n{COLORBAR_HELP}"));
+            let levels = scale.update(&response);
+            crate::scalar_viewport::paint_colorbar_with(
+                ui,
+                rect,
+                levels.map(|levels| (levels.black, levels.white)),
+                egui::Align::Min,
+                scale.color,
+            );
+        }
 
         if self.update_colorbar(&colorbar_response, frame) {
             self.normalize_levels();
@@ -978,20 +1072,17 @@ impl ArrayDisplay {
         if response.double_clicked_by(egui::PointerButton::Primary) {
             self.reset_levels(frame);
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            self.colorbar_drag_start = Some((self.black, self.white));
-        }
-        if response.dragged_by(egui::PointerButton::Primary)
-            && let Some((black, white)) = self.colorbar_drag_start
-            && let Some(total_delta) = response.total_drag_delta()
-            && let Some(normalization) = Normalization::new(
-                self.scale,
-                black,
-                white,
-                self.linear_threshold,
-                self.power_exponent,
-            )
-        {
+        if let Some(((black, white), total_delta)) = colorbar_drag(
+            response,
+            (self.black, self.white),
+            &mut self.colorbar_drag_start,
+        ) && let Some(normalization) = Normalization::new(
+            self.scale,
+            black,
+            white,
+            self.linear_threshold,
+            self.power_exponent,
+        ) {
             let (black, white) = dragged_levels(
                 normalization.transformed_black,
                 normalization.transformed_white,
@@ -1002,9 +1093,6 @@ impl ArrayDisplay {
             if black.is_finite() && white.is_finite() && black < white {
                 (self.black, self.white) = (black, white);
             }
-        }
-        if response.drag_stopped_by(egui::PointerButton::Primary) {
-            self.colorbar_drag_start = None;
         }
         previous != (self.black, self.white)
     }

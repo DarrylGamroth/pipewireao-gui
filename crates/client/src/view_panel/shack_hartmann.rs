@@ -4,7 +4,11 @@ pub(super) mod fixture;
 pub(super) mod input;
 pub(super) mod render;
 
+use std::cell::Cell;
+
 use serde::{Deserialize, Serialize};
+
+use crate::array_display::DisplayLevels;
 
 /// Existing Shack–Hartmann summary measurements available in each pixel panel.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -111,6 +115,8 @@ pub struct ShackHartmannPresentation {
     pub show_validity: bool,
     pub overlay_opacity: f32,
     pub slope_scale: f32,
+    #[serde(default, skip_serializing_if = "no_flux_levels")]
+    pub(super) flux_levels: Cell<Option<DisplayLevels>>,
     // Older workspaces saved a radius multiplier for flux circles.
     #[serde(default, rename = "flux_scale", skip_serializing)]
     legacy_flux_scale: f32,
@@ -128,6 +134,7 @@ impl ShackHartmannPresentation {
             show_validity: true,
             overlay_opacity: 0.85,
             slope_scale: 1.0,
+            flux_levels: Cell::new(None),
             legacy_flux_scale: 0.0,
             measurements: ShackHartmannMeasurement::all(),
         }
@@ -136,6 +143,10 @@ impl ShackHartmannPresentation {
     pub(super) fn normalized(mut self) -> Self {
         self.overlay_opacity = finite_or(self.overlay_opacity, 0.85).clamp(0.05, 1.0);
         self.slope_scale = finite_or(self.slope_scale, 1.0).clamp(0.1, 8.0);
+        self.flux_levels
+            .set(self.flux_levels.get().filter(|levels| {
+                levels.black.is_finite() && levels.white.is_finite() && levels.black < levels.white
+            }));
         self.legacy_flux_scale = 0.0;
         self
     }
@@ -143,4 +154,8 @@ impl ShackHartmannPresentation {
 
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
+}
+
+fn no_flux_levels(levels: &Cell<Option<DisplayLevels>>) -> bool {
+    levels.get().is_none()
 }
