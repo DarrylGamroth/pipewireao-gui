@@ -1,0 +1,366 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, Paragraph, Row, Table},
+};
+
+use super::draw_actions;
+use crate::{
+    app::{App, ArtifactPicker, Edit, TransactionRow, value_text},
+    mouse::{Button, List as MouseList, MouseTargets},
+};
+
+pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+    let block = Block::bordered().title("RTC transaction");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    if let Some(Edit::Artifact(picker)) = &app.edit {
+        draw_artifact_picker(frame, inner, picker, mouse);
+        return;
+    }
+    if let Some(Edit::TransactionTarget(row)) = &app.edit {
+        draw_transaction_targets(frame, inner, app, *row, mouse);
+        return;
+    }
+    let Some(graph) = app.transaction_graph() else {
+        frame.render_widget(Line::raw("No graph controls configured."), inner);
+        return;
+    };
+    let conflict = app.transaction_conflicts();
+    let [graph_row, table, note, actions] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let [choices, name] =
+        Layout::horizontal([Constraint::Length(9), Constraint::Fill(1)]).areas(graph_row);
+    draw_actions(
+        frame,
+        choices,
+        mouse,
+        [
+            (
+                "<",
+                Button::TransactionGraph(false),
+                app.can_switch_transaction_graph(false),
+            ),
+            (
+                ">",
+                Button::TransactionGraph(true),
+                app.can_switch_transaction_graph(true),
+            ),
+        ],
+    );
+    frame.render_widget(Line::raw(format!("Graph  {graph}")), name);
+
+    let rows = app.transaction_rows();
+    draw_transaction_table(frame, table, app, &rows, mouse);
+    if conflict {
+        let [choice, detail] =
+            Layout::horizontal([Constraint::Length(24), Constraint::Fill(1)]).areas(note);
+        draw_actions(
+            frame,
+            choice,
+            mouse,
+            [(
+                "Keep proposed values",
+                Button::KeepTransactionProposals,
+                app.transaction_is_editable(),
+            )],
+        );
+        frame.render_widget(
+            Line::raw("Observed values changed. Review the transaction.").yellow(),
+            detail,
+        );
+    } else if rows.is_empty() {
+        let message = if !app.graph_matches() {
+            "Attach to the configured RTC to view graph controls."
+        } else if !app.rtc.snapshot_ref().properties.contains_key(graph) {
+            "Waiting for RTC values…"
+        } else {
+            "No pending changes."
+        };
+        frame.render_widget(Line::raw(message).dim(), note);
+    } else if rows
+        .iter()
+        .filter(|row| matches!(row, TransactionRow::Artifact { .. }))
+        .count()
+        + usize::from(
+            rows.iter()
+                .any(|row| matches!(row, TransactionRow::Scalar(_))),
+        )
+        > 1
+    {
+        frame.render_widget(
+            Line::raw("Updates run in sequence and stop on a failed or unknown result.").yellow(),
+            note,
+        );
+    }
+    draw_actions(
+        frame,
+        actions,
+        mouse,
+        [
+            (
+                "Submit transaction",
+                Button::SubmitTransaction,
+                app.transaction_is_editable() && app.transaction_has_drafts() && !conflict,
+            ),
+            (
+                "Discard transaction",
+                Button::DiscardTransaction,
+                app.can_discard_transaction(),
+            ),
+            (
+                "Reload values",
+                Button::ReloadTransaction,
+                app.can_reload_transaction(),
+            ),
+        ],
+    );
+}
+
+const TRANSACTION_COLUMNS: [Constraint; 3] = [
+    Constraint::Fill(2),
+    Constraint::Fill(1),
+    Constraint::Fill(1),
+];
+
+fn draw_transaction_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    rows: &[TransactionRow<'_>],
+    mouse: &mut MouseTargets,
+) {
+    let [values, actions] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(10)]).areas(area);
+    let selected = app.transaction.row.min(rows.len());
+    let visible = usize::from(area.height.saturating_sub(2));
+    let first = selected
+        .min(rows.len())
+        .saturating_sub(visible.saturating_sub(1))
+        .min(rows.len().saturating_sub(visible));
+    let shown = rows.iter().enumerate().skip(first).take(visible);
+    let editable = app.transaction_is_editable();
+    let row_y = |index: usize| values.y + 1 + (index - first) as u16;
+    let entries = shown.clone().map(|(index, row)| {
+        let mut cells = match row {
+            TransactionRow::Scalar(control) => [
+                row.label().into(),
+                control.observed.value_text(),
+                control.proposed.map_or_else(|| "—".into(), value_text),
+            ],
+            TransactionRow::Artifact { binding, proposed } => [
+                binding.title.clone(),
+                "Unobserved".into(),
+                proposed.map_or_else(
+                    || "Select artifact".into(),
+                    |artifact| artifact.prepared.preview.file.clone(),
+                ),
+            ],
+        };
+        if let Some(Edit::Property(input)) = &app.edit
+            && selected == index
+        {
+            cells[2].clone_from(&input.text);
+        }
+        let row = Row::new(cells);
+        if selected == index {
+            row.style(Style::new().reversed())
+        } else {
+            row
+        }
+    });
+    let proposal = app.transaction_proposal();
+    let has_proposal = proposal.is_some();
+    let composer = Row::new(
+        proposal.unwrap_or_else(|| ["Select target".into(), String::new(), String::new()]),
+    );
+    let composer = if selected == rows.len() {
+        composer.style(Style::new().reversed())
+    } else {
+        composer
+    };
+    frame.render_widget(
+        Table::new(entries.chain([composer]), TRANSACTION_COLUMNS)
+            .header(Row::new(["Property", "Observed", "Proposed"]).bold()),
+        values,
+    );
+    if area.height < 2 {
+        return;
+    }
+    let count = shown.clone().count();
+    for (index, _) in shown {
+        let y = row_y(index);
+        draw_actions(
+            frame,
+            Rect::new(actions.x, y, actions.width, 1),
+            mouse,
+            [("- Remove", Button::RemoveTransactionRow(index), editable)],
+        );
+        let [_, _, proposed] = Layout::horizontal(TRANSACTION_COLUMNS)
+            .spacing(1)
+            .areas(Rect::new(values.x, y, values.width, 1));
+        if editable {
+            mouse
+                .buttons
+                .push((proposed, Button::EditTransactionRow(index)));
+        }
+    }
+    mouse.list(
+        Rect::new(values.x, values.y + 1, values.width, count as u16),
+        MouseList::Transaction,
+        first,
+        rows.len(),
+    );
+    let y = values.y + 1 + count as u16;
+    let [target, _, proposed] = Layout::horizontal(TRANSACTION_COLUMNS)
+        .spacing(1)
+        .areas(Rect::new(values.x, y, values.width, 1));
+    if editable {
+        if !app.transaction_targets().is_empty() {
+            mouse
+                .buttons
+                .push((target, Button::ChooseTransactionTarget));
+        }
+        if has_proposal {
+            mouse
+                .buttons
+                .push((proposed, Button::EditTransactionRow(rows.len())));
+        }
+    }
+    draw_actions(
+        frame,
+        Rect::new(actions.x, y, actions.width, 1),
+        mouse,
+        [(
+            "+ Add",
+            Button::AddTransactionProposal,
+            app.can_add_transaction_proposal(),
+        )],
+    );
+}
+
+fn draw_transaction_targets(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    selected: usize,
+    mouse: &mut MouseTargets,
+) {
+    let [title, table] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Line::raw("Select target").bold(), title);
+    let targets = app.transaction_targets();
+    let visible = usize::from(table.height.saturating_sub(1));
+    let first = (selected + 1).saturating_sub(visible);
+    let rows = targets
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .map(|(index, target)| {
+            let (label, kind) = match target {
+                TransactionRow::Scalar(row) => {
+                    let label = row.info.group.as_ref().map_or_else(
+                        || target.label().to_owned(),
+                        |group| format!("{} / {}", group.join(" / "), target.label()),
+                    );
+                    (label, "Scalar")
+                }
+                TransactionRow::Artifact { .. } => (target.label().to_owned(), "Artifact"),
+            };
+            let row = Row::new([label, kind.into()]);
+            if index == selected {
+                row.style(Style::new().reversed())
+            } else {
+                row
+            }
+        });
+    frame.render_widget(
+        Table::new(rows, [Constraint::Fill(1), Constraint::Length(12)])
+            .header(Row::new(["Property", "Type"]).bold()),
+        table,
+    );
+    mouse.list(
+        Rect::new(
+            table.x,
+            table.y + 1,
+            table.width,
+            table.height.saturating_sub(1),
+        ),
+        MouseList::TransactionTargets,
+        first,
+        targets.len(),
+    );
+}
+
+fn draw_artifact_picker(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    picker: &ArtifactPicker,
+    mouse: &mut MouseTargets,
+) {
+    let [target, choices] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Line::raw(picker.binding.title.as_str()).bold(), target);
+    if let Some((path, hdu, entering_path)) = picker.import_fields() {
+        let fields = [
+            ("FITS path", path, entering_path),
+            ("HDU (1-based)", hdu, !entering_path),
+        ];
+        let lines: Vec<_> = fields
+            .into_iter()
+            .map(|(name, value, selected)| {
+                let label = Span::raw(format!("{name:<14}"));
+                let label = if selected { label.reversed() } else { label };
+                Line::from(vec![label, Span::raw(value)])
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), choices);
+        return;
+    }
+    let items = picker.items();
+    if items.is_empty() {
+        frame.render_widget(Line::raw(picker.message()).dim(), choices);
+        return;
+    }
+    let visible = usize::from(choices.height.saturating_sub(1));
+    let first = (picker.row + 1).saturating_sub(visible);
+    let rows = items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .map(|(index, item)| {
+            let row = Row::new([item.label(), item.id.as_str()]);
+            if index == picker.row {
+                row.style(Style::new().reversed())
+            } else {
+                row
+            }
+        });
+    frame.render_widget(
+        Table::new(rows, [Constraint::Fill(1), Constraint::Fill(1)])
+            .header(Row::new(["Artifact", "ID"]).bold()),
+        choices,
+    );
+    mouse.list(
+        Rect::new(
+            choices.x,
+            choices.y + 1,
+            choices.width,
+            choices.height.saturating_sub(1),
+        ),
+        MouseList::TransactionArtifacts,
+        first,
+        items.len(),
+    );
+}

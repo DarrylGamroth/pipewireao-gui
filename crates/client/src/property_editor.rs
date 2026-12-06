@@ -374,7 +374,7 @@ fn edit_finished(ui: &egui::Ui, response: &egui::Response, shape: &PropertyShape
     }
 }
 
-fn property_display_name(info: &PropInfoSnapshot) -> &str {
+pub fn property_display_name(info: &PropInfoSnapshot) -> &str {
     info.display_name.as_deref().unwrap_or(&info.name)
 }
 

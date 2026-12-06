@@ -39,6 +39,7 @@ pub struct Target {
 pub enum Edit {
     Input(String),
     Property(TransactionInput),
+    TransactionTarget(usize),
     Artifact(Box<ArtifactPicker>),
     Confirm(Submission),
     Checking {
@@ -807,6 +808,8 @@ impl App {
         if let Err(error) = result {
             self.restore_drafts(submission);
             self.error(error);
+        } else if submission.from_transaction {
+            self.transaction_submitted();
         }
         true
     }
@@ -988,6 +991,10 @@ impl App {
                         self.edit = Some(Edit::Input(text));
                     }
                 }
+                return false;
+            }
+            Some(Edit::TransactionTarget(row)) => {
+                self.transaction_target_key(row, key);
                 return false;
             }
             Some(Edit::Property(input)) => {

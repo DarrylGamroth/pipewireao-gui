@@ -18,18 +18,30 @@ pub struct Transaction {
     pub(super) drafts: RtcPropertyDrafts,
     pub(super) reload: bool,
     pub(super) artifacts: Vec<StagedArtifact>,
+    proposal: Option<Proposal>,
 }
 
+enum Proposal {
+    Scalar(TransactionInput),
+    Artifact {
+        binding: ParameterBinding,
+        prepared: Option<StagedArtifact>,
+    },
+}
+
+#[derive(Clone)]
 pub struct TransactionInput {
     key: PropertyKey,
     base: RtcScalar,
     source: NodeIdentity,
     revision: u64,
     replace: bool,
+    staged: bool,
     pub text: String,
 }
 
 pub struct ControlRow<'a> {
+    pub info: &'a pipewireao_gui::client::PropInfoSnapshot,
     pub key: &'a PropertyKey,
     pub observed: &'a RtcScalar,
     pub proposed: Option<&'a PropertyValue>,
@@ -41,6 +53,15 @@ pub enum TransactionRow<'a> {
         binding: &'a ParameterBinding,
         proposed: Option<&'a StagedArtifact>,
     },
+}
+
+impl TransactionRow<'_> {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Scalar(row) => pipewireao_gui::property_editor::property_display_name(row.info),
+            Self::Artifact { binding, .. } => &binding.title,
+        }
+    }
 }
 
 pub(super) struct TransactionBatch {
@@ -85,6 +106,7 @@ impl App {
                 self.transaction.graph -= 1;
             }
             self.transaction.row = 0;
+            self.transaction.proposal = None;
             self.transaction.reload = true;
         }
     }
@@ -98,6 +120,14 @@ impl App {
     }
 
     pub fn transaction_rows(&self) -> Vec<TransactionRow<'_>> {
+        self.transaction_rows_for(true)
+    }
+
+    pub fn transaction_targets(&self) -> Vec<TransactionRow<'_>> {
+        self.transaction_rows_for(false)
+    }
+
+    fn transaction_rows_for(&self, staged: bool) -> Vec<TransactionRow<'_>> {
         let Some(graph) = self.transaction_graph() else {
             return Vec::new();
         };
@@ -111,18 +141,17 @@ impl App {
         };
         let mut rows = self
             .scalar_rows(graph, drafts)
+            .filter(|row| row.proposed.is_some() == staged)
             .map(TransactionRow::Scalar)
             .collect::<Vec<_>>();
         rows.extend(self.transaction_parameters().iter().filter_map(|binding| {
             if binding.graph != graph {
                 return None;
             }
-            Some(TransactionRow::Artifact {
-                binding,
-                proposed: artifacts
-                    .iter()
-                    .find(|artifact| artifact.prepared.binding == *binding),
-            })
+            let proposed = artifacts
+                .iter()
+                .find(|artifact| artifact.prepared.binding == *binding);
+            (proposed.is_some() == staged).then_some(TransactionRow::Artifact { binding, proposed })
         }));
         rows
     }
@@ -144,6 +173,7 @@ impl App {
                     return None;
                 }
                 Some(ControlRow {
+                    info,
                     key: &info.key,
                     observed,
                     proposed: drafts.proposed(&info.key),
@@ -231,60 +261,265 @@ impl App {
         cleared
     }
 
-    pub fn begin_transaction_edit(&mut self) {
+    pub fn choose_transaction_target(&mut self) {
+        if self.transaction_is_editable() && !self.transaction_targets().is_empty() {
+            self.edit = Some(Edit::TransactionTarget(0));
+        }
+    }
+
+    pub(super) fn transaction_target_key(&mut self, row: usize, key: KeyCode) {
+        match key {
+            KeyCode::Esc => {}
+            KeyCode::Enter => self.select_transaction_target(row),
+            key => {
+                let row = match key {
+                    KeyCode::Up => row.saturating_sub(1),
+                    KeyCode::Down => {
+                        (row + 1).min(self.transaction_targets().len().saturating_sub(1))
+                    }
+                    _ => row,
+                };
+                self.edit = Some(Edit::TransactionTarget(row));
+            }
+        }
+    }
+
+    fn select_transaction_target(&mut self, index: usize) {
         if !self.transaction_is_editable() {
             return;
         }
-        let rows = self.transaction_rows();
-        let Some(row) = rows.get(self.transaction.row.min(rows.len().saturating_sub(1))) else {
-            return;
-        };
-        let row = match row {
-            TransactionRow::Scalar(row) => row,
-            TransactionRow::Artifact { binding, .. } => {
-                let result = ArtifactPicker::new(
-                    (*binding).clone(),
-                    self.rtc.snapshot_ref(),
-                    &self.selected.as_ref().expect("verified RTC").record.label,
-                );
-                match result {
-                    Ok(picker) => {
-                        self.edit = Some(Edit::Artifact(Box::new(picker)));
-                        self.status.clear();
-                    }
-                    Err(error) => self.error(error),
-                }
-                return;
+        let targets = self.transaction_targets();
+        self.transaction.proposal = match targets.get(index) {
+            Some(TransactionRow::Scalar(row)) => {
+                self.scalar_input(row, false).map(Proposal::Scalar)
             }
+            Some(TransactionRow::Artifact { binding, .. }) => Some(Proposal::Artifact {
+                binding: (*binding).clone(),
+                prepared: None,
+            }),
+            None => return,
         };
-        let graph = self
-            .transaction_graph()
-            .expect("a property row belongs to a graph");
-        let controls = rtc_graph_controls(self.graph.snapshot(), graph)
-            .expect("a property row has a control snapshot");
-        self.edit = Some(Edit::Property(TransactionInput {
+        self.transaction.row = self.transaction_rows().len();
+        self.status.clear();
+    }
+
+    fn scalar_input(&self, row: &ControlRow<'_>, staged: bool) -> Option<TransactionInput> {
+        let controls = rtc_graph_controls(self.graph.snapshot(), self.transaction_graph()?)?;
+        Some(TransactionInput {
             key: row.key.clone(),
             base: row.observed.clone(),
             source: controls.source,
             revision: controls.prop_info_revision,
             replace: true,
+            staged,
             text: row
                 .proposed
                 .map_or_else(|| row.observed.value_text(), value_text),
-        }));
+        })
+    }
+
+    pub fn begin_transaction_edit(&mut self) {
+        if !self.transaction_is_editable() {
+            return;
+        }
+        let rows = self.transaction_rows();
+        match rows.get(self.transaction.row) {
+            Some(TransactionRow::Scalar(row)) => {
+                self.edit = self.scalar_input(row, true).map(Edit::Property);
+                self.status.clear();
+            }
+            Some(TransactionRow::Artifact { binding, .. }) => {
+                self.pick_transaction_artifact((*binding).clone(), true);
+            }
+            None => match &self.transaction.proposal {
+                Some(Proposal::Scalar(input)) => {
+                    let mut input = input.clone();
+                    input.replace = true;
+                    self.edit = Some(Edit::Property(input));
+                    self.status.clear();
+                }
+                Some(Proposal::Artifact { binding, .. }) => {
+                    self.pick_transaction_artifact(binding.clone(), false);
+                }
+                None => self.choose_transaction_target(),
+            },
+        }
+    }
+
+    fn pick_transaction_artifact(&mut self, binding: ParameterBinding, staged: bool) {
+        let result = ArtifactPicker::new(
+            binding,
+            self.rtc.snapshot_ref(),
+            &self.selected.as_ref().expect("verified RTC").record.label,
+        );
+        match result {
+            Ok(mut picker) => {
+                picker.staged = staged;
+                self.edit = Some(Edit::Artifact(Box::new(picker)));
+                self.status.clear();
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub fn transaction_proposal(&self) -> Option<[String; 3]> {
+        match self.transaction.proposal.as_ref()? {
+            Proposal::Scalar(input) => {
+                let graph = self.transaction_graph()?;
+                let row = self
+                    .scalar_rows(graph, &self.transaction.drafts)
+                    .find(|row| row.key == &input.key);
+                let label = row.as_ref().map_or_else(
+                    || match &input.key {
+                        PropertyKey::Name(name) => name.clone(),
+                        PropertyKey::Id(id) => id.to_string(),
+                    },
+                    |row| {
+                        pipewireao_gui::property_editor::property_display_name(row.info).to_owned()
+                    },
+                );
+                let observed = row.as_ref().map_or_else(
+                    || String::from("Unobserved"),
+                    |row| row.observed.value_text(),
+                );
+                let value = match &self.edit {
+                    Some(Edit::Property(edit)) if !edit.staged => &edit.text,
+                    _ => &input.text,
+                };
+                Some([label, observed, value.clone()])
+            }
+            Proposal::Artifact { binding, prepared } => Some([
+                binding.title.clone(),
+                "Unobserved".into(),
+                prepared.as_ref().map_or_else(
+                    || "Select artifact".into(),
+                    |artifact| artifact.prepared.preview.file.clone(),
+                ),
+            ]),
+        }
+    }
+
+    pub fn can_add_transaction_proposal(&self) -> bool {
+        self.transaction_is_editable()
+            && match &self.transaction.proposal {
+                Some(Proposal::Scalar(input)) => self
+                    .validate_transaction_input(input, &mut RtcPropertyDrafts::default())
+                    .is_ok(),
+                Some(Proposal::Artifact {
+                    prepared: Some(artifact),
+                    ..
+                }) => {
+                    self.transaction.artifacts.len() < 64 && self.artifact_binding_current(artifact)
+                }
+                _ => false,
+            }
+    }
+
+    pub fn add_transaction_proposal(&mut self) {
+        if !self.transaction_is_editable() {
+            return;
+        }
+        match self.transaction.proposal.take() {
+            Some(Proposal::Scalar(input)) => {
+                let mut drafts = std::mem::take(&mut self.transaction.drafts);
+                let result = self.validate_transaction_input(&input, &mut drafts);
+                self.transaction.drafts = drafts;
+                if let Err(error) = result {
+                    self.transaction.proposal = Some(Proposal::Scalar(input));
+                    self.error(error);
+                    return;
+                }
+            }
+            Some(Proposal::Artifact {
+                binding,
+                prepared: Some(artifact),
+            }) if self.transaction.artifacts.len() < 64
+                && self.artifact_binding_current(&artifact) =>
+            {
+                debug_assert_eq!(artifact.prepared.binding, binding);
+                self.transaction.artifacts.push(artifact);
+            }
+            proposal => {
+                self.transaction.proposal = proposal;
+                return;
+            }
+        }
+        self.transaction.row = self.transaction_rows().len();
         self.status.clear();
     }
 
+    pub fn remove_transaction_row(&mut self, index: usize) {
+        if !self.transaction_is_editable() {
+            return;
+        }
+        match self.transaction_rows().get(index) {
+            Some(TransactionRow::Scalar(row)) => {
+                let key = row.key.clone();
+                self.transaction.drafts.remove(&key);
+            }
+            Some(TransactionRow::Artifact { binding, .. }) => {
+                let binding = (*binding).clone();
+                self.transaction
+                    .artifacts
+                    .retain(|entry| entry.prepared.binding != binding);
+            }
+            None => return,
+        }
+        self.transaction.row = self.transaction.row.min(self.transaction_rows().len());
+    }
+
+    pub fn can_discard_transaction(&self) -> bool {
+        self.edit.is_none()
+            && (self.transaction_has_drafts() || self.transaction.proposal.is_some())
+    }
+
     pub fn discard_transaction(&mut self) {
-        if self.transaction_has_drafts() {
+        if self.can_discard_transaction() {
             self.transaction.drafts = RtcPropertyDrafts::default();
             self.transaction.artifacts.clear();
+            self.transaction.proposal = None;
+            self.transaction.row = 0;
             self.status.clear();
         }
     }
 
+    pub(super) fn transaction_submitted(&mut self) {
+        self.transaction.proposal = None;
+        self.transaction.row = 0;
+    }
+
+    pub fn transaction_conflicts(&self) -> bool {
+        self.transaction
+            .drafts
+            .has_conflict(self.rtc.snapshot_ref())
+    }
+
+    pub fn keep_transaction_proposals(&mut self) {
+        if !self.transaction_is_editable() || !self.transaction_conflicts() {
+            return;
+        }
+        let Some(graph) = self.transaction_graph() else {
+            return;
+        };
+        let Some(controls) = rtc_graph_controls(self.graph.snapshot(), graph) else {
+            return;
+        };
+        let matches = self.matches();
+        match self
+            .transaction
+            .drafts
+            .rebase(controls, self.rtc.snapshot_ref(), matches)
+        {
+            Ok(()) => self.status.clear(),
+            Err(error) => self.error(error),
+        }
+    }
+
     pub fn review_transaction(&mut self) {
-        if self.transaction_is_editable() && self.transaction_has_drafts() {
+        if self.transaction_is_editable()
+            && self.transaction_has_drafts()
+            && !self.transaction_conflicts()
+        {
             let graph = self
                 .transaction_graph()
                 .expect("drafts belong to a graph")
@@ -333,14 +568,20 @@ impl App {
         };
         match picker.poll() {
             Some(Ok(Some(artifact))) => {
-                let staged = &mut self.transaction.artifacts;
-                if let Some(existing) = staged
-                    .iter_mut()
-                    .find(|entry| entry.prepared.binding == artifact.prepared.binding)
-                {
-                    *existing = artifact;
+                if picker.staged {
+                    if let Some(existing) = self
+                        .transaction
+                        .artifacts
+                        .iter_mut()
+                        .find(|entry| entry.prepared.binding == artifact.prepared.binding)
+                    {
+                        *existing = artifact;
+                    }
                 } else {
-                    staged.push(artifact);
+                    self.transaction.proposal = Some(Proposal::Artifact {
+                        binding: picker.binding.clone(),
+                        prepared: Some(artifact),
+                    });
                 }
                 self.status.clear();
                 true
@@ -411,6 +652,7 @@ impl App {
             .collect();
         match UpdateBatch::new(self.rtc.snapshot_ref(), updates) {
             Ok(updates) => {
+                self.transaction_submitted();
                 self.transaction_batch = Some(TransactionBatch {
                     updates,
                     scalar: readback,
@@ -476,7 +718,11 @@ impl App {
         true
     }
 
-    fn stage_transaction_input(&mut self, input: &TransactionInput) -> Result<(), String> {
+    fn validate_transaction_input(
+        &self,
+        input: &TransactionInput,
+        drafts: &mut RtcPropertyDrafts,
+    ) -> Result<(), String> {
         let graph = self
             .transaction_graph()
             .ok_or("No transaction graph configured")?
@@ -499,24 +745,34 @@ impl App {
         {
             return Err("The observed value changed. Edit again.".into());
         }
-        self.transaction
-            .drafts
-            .reconcile(&graph, controls, rtc, matches);
-        self.transaction
-            .drafts
-            .stage_text(&input.key, &input.text, controls, rtc)
+        drafts.reconcile(&graph, controls, rtc, matches);
+        drafts.stage_text(&input.key, &input.text, controls, rtc)
     }
 
     pub(super) fn transaction_input(&mut self, mut input: TransactionInput, key: KeyCode) {
         match key {
             KeyCode::Esc => return,
-            KeyCode::Enter => match self.stage_transaction_input(&input) {
-                Ok(()) => {
-                    self.status.clear();
-                    return;
+            KeyCode::Enter => {
+                let mut drafts = if input.staged {
+                    std::mem::take(&mut self.transaction.drafts)
+                } else {
+                    RtcPropertyDrafts::default()
+                };
+                let result = self.validate_transaction_input(&input, &mut drafts);
+                if input.staged {
+                    self.transaction.drafts = drafts;
                 }
-                Err(error) => self.error(error),
-            },
+                match result {
+                    Ok(()) => {
+                        if !input.staged {
+                            self.transaction.proposal = Some(Proposal::Scalar(input));
+                        }
+                        self.status.clear();
+                        return;
+                    }
+                    Err(error) => self.error(error),
+                }
+            }
             KeyCode::Char(ch) if input.replace || input.text.len() < 256 => {
                 if input.replace {
                     input.text.clear();
@@ -539,9 +795,13 @@ impl App {
             KeyCode::Up => self.transaction.row = self.transaction.row.saturating_sub(1),
             KeyCode::Down => {
                 self.transaction.row =
-                    (self.transaction.row + 1).min(self.transaction_rows().len().saturating_sub(1));
+                    (self.transaction.row + 1).min(self.transaction_rows().len());
             }
             KeyCode::Enter => self.begin_transaction_edit(),
+            KeyCode::Char('t') => self.choose_transaction_target(),
+            KeyCode::Char('a') => self.add_transaction_proposal(),
+            KeyCode::Char('x') => self.remove_transaction_row(self.transaction.row),
+            KeyCode::Char('k') => self.keep_transaction_proposals(),
             KeyCode::Char('s') => self.reload_transaction(),
             KeyCode::Char('u') => self.review_transaction(),
             KeyCode::Delete => self.discard_transaction(),

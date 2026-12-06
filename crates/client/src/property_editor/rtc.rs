@@ -276,7 +276,7 @@ impl RtcPropertyDrafts {
     }
 
     /// Missing observations and a replaced owner also invalidate draft bases.
-    pub(crate) fn has_conflict(&self, rtc: &RtcSnapshot) -> bool {
+    pub fn has_conflict(&self, rtc: &RtcSnapshot) -> bool {
         let Some(binding) = &self.binding else {
             return self.has_drafts();
         };
@@ -299,7 +299,7 @@ impl RtcPropertyDrafts {
 
     /// Explicitly retain all edited values against fresh owner observations.
     /// Validation is atomic: a failed rebase leaves every draft unchanged.
-    pub(crate) fn rebase(
+    pub fn rebase(
         &mut self,
         controls: &SourceControlSnapshot,
         rtc: &RtcSnapshot,
@@ -324,7 +324,7 @@ impl RtcPropertyDrafts {
     }
 
     /// Remove one explicitly discarded or submitted edit without touching others.
-    pub(crate) fn remove(&mut self, key: &PropertyKey) {
+    pub fn remove(&mut self, key: &PropertyKey) {
         self.drafts.remove(key);
     }
 

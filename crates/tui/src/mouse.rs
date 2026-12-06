@@ -3,7 +3,7 @@ use pipewireao_gui::rtc::SessionControl;
 use ratatui::layout::{Position, Rect};
 
 use crate::{
-    app::{App, Page},
+    app::{App, Edit, Page},
     mirror_view::Grid,
 };
 
@@ -15,7 +15,11 @@ pub enum Button {
     SetLoop(usize, bool),
     Session(SessionControl),
     TransactionGraph(bool),
-    EditProperty,
+    EditTransactionRow(usize),
+    ChooseTransactionTarget,
+    AddTransactionProposal,
+    RemoveTransactionRow(usize),
+    KeepTransactionProposals,
     SubmitTransaction,
     DiscardTransaction,
     ReloadTransaction,
@@ -32,6 +36,8 @@ pub enum List {
     Nodes,
     WfsRows,
     Transaction,
+    TransactionTargets,
+    TransactionArtifacts,
 }
 
 #[derive(Default)]
@@ -51,10 +57,38 @@ impl MouseTargets {
         self.lists.push((area, list, offset, count));
     }
 
-    pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
-        if app.edit.is_some() || app.editing_settings() {
+    fn handle_transaction_picker(
+        &self,
+        app: &mut App,
+        position: Position,
+        step: Option<bool>,
+    ) -> bool {
+        let Some((area, list, offset, count)) = self
+            .lists
+            .iter()
+            .copied()
+            .find(|(area, _, _, _)| area.contains(position))
+        else {
+            return false;
+        };
+        if let Some(forward) = step {
+            app.key(if forward { KeyCode::Down } else { KeyCode::Up });
+            return true;
+        }
+        let index = offset + usize::from(position.y - area.y);
+        if index >= count {
             return false;
         }
+        match (&mut app.edit, list) {
+            (Some(Edit::TransactionTarget(row)), List::TransactionTargets) => *row = index,
+            (Some(Edit::Artifact(picker)), List::TransactionArtifacts) => picker.row = index,
+            _ => return false,
+        }
+        app.key(KeyCode::Enter);
+        true
+    }
+
+    pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
         let position = Position::new(event.column, event.row);
         let step = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
@@ -62,6 +96,12 @@ impl MouseTargets {
             MouseEventKind::ScrollDown => Some(true),
             _ => return false,
         };
+        if app.edit.is_some() {
+            return self.handle_transaction_picker(app, position, step);
+        }
+        if app.editing_settings() {
+            return false;
+        }
         if step.is_none()
             && let Some((_, button)) = self
                 .buttons
@@ -78,7 +118,14 @@ impl MouseTargets {
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
                 Button::Session(control) => app.session_control(*control),
                 Button::TransactionGraph(forward) => app.switch_transaction_graph(*forward),
-                Button::EditProperty => app.begin_transaction_edit(),
+                Button::EditTransactionRow(index) => {
+                    app.transaction.row = *index;
+                    app.begin_transaction_edit();
+                }
+                Button::ChooseTransactionTarget => app.choose_transaction_target(),
+                Button::AddTransactionProposal => app.add_transaction_proposal(),
+                Button::RemoveTransactionRow(index) => app.remove_transaction_row(*index),
+                Button::KeepTransactionProposals => app.keep_transaction_proposals(),
                 Button::SubmitTransaction => app.review_transaction(),
                 Button::DiscardTransaction => app.discard_transaction(),
                 Button::ReloadTransaction => app.reload_transaction(),
@@ -157,6 +204,7 @@ impl MouseTargets {
                         List::Nodes => app.node_row = index,
                         List::WfsRows => app.wfs.select_row(index),
                         List::Transaction => app.transaction.row = index,
+                        List::TransactionTargets | List::TransactionArtifacts => return false,
                     }
                 }
             }

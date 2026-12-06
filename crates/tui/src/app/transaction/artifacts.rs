@@ -44,6 +44,7 @@ pub struct ArtifactPicker {
     service: ConfigurationService,
     phase: Phase,
     pub row: usize,
+    pub(super) staged: bool,
 }
 
 impl ArtifactPicker {
@@ -69,6 +70,7 @@ impl ArtifactPicker {
             service,
             phase: Phase::Listing(None),
             row: 0,
+            staged: false,
         };
         picker.list(None)?;
         Ok(picker)

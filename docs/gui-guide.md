@@ -105,13 +105,16 @@ under **Diagnostics** to inspect timestamped events and errors.
 Open **RTC > Session** for **Start**, **Stop**, **Reset**, and **Refresh**.
 The RTC's reported state determines which actions are available.
 
-Open **RTC > Transaction** to stage scalar values and artifacts for a graph
-declared under `session.graphs`. Use the arrow keys to select a graph and
-target. Press Enter to edit a scalar value or open the artifact catalog for
-a declared parameter. Select a compatible artifact with Enter. To import a
-local FITS file, press `i` in the catalog and enter its path and one-based
-HDU number. The configuration service validates and registers the file before
-the TUI stages it.
+Open **RTC > Transaction** to stage scalar values and artifacts. Use the
+left and right arrows to select a graph. In the last row, choose **Select target**
+or press `t`. Select a property or artifact target, then edit **Proposed** with
+Enter. For an artifact, select a compatible catalog entry to prepare it. To
+import a local FITS file, press `i` in the catalog and enter its path and
+one-based HDU number. The configuration service validates and registers the file.
+
+Use **+ Add** or press `a` to stage the proposal. To edit a staged value, select
+its row and press Enter. Use **- Remove** or press `x` to remove the selected
+staged row.
 
 Use **Submit transaction** and press `y` to confirm. Mixed updates send the
 scalar operation first, then the selected artifacts in staging order. Each

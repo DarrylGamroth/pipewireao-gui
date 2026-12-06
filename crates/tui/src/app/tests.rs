@@ -280,8 +280,19 @@ fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
     assert!(peer.take_request().is_none());
 }
 
+fn open_scalar_proposal(app: &mut App) {
+    app.key(KeyCode::Char('t'));
+    assert!(matches!(&app.edit, Some(Edit::TransactionTarget(_))));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Enter);
+    assert!(matches!(&app.edit, Some(Edit::Property(_))));
+}
+
 #[test]
 fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
+    use crate::mouse::Button;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
     let (mut app, peer) = app();
     app.target = None;
     crate::workspace::apply(
@@ -294,16 +305,50 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     app.poll();
     assert_properties(&peer, 2);
     app.poll();
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let mut mouse = crate::mouse::MouseTargets::default();
+    let click = |area: ratatui::layout::Rect| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: area.x,
+        row: area.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let (target, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::ChooseTransactionTarget))
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(*target)));
+    assert!(matches!(app.edit, Some(Edit::TransactionTarget(0))));
+    app.key(KeyCode::Enter);
     app.key(KeyCode::Enter);
     assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text == "2"));
     app.key(KeyCode::Enter);
+    assert!(!app.transaction_has_drafts());
+    assert!(app.transaction_rows().is_empty());
+    assert_eq!(app.transaction_proposal().unwrap()[2], "2");
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Char('u'));
+    assert!(app.edit.is_none());
+    terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let (add, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::AddTransactionProposal))
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(*add)));
     assert!(app.transaction_has_drafts());
     app.key(KeyCode::Delete);
     assert!(!app.transaction_has_drafts());
-    app.key(KeyCode::Enter);
+    open_scalar_proposal(&mut app);
     app.key(KeyCode::Char('4'));
     app.key(KeyCode::Enter);
-    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    app.key(KeyCode::Char('a'));
     let frame = terminal
         .draw(|frame| {
             crate::view::draw(frame, &mut app);
@@ -321,6 +366,9 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
         "Proposed",
         PROPERTY,
         "[Submit transaction]",
+        "Select target",
+        "[- Remove]",
+        "[+ Add]",
     ] {
         assert!(screen.contains(text), "{text}");
     }
@@ -334,10 +382,16 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     app.poll();
     assert!(app.status.contains("changed at the RTC"));
     assert!(peer.take_request().is_none());
-    app.key(KeyCode::Delete);
+    assert!(app.transaction_conflicts());
+    app.key(KeyCode::Char('u'));
+    assert!(app.edit.is_none());
+    app.key(KeyCode::Char('k'));
+    assert!(!app.transaction_conflicts());
+    app.key(KeyCode::Up);
     app.key(KeyCode::Enter);
     app.key(KeyCode::Char('6'));
     app.key(KeyCode::Enter);
+    assert_eq!(app.transaction_rows().len(), 1);
     app.key(KeyCode::Char('u'));
     app.key(KeyCode::Char('y'));
     assert_properties(&peer, 4);
@@ -397,11 +451,19 @@ fn transaction_submits_and_reads_back_multiple_scalar_values_together() {
     answer(2, 4);
     app.poll();
     for value in ['4', '6'] {
-        app.key(KeyCode::Enter);
+        open_scalar_proposal(&mut app);
         app.key(KeyCode::Char(value));
         app.key(KeyCode::Enter);
-        app.key(KeyCode::Down);
+        app.key(KeyCode::Char('a'));
     }
+    app.key(KeyCode::Up);
+    app.key(KeyCode::Char('x'));
+    assert_eq!(app.transaction_rows().len(), 1);
+    open_scalar_proposal(&mut app);
+    app.key(KeyCode::Char('6'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('a'));
+    assert_eq!(app.transaction_rows().len(), 2);
     app.key(KeyCode::Char('u'));
     app.key(KeyCode::Char('y'));
     answer(2, 4);
@@ -1032,9 +1094,10 @@ fn catalog_artifact_and_scalar_updates_share_confirmation_and_stop_on_lost_recei
         });
 
         if mixed {
-            app.key(KeyCode::Enter);
+            open_scalar_proposal(&mut app);
             app.key(KeyCode::Char('4'));
             app.key(KeyCode::Enter);
+            app.key(KeyCode::Char('a'));
         }
         app.edit = Some(Edit::Artifact(Box::new(
             ArtifactPicker::with_service(
@@ -1072,7 +1135,11 @@ fn catalog_artifact_and_scalar_updates_share_confirmation_and_stop_on_lost_recei
         }
         app.key(KeyCode::Enter);
         poll_until(&mut app, |app| app.edit.is_none());
-        assert!(app.transaction.artifacts.len() == 1, "{}", app.status);
+        assert!(app.transaction.artifacts.is_empty());
+        assert!(app.transaction_proposal().is_some(), "{}", app.status);
+        assert!(peer.take_request().is_none());
+        app.key(KeyCode::Char('a'));
+        assert_eq!(app.transaction.artifacts.len(), 1);
         owner.join().unwrap();
         assert!(peer.take_request().is_none());
 
