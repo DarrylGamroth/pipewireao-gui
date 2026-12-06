@@ -101,7 +101,11 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
         app.mirrors
             .set_slots(view::mirror_slots(area, app.mirrors.settings.is_some()));
-        app.measurements.slots = view::measurement_slots(area, app.measurements.selector_visible());
+        app.measurements.slots = view::measurement_slots(
+            area,
+            app.measurements.selector_visible(),
+            app.measurements.settings.is_some(),
+        );
         redraw |= app.poll();
         if redraw {
             terminal.draw(|frame| {

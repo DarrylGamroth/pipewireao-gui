@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
 };
 
@@ -33,8 +33,12 @@ pub fn mirror_slots(area: Rect, settings: bool) -> usize {
     crate::mirror_view::slots(maps)
 }
 
-pub fn measurement_slots(area: Rect, selector_visible: bool) -> usize {
-    crate::measurements::slots(areas(area, Page::Measurements)[2], selector_visible)
+pub fn measurement_slots(area: Rect, selector_visible: bool, settings: bool) -> usize {
+    crate::measurements::slots(
+        areas(area, Page::Measurements)[2],
+        selector_visible,
+        settings,
+    )
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
@@ -91,7 +95,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             }
         }
         Page::Measurements => {
-            crate::measurements::draw(frame, browser, &app.measurements, &mut mouse)
+            crate::measurements::draw(frame, browser, &mut app.measurements, &mut mouse)
         }
         Page::Wfs => app
             .wfs
@@ -123,10 +127,22 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         Page::Mirrors => {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
-        Page::Measurements if app.measurements.selector_visible() => {
-            "↑↓ Select  Enter Show/Hide plot  s Hide selector  q Quit"
+        Page::Measurements
+            if app
+                .measurements
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.entering_text()) =>
+        {
+            "Enter Apply  Esc Cancel"
         }
-        Page::Measurements => "s Show selector  m Mirrors  c Sessions  q Quit",
+        Page::Measurements if app.measurements.settings.is_some() => {
+            "↑↓ Setting  ←→ Change choice  Enter Edit  / Search  Esc Close"
+        }
+        Page::Measurements if app.measurements.selector_visible() => {
+            "↑↓ Select  Enter Show/Hide plot  s Settings  h Hide selector  q Quit"
+        }
+        Page::Measurements => "←→ Plot  s Settings  h Show selector  q Quit",
         Page::Wfs if app.wfs.showing_map() => "←→ Sensor  ↑↓ Subaperture  Enter Table  q Quit",
         Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  q Quit",
         Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
@@ -272,7 +288,9 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             },
             Button::ToggleMeasurementSelector,
             false,
-            app.page == Page::Measurements && app.measurements.has_plots(),
+            app.page == Page::Measurements
+                && app.measurements.has_plots()
+                && app.measurements.settings.is_none(),
         ),
         (
             "[Attach]",
@@ -299,6 +317,12 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.page == Page::Mirrors && app.mirrors.has_panels(),
         ),
         (
+            "[Settings]",
+            Button::ChartSettings,
+            app.measurements.settings.is_some(),
+            app.page == Page::Measurements && app.measurements.has_plots(),
+        ),
+        (
             if app.measurements.selected_is_open() {
                 "[Hide plot]"
             } else {
@@ -308,7 +332,8 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             false,
             app.page == Page::Measurements
                 && app.measurements.has_plots()
-                && app.measurements.selector_visible(),
+                && app.measurements.selector_visible()
+                && app.measurements.settings.is_none(),
         ),
         (
             if app.mirrors.is_pinned(app.mirrors.selected()) {
@@ -487,6 +512,44 @@ fn draw_list(
         &mut state,
     );
     mouse.list(inner, target, state.offset(), count);
+}
+
+pub(crate) fn setting_text(
+    label: String,
+    value: String,
+    width: usize,
+    wrap: bool,
+    editable: bool,
+) -> Text<'static> {
+    if value.is_empty() {
+        let text = Text::raw(label);
+        return if editable { text } else { text.dim() };
+    }
+    let text = if wrap
+        && Line::raw(label.as_str()).width() + Line::raw(value.as_str()).width() + 2 > width
+    {
+        let mut lines = Vec::new();
+        for text in [&label, &value] {
+            let mut start = 0;
+            let mut used = 0;
+            for (index, character) in text.char_indices() {
+                let columns = Span::raw(&*character.encode_utf8(&mut [0; 4])).width();
+                if index > start && used + columns > width.max(1) {
+                    lines.push(Line::raw(text[start..index].to_owned()));
+                    start = index;
+                    used = 0;
+                }
+                used += columns;
+            }
+            lines.push(Line::raw(text[start..].to_owned()));
+        }
+        Text::from(lines)
+    } else {
+        let label_width = width.saturating_sub(value.chars().count() + 2);
+        let label: String = label.chars().take(label_width).collect();
+        Text::raw(format!("{label:<label_width$}  {value}"))
+    };
+    if editable { text } else { text.dim() }
 }
 
 pub(crate) fn readout_rows<'a>(

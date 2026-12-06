@@ -12,8 +12,8 @@ use pipewireao_gui::{
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
-    style::{Style, Stylize},
-    text::{Line, Span, Text},
+    style::Style,
+    text::{Line, Text},
     widgets::{Block, Paragraph, Wrap},
 };
 
@@ -86,34 +86,13 @@ impl Row {
     }
 
     fn text(self, width: usize) -> Text<'static> {
-        if self.value.is_empty() {
-            return Text::from(self.label).dim();
-        }
-        if matches!(self.field, Field::ReadOnly(_))
-            && Line::raw(self.label.as_str()).width() + Line::raw(self.value.as_str()).width() + 2
-                > width
-        {
-            let mut lines = Vec::new();
-            for text in [&self.label, &self.value] {
-                let mut start = 0;
-                let mut used = 0;
-                for (index, character) in text.char_indices() {
-                    let columns = Span::raw(&*character.encode_utf8(&mut [0; 4])).width();
-                    if index > start && used + columns > width.max(1) {
-                        lines.push(Line::raw(text[start..index].to_owned()));
-                        start = index;
-                        used = 0;
-                    }
-                    used += columns;
-                }
-                lines.push(Line::raw(text[start..].to_owned()));
-            }
-            return Text::from(lines).dim();
-        }
-        let label_width = width.saturating_sub(self.value.chars().count() + 2);
-        let label: String = self.label.chars().take(label_width).collect();
-        let text = Text::raw(format!("{label:<label_width$}  {}", self.value));
-        if self.editable { text } else { text.dim() }
+        crate::view::setting_text(
+            self.label,
+            self.value,
+            width,
+            matches!(self.field, Field::ReadOnly(_)),
+            self.editable,
+        )
     }
 }
 

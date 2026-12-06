@@ -5,11 +5,15 @@ use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 
 mod channels;
+mod controls;
+pub use controls::ChartSettings;
 mod input;
 mod plot;
 use input::InputContract;
 
 use serde::{Deserialize, Serialize};
+
+const TIME_WINDOW_RANGE: std::ops::RangeInclusive<f64> = 0.001..=86400.0;
 
 use crate::settings_search::Section;
 use crate::{
@@ -674,7 +678,7 @@ impl TimeSeriesPanel {
                 .as_ref()
                 .is_some_and(|source| !input::valid_source(source))
             || !saved.time_window_seconds.is_finite()
-            || !(0.001..=86400.0).contains(&saved.time_window_seconds)
+            || !TIME_WINDOW_RANGE.contains(&saved.time_window_seconds)
         {
             return false;
         }
@@ -781,7 +785,7 @@ impl TimeSeriesPanel {
                                                 egui::DragValue::new(
                                                     &mut self.presentation.time_window_seconds,
                                                 )
-                                                .range(0.001..=86400.0)
+                                                .range(TIME_WINDOW_RANGE)
                                                 .speed(0.1),
                                             )
                                             .changed()

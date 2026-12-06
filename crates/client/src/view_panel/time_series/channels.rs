@@ -112,7 +112,7 @@ impl TimeSeriesPanel {
         Ok(())
     }
 
-    fn apply_named_channels(
+    pub(super) fn apply_named_channels(
         &mut self,
         spec: &TimeSeriesView,
         description: &NdArrayChannels,

@@ -86,6 +86,205 @@ fn sample(model: &mut ClientModel, source: NodeIdentity, sequence: u64, values: 
     );
 }
 
+fn choose_setting(measurements: &mut Measurements, snapshot: &ClientSnapshot, query: &str) {
+    measurements.settings = Some(settings::Settings::default());
+    let keys = [KeyCode::Char('/')]
+        .into_iter()
+        .chain(query.chars().map(KeyCode::Char))
+        .chain([KeyCode::Enter, KeyCode::Enter]);
+    for key in keys {
+        assert!(measurements.settings_key(key, snapshot));
+    }
+}
+
+fn type_setting(measurements: &mut Measurements, snapshot: &ClientSnapshot, value: &str) {
+    for key in value.chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+        assert!(measurements.settings_key(key, snapshot));
+    }
+}
+
+#[test]
+fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
+    let mut measurements = measurements();
+    measurements.select(1);
+    let (mut model, [_, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut measurements, &mut model);
+    sample(&mut model, slopes, 1, &[0.25, -0.5]);
+    measurements.ingest(model.snapshot(), &[0, 1]);
+    choose_setting(&mut measurements, model.snapshot(), "Center on zero");
+    assert_eq!(
+        measurements.views[1].chart_settings().unwrap().range(),
+        Some([[-0.25, 0.25], [-0.5, 0.5]])
+    );
+    choose_setting(&mut measurements, model.snapshot(), "X minimum");
+    type_setting(&mut measurements, model.snapshot(), "2");
+    assert!(measurements.settings.as_ref().unwrap().entering_text());
+    measurements.settings_key(KeyCode::Esc, model.snapshot());
+    choose_setting(&mut measurements, model.snapshot(), "X minimum");
+    type_setting(&mut measurements, model.snapshot(), "-1");
+    choose_setting(&mut measurements, model.snapshot(), "equal axis scale");
+    choose_setting(&mut measurements, model.snapshot(), "X label");
+    type_setting(&mut measurements, model.snapshot(), "Cross-axis slope");
+    choose_setting(&mut measurements, model.snapshot(), "X units");
+    type_setting(&mut measurements, model.snapshot(), "detector pixel");
+    choose_setting(&mut measurements, model.snapshot(), "Time window");
+    type_setting(&mut measurements, model.snapshot(), "3");
+    let settings = measurements.views[1].chart_settings().unwrap();
+    assert_eq!(settings.presentation().time_window_seconds, 3.);
+    assert!(!settings.equal_axes());
+    assert_eq!(settings.range(), Some([[-1., 0.25], [-0.5, 0.5]]));
+    assert_eq!(settings.axes().unwrap().x_axis_title, "Cross-axis slope");
+    assert_eq!(settings.retained_frames().0, 1);
+    choose_setting(&mut measurements, model.snapshot(), "Pause history");
+    sample(&mut model, slopes, 2, &[0.0, -0.5]);
+    measurements.ingest(model.snapshot(), &[1]);
+    assert_eq!(
+        measurements.views[1]
+            .chart_settings()
+            .unwrap()
+            .retained_frames()
+            .0,
+        1
+    );
+    choose_setting(
+        &mut measurements,
+        model.snapshot(),
+        "Keep history in background",
+    );
+    assert_eq!(measurements.observed_plots(false), [1]);
+    choose_setting(&mut measurements, model.snapshot(), "Clear history");
+    measurements.ingest(model.snapshot(), &[1]);
+    assert_eq!(
+        measurements.views[1]
+            .chart_settings()
+            .unwrap()
+            .retained_frames()
+            .0,
+        0
+    );
+    measurements.toggle_selected();
+    assert!(measurements.observed_plots(false).is_empty());
+}
+
+#[test]
+fn chart_settings_change_channels_and_return_to_the_configured_source() {
+    let mut measurements = measurements();
+    let (model, _) = model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    let snapshot = model.snapshot();
+    choose_setting(&mut measurements, snapshot, "Show Corrected");
+    choose_setting(&mut measurements, snapshot, "Add channel");
+    choose_setting(&mut measurements, snapshot, "Channel 3 index");
+    type_setting(&mut measurements, snapshot, "5");
+    choose_setting(&mut measurements, snapshot, "Channel 3 label");
+    type_setting(&mut measurements, snapshot, "Test sample");
+    choose_setting(&mut measurements, snapshot, "Units");
+    type_setting(&mut measurements, snapshot, "nm");
+    let chart = measurements.views[0].chart_settings().unwrap();
+    assert_eq!(chart.presentation().selected_channels, [false, true, true]);
+    assert_eq!(
+        (
+            chart.channels()[2].index,
+            chart.channels()[2].title.as_str()
+        ),
+        (5, "Test sample")
+    );
+    assert_eq!(chart.units(), "nm");
+    choose_setting(&mut measurements, snapshot, "Remove channel 2");
+    assert_eq!(
+        measurements.views[0]
+            .chart_settings()
+            .unwrap()
+            .channels()
+            .len(),
+        2
+    );
+    choose_setting(&mut measurements, snapshot, "Ndarray source");
+    assert_eq!(
+        measurements.views[0]
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .selected_source
+            .as_ref()
+            .unwrap()
+            .name,
+        "slopes"
+    );
+    choose_setting(&mut measurements, snapshot, "Reload source");
+    choose_setting(&mut measurements, snapshot, "Ndarray source");
+    assert!(
+        measurements.views[0]
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .selected_source
+            .is_none()
+    );
+}
+
+#[test]
+fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
+    let mut app = crate::app::App::new(None, None);
+    app.measurements = measurements();
+    app.show_page(crate::app::Page::Measurements);
+    app.key(KeyCode::Char('s'));
+    let mut terminal = Terminal::new(TestBackend::new(132, 36)).unwrap();
+    let mut mouse = MouseTargets::default();
+    let rendered = terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let text: String = rendered
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    for label in [
+        "Settings · Wavefront RMS",
+        "Search settings",
+        "Source",
+        "Channels",
+        "History",
+        "Metadata",
+        "Details",
+    ] {
+        assert!(text.contains(label), "missing {label}");
+    }
+    let (_, second) = mouse.charts[1];
+    assert!(mouse.handle(
+        &mut app,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: second.x,
+            row: second.y,
+            modifiers: crossterm::event::KeyModifiers::empty(),
+        }
+    ));
+    assert_eq!(app.measurements.selected, 1);
+    let rendered = terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let text: String = rendered
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    for label in [
+        "Settings · WFS mean slopes",
+        "X/Y axes",
+        "Plot range",
+        "Equal axis scale",
+    ] {
+        assert!(text.contains(label), "missing {label}");
+    }
+    assert!(!mouse.settings.is_empty());
+    app.key(KeyCode::Esc);
+    assert!(app.measurements.settings.is_none());
+    assert!(app.measurements.selector_visible());
+}
+
 #[test]
 fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     let mut measurements = measurements();
@@ -111,7 +310,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
             draw(
                 frame,
                 frame.area(),
-                &measurements,
+                &mut measurements,
                 &mut MouseTargets::default(),
             );
         })
@@ -198,13 +397,16 @@ fn selector_moves_out_of_the_way_without_retiring_visible_plots() {
     app.measurements = measurements();
     app.show_page(crate::app::Page::Measurements);
     let (mut model, _) = model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
-    let [plots, selector] = regions(area, app.measurements.selector_visible());
+    let [plots, selector] = regions(area, app.measurements.selector_visible(), false);
     assert_eq!(plots.right(), selector.left());
     assert_eq!(selector.right(), area.right());
     assert_eq!(observe(&mut app.measurements, &mut model).len(), 2);
 
-    app.key(crossterm::event::KeyCode::Char('s'));
-    assert_eq!(regions(area, app.measurements.selector_visible())[0], area);
+    app.key(crossterm::event::KeyCode::Char('h'));
+    assert_eq!(
+        regions(area, app.measurements.selector_visible(), false)[0],
+        area
+    );
     assert!(observe(&mut app.measurements, &mut model).is_empty());
     assert_eq!(app.measurements.visible(), [0, 1]);
 

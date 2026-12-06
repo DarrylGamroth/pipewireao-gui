@@ -196,70 +196,74 @@ impl TimeSeriesPanel {
         }
     }
 
+    pub(super) fn source_metadata_rows(
+        &self,
+        spec: &TimeSeriesView,
+    ) -> Vec<(&'static str, String)> {
+        let schema = self.input_contract.as_ref().map_or_else(
+            || {
+                if self.presentation.selected_source.is_some() {
+                    "Awaiting first valid frame"
+                } else {
+                    spec.expected_schema.as_str()
+                }
+            },
+            |contract| contract.schema.as_str(),
+        );
+        let mut rows = vec![("Schema", schema.to_owned())];
+        if let Some(contract) = &self.input_contract {
+            rows.extend([
+                (
+                    "Format",
+                    format!("{:?} · {:?}", contract.element_type, contract.layout),
+                ),
+                (
+                    "Shape",
+                    format!(
+                        "rank {} · {} × {}",
+                        contract.rank, contract.rows, contract.columns
+                    ),
+                ),
+            ]);
+        }
+        if let Some(error) = &self.channel_error {
+            rows.push(("Channel description", error.clone()));
+        }
+        rows.extend([
+            (
+                "Channels",
+                if self.source_channels.is_some() {
+                    "Published by source"
+                } else {
+                    "Names not published or unavailable"
+                }
+                .into(),
+            ),
+            (
+                "Clock",
+                if self.presentation.selected_source.is_none()
+                    && spec.sample_period_seconds.is_some()
+                {
+                    "Configured model period"
+                } else {
+                    "Elapsed SPA Header PTS"
+                }
+                .into(),
+            ),
+        ]);
+        rows
+    }
+
     pub(super) fn source_metadata(&self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
         Section::new("Metadata")
             .keywords("Schema Format Shape Channel description Channels Clock")
             .show(ui, |ui| {
                 show_settings_grid(ui, ("series-metadata", &spec.id), |ui| {
-                    ui.label("Schema");
-                    settings_value(
-                        ui,
-                        self.input_contract.as_ref().map_or_else(
-                            || {
-                                if self.presentation.selected_source.is_some() {
-                                    "Awaiting first valid frame"
-                                } else {
-                                    spec.expected_schema.as_str()
-                                }
-                            },
-                            |contract| contract.schema.as_str(),
-                        ),
-                    );
-                    ui.end_row();
-                    if let Some(contract) = &self.input_contract {
-                        ui.label("Format");
-                        settings_value(
-                            ui,
-                            &format!("{:?} · {:?}", contract.element_type, contract.layout),
-                        );
-                        ui.end_row();
-                        ui.label("Shape");
-                        settings_value(
-                            ui,
-                            &format!(
-                                "rank {} · {} × {}",
-                                contract.rank, contract.rows, contract.columns
-                            ),
-                        );
+                    for (label, value) in self.source_metadata_rows(spec) {
+                        ui.label(label);
+                        settings_value(ui, &value);
                         ui.end_row();
                     }
-                    if let Some(error) = &self.channel_error {
-                        ui.label("Channel description");
-                        settings_value(ui, error);
-                        ui.end_row();
-                    }
-                    ui.label("Channels");
-                    settings_value(
-                        ui,
-                        if self.source_channels.is_some() {
-                            "Published by source"
-                        } else {
-                            "Names not published or unavailable"
-                        },
-                    );
-                    ui.end_row();
-                    ui.label("Clock");
-                    settings_value(
-                        ui,
-                        if self.presentation.selected_source.is_some() {
-                            "Elapsed SPA Header PTS"
-                        } else if spec.sample_period_seconds.is_some() {
-                            "Configured model period"
-                        } else {
-                            "Elapsed SPA Header PTS"
-                        },
-                    );
-                    ui.end_row();
                 });
             });
     }
@@ -346,40 +350,53 @@ impl TimeSeriesPanel {
                     }
                 });
             });
-        if axes != before
-            && axes.x_index != axes.y_index
-            && [
+        if axes != before {
+            self.set_xy_axes(spec, axes);
+        }
+    }
+
+    pub(super) fn set_xy_axes(
+        &mut self,
+        spec: &TimeSeriesView,
+        axes: crate::operator_view::XyAxes,
+    ) -> bool {
+        if axes.x_index == axes.y_index
+            || [
                 &axes.x_axis_title,
                 &axes.y_axis_title,
                 &axes.x_units,
                 &axes.y_units,
             ]
             .iter()
-            .all(|text| valid_text(text, 160))
+            .any(|text| !valid_text(text, 160))
         {
-            let mut channels = self.channels(spec).to_vec();
-            for index in [axes.x_index, axes.y_index] {
-                if !channels.iter().any(|channel| channel.index == index) {
-                    channels.push(TimeSeriesChannel {
-                        index,
-                        title: format!("Element {index}"),
-                    });
-                }
-            }
-            if valid_channels(&channels) {
-                let changed_indices =
-                    before.x_index != axes.x_index || before.y_index != axes.y_index;
-                self.presentation
-                    .selected_channels
-                    .resize(channels.len(), true);
-                self.presentation.channels = Some(channels);
-                self.presentation.xy_axes = Some(axes);
-                if changed_indices {
-                    self.channel_graph_revision = None;
-                    self.clear();
-                }
+            return false;
+        }
+        let mut channels = self.channels(spec).to_vec();
+        for index in [axes.x_index, axes.y_index] {
+            if !channels.iter().any(|channel| channel.index == index) {
+                channels.push(TimeSeriesChannel {
+                    index,
+                    title: format!("Element {index}"),
+                });
             }
         }
+        if !valid_channels(&channels) {
+            return false;
+        }
+        let changed_indices = self
+            .axes(spec)
+            .is_none_or(|before| before.x_index != axes.x_index || before.y_index != axes.y_index);
+        self.presentation
+            .selected_channels
+            .resize(channels.len(), true);
+        self.presentation.channels = Some(channels);
+        self.presentation.xy_axes = Some(axes);
+        if changed_indices {
+            self.channel_graph_revision = None;
+            self.clear();
+        }
+        true
     }
 
     pub(super) fn xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
@@ -424,6 +441,34 @@ impl TimeSeriesPanel {
         self.reset_plot = true;
     }
 
+    pub(super) fn set_xy_autoscale(&mut self, spec: &TimeSeriesView, automatic: bool) {
+        if automatic {
+            self.presentation.xy_auto_scale = Some(true);
+            self.reset_plot = true;
+        } else {
+            self.lock_xy_range(spec);
+        }
+    }
+
+    pub(super) fn center_xy_on_zero(&mut self, spec: &TimeSeriesView) {
+        self.lock_xy_range(spec);
+        if let Some(ranges) = self.xy_range(spec) {
+            self.set_xy_range(ranges.map(|range| {
+                let radius = range[0].abs().max(range[1].abs());
+                [-radius, radius]
+            }));
+        }
+    }
+
+    pub(super) fn set_xy_range(&mut self, ranges: [[f64; 2]; 2]) -> bool {
+        if !valid_xy_range(ranges) {
+            return false;
+        }
+        self.presentation.xy_range = Some(ranges);
+        self.reset_plot = true;
+        true
+    }
+
     pub(super) fn xy_plot_settings(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
         if !spec.is_xy() {
             return;
@@ -435,24 +480,10 @@ impl TimeSeriesPanel {
                 let mut automatic = self.xy_range(spec).is_none();
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut automatic, "Autoscale").changed() {
-                        if automatic {
-                            self.presentation.xy_auto_scale = Some(true);
-                            self.reset_plot = true;
-                        } else {
-                            self.lock_xy_range(spec);
-                        }
+                        self.set_xy_autoscale(spec, automatic);
                     }
                     if ui.button("Center on zero").clicked() {
-                        self.lock_xy_range(spec);
-                        if let Some(ranges) = self.xy_range(spec) {
-                            let centered = ranges.map(|range| {
-                                let radius = range[0].abs().max(range[1].abs());
-                                [-radius, radius]
-                            });
-                            if valid_xy_range(centered) {
-                                self.presentation.xy_range = Some(centered);
-                            }
-                        }
+                        self.center_xy_on_zero(spec);
                     }
                 });
                 let mut equal = self
@@ -486,9 +517,8 @@ impl TimeSeriesPanel {
                             }
                         }
                     });
-                    if ranges != before && valid_xy_range(ranges) {
-                        self.presentation.xy_range = Some(ranges);
-                        self.reset_plot = true;
+                    if ranges != before {
+                        self.set_xy_range(ranges);
                     }
                     ui.weak("Fixed bounds; equal axis scale may add space on one axis.");
                 }

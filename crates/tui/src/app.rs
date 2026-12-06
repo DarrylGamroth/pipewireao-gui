@@ -328,8 +328,9 @@ impl App {
             changed = true;
         }
         if let Some(adapter) = self.observation.as_mut() {
-            let charts = if self.page == Page::Measurements && session_matches {
-                self.measurements.visible()
+            let charts = if session_matches {
+                self.measurements
+                    .observed_plots(self.page == Page::Measurements)
             } else {
                 Vec::new()
             };
@@ -799,6 +800,11 @@ impl App {
         if self.page == Page::Mirrors && self.mirror_settings_key(key) {
             return false;
         }
+        if self.page == Page::Measurements
+            && self.measurements.settings_key(key, self.graph.snapshot())
+        {
+            return false;
+        }
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('r') => self.refresh(),
@@ -810,6 +816,9 @@ impl App {
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.page == Page::Mirrors => self.mirrors.toggle_settings(),
             KeyCode::Char('s') if self.page == Page::Measurements => {
+                self.measurements.toggle_settings()
+            }
+            KeyCode::Char('h') if self.page == Page::Measurements => {
                 self.measurements.toggle_selector()
             }
             KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
@@ -855,6 +864,9 @@ impl App {
                 if self.page == Page::Measurements && self.measurements.selector_visible() =>
             {
                 self.measurements.toggle_selected()
+            }
+            KeyCode::Left | KeyCode::Right if self.page == Page::Measurements => {
+                self.measurements.move_selection(key == KeyCode::Right);
             }
             KeyCode::Up | KeyCode::Down if self.page == Page::Measurements => {
                 if self.measurements.selector_visible() {

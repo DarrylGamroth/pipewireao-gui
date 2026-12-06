@@ -14,6 +14,7 @@ pub enum Button {
     SetLoop(usize, bool),
     CorrectionRoles,
     MirrorSettings,
+    ChartSettings,
     PinMirror,
     ToggleMeasurement,
     ToggleMeasurementSelector,
@@ -35,6 +36,7 @@ pub struct MouseTargets {
     pub buttons: Vec<(Rect, Button)>,
     lists: Vec<(Rect, List, usize, usize)>,
     pub panels: Vec<(usize, Rect, Option<Grid>)>,
+    pub charts: Vec<(usize, Rect)>,
     pub settings: Rect,
     pub wfs_map: Rect,
 }
@@ -51,6 +53,12 @@ impl MouseTargets {
                 .settings
                 .as_ref()
                 .is_some_and(|settings| settings.entering_text())
+            || app.page == Page::Measurements
+                && app
+                    .measurements
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.entering_text())
         {
             return false;
         }
@@ -74,6 +82,7 @@ impl MouseTargets {
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
                 Button::MirrorSettings => app.mirrors.toggle_settings(),
+                Button::ChartSettings => app.measurements.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
                 Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
@@ -82,6 +91,13 @@ impl MouseTargets {
             return true;
         }
         if self.settings.contains(position) {
+            if app.page == Page::Measurements && step.is_none() {
+                return app
+                    .measurements
+                    .settings
+                    .as_mut()
+                    .is_some_and(|settings| settings.click(position));
+            }
             return if let Some(forward) = step {
                 app.key(if forward { KeyCode::Down } else { KeyCode::Up });
                 true
@@ -125,12 +141,16 @@ impl MouseTargets {
                         List::Sessions => app.session_row = index,
                         List::Nodes => app.node_row = index,
                         List::Mirrors => app.mirrors.select_panel(index),
-                        List::Measurements => app.measurements.selected = index,
+                        List::Measurements => app.measurements.select(index),
                         List::WfsSensors => app.wfs.select_sensor(index),
                         List::WfsRows => app.wfs.select_row(index),
                     }
                 }
             }
+            return true;
+        }
+        if let Some(&(index, _)) = self.charts.iter().find(|(_, area)| area.contains(position)) {
+            app.measurements.select(index);
             return true;
         }
         let Some((panel, _, grid)) = self

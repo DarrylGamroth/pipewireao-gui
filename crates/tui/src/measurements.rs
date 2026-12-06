@@ -1,3 +1,4 @@
+use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec},
@@ -8,13 +9,14 @@ use pipewireao_gui::{
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Style},
+    style::{Color, Style, Stylize},
     symbols::Marker,
     text::{Line, Span},
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, List, ListState, Paragraph},
 };
 
 use crate::mouse::{List as MouseList, MouseTargets};
+mod settings;
 
 #[derive(Default)]
 pub struct Measurements {
@@ -22,6 +24,7 @@ pub struct Measurements {
     open: Vec<bool>,
     observing: Vec<usize>,
     selector_hidden: bool,
+    pub settings: Option<settings::Settings>,
     pub selected: usize,
     pub slots: usize,
 }
@@ -67,15 +70,62 @@ impl Measurements {
     pub fn toggle_selected(&mut self) {
         if let Some(open) = self.open.get_mut(self.selected) {
             *open = !*open;
+            if !*open && !self.observing.contains(&self.selected) {
+                self.views[self.selected].hide(&mut Vec::new());
+            }
+        }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.views.len() && index != self.selected {
+            self.selected = index;
+            if self.settings.is_some() {
+                self.settings = Some(settings::Settings::default());
+            }
         }
     }
 
     pub fn move_selection(&mut self, forward: bool) {
-        self.selected = if forward {
+        self.select(if forward {
             (self.selected + 1).min(self.views.len().saturating_sub(1))
         } else {
             self.selected.saturating_sub(1)
+        });
+    }
+
+    pub fn toggle_settings(&mut self) {
+        self.settings = if self.settings.is_none() && self.has_plots() {
+            Some(settings::Settings::default())
+        } else {
+            None
         };
+    }
+
+    pub fn settings_key(&mut self, key: KeyCode, snapshot: &ClientSnapshot) -> bool {
+        let Some(settings) = self.settings.as_mut() else {
+            return false;
+        };
+        if !settings.entering_text() {
+            match key {
+                KeyCode::Esc | KeyCode::Char('s') => {
+                    self.settings = None;
+                    return true;
+                }
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Enter
+                | KeyCode::Char('/') => {}
+                _ => return false,
+            }
+        }
+        let view = &mut self.views[self.selected];
+        let id = view.id().to_owned();
+        if let Some(mut chart) = view.chart_settings() {
+            settings.key(key, &mut chart, snapshot, &id);
+        }
+        true
     }
 
     pub fn visible(&self) -> Vec<usize> {
@@ -99,11 +149,29 @@ impl Measurements {
         }
     }
 
+    pub fn observed_plots(&self, displayed: bool) -> Vec<usize> {
+        let mut active = if displayed {
+            self.visible()
+        } else {
+            Vec::new()
+        };
+        for (index, (view, &open)) in self.views.iter().zip(&self.open).enumerate() {
+            if open && view.background_history_enabled() && !active.contains(&index) {
+                active.push(index);
+            }
+        }
+        active
+    }
+
     pub fn observe(&mut self, snapshot: &ClientSnapshot, visible: Vec<usize>) -> Vec<ClientIntent> {
         let mut intents = Vec::new();
         for &index in &self.observing {
             if !visible.contains(&index) {
-                self.views[index].hide(&mut intents);
+                if self.open[index] {
+                    self.views[index].pause_observations(&mut intents);
+                } else {
+                    self.views[index].hide(&mut intents);
+                }
             }
         }
         self.ingest(snapshot, &visible);
@@ -115,7 +183,11 @@ impl Measurements {
     }
 
     pub fn disconnect(&mut self) {
-        self.observe(&ClientSnapshot::default(), Vec::new());
+        let mut intents = Vec::new();
+        for view in &mut self.views {
+            view.hide(&mut intents);
+        }
+        self.observing.clear();
     }
 
     pub fn is_streaming(&self) -> bool {
@@ -123,8 +195,10 @@ impl Measurements {
     }
 }
 
-fn regions(area: Rect, selector_visible: bool) -> [Rect; 2] {
-    let width = if selector_visible {
+fn regions(area: Rect, selector_visible: bool, settings: bool) -> [Rect; 2] {
+    let width = if settings {
+        (area.width / 2).min(44)
+    } else if selector_visible {
         (area.width / 3).min(29)
     } else {
         0
@@ -132,18 +206,28 @@ fn regions(area: Rect, selector_visible: bool) -> [Rect; 2] {
     Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area)
 }
 
-pub fn slots(area: Rect, selector_visible: bool) -> usize {
-    crate::mirror_view::slots(regions(area, selector_visible)[0])
+pub fn slots(area: Rect, selector_visible: bool, settings: bool) -> usize {
+    crate::mirror_view::slots(regions(area, selector_visible, settings)[0])
 }
 
 pub fn draw(
     frame: &mut Frame<'_>,
     area: Rect,
-    measurements: &Measurements,
+    measurements: &mut Measurements,
     mouse: &mut MouseTargets,
 ) {
-    let [plots, selector] = regions(area, measurements.selector_visible());
-    if !selector.is_empty() {
+    let [plots, selector] = regions(
+        area,
+        measurements.selector_visible(),
+        measurements.settings.is_some(),
+    );
+    if let Some(settings) = measurements.settings.as_mut() {
+        let view = &mut measurements.views[measurements.selected];
+        let (title, id) = (view.title().to_owned(), view.id().to_owned());
+        if let Some(chart) = view.chart_settings() {
+            mouse.settings = settings.draw(frame, selector, &title, &id, &chart);
+        }
+    } else if !selector.is_empty() {
         let items = measurements
             .views
             .iter()
@@ -169,10 +253,15 @@ pub fn draw(
     }
     let visible = measurements.visible();
     if visible.is_empty() {
-        let message = match (measurements.has_plots(), measurements.selector_visible()) {
-            (true, true) => "Select a measurement and press Enter to show it.",
-            (true, false) => "Press s to show the measurement selector.",
-            (false, _) => "No measurement plots configured.",
+        let message = match (
+            measurements.has_plots(),
+            measurements.selector_visible(),
+            measurements.settings.is_some(),
+        ) {
+            (true, _, true) => "Close Settings to choose a plot.",
+            (true, true, false) => "Select a measurement and press Enter to show it.",
+            (true, false, false) => "Press h to show the measurement selector.",
+            (false, _, _) => "No measurement plots configured.",
         };
         frame.render_widget(Paragraph::new(message), plots);
         return;
@@ -183,8 +272,15 @@ pub fn draw(
     for (indices, row) in visible.chunks(columns).zip(rows.iter().copied()) {
         let cells = Layout::horizontal(vec![Constraint::Fill(1); indices.len()]).split(row);
         for (&index, area) in indices.iter().zip(cells.iter().copied()) {
+            mouse.charts.push((index, area));
             let view = &measurements.views[index];
-            let block = Block::bordered().title(view.title());
+            let title = Span::raw(view.title());
+            let title = if index == measurements.selected {
+                title.reversed()
+            } else {
+                title
+            };
+            let block = Block::bordered().title(title);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             if let Some(plot) = view.measurement_plot() {

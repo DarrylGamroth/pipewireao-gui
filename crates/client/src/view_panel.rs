@@ -33,7 +33,7 @@ pub use rtc_graph_controls::RtcGraphControlsPanel;
 pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessionPickerView};
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
-    MeasurementAxes, MeasurementPlot, TimeSeriesPresentation, measurement_grid,
+    ChartSettings, MeasurementAxes, MeasurementPlot, TimeSeriesPresentation, measurement_grid,
     measurement_tick_label,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
@@ -735,6 +735,15 @@ impl ViewPanel {
             return None;
         };
         panel.measurement_plot(spec)
+    }
+
+    pub fn chart_settings(&mut self) -> Option<ChartSettings<'_>> {
+        match &mut self.state {
+            ViewState::TimeSeries { spec, panel } if spec.indicator().is_none() => {
+                Some(ChartSettings { spec, panel })
+            }
+            _ => None,
+        }
     }
 
     pub fn update(&mut self, snapshot: &ClientSnapshot) {
