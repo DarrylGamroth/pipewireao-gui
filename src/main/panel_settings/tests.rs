@@ -394,3 +394,48 @@ fn settings_popup_grows_again_after_collapsing_a_section() {
     render_popup(vec![], 110.0);
     assert!(popup().height() <= 112.0);
 }
+
+#[test]
+fn switching_rtc_tabs_preserves_the_dock_width_with_settings_open_or_closed() {
+    fn tab_right(output: &egui::FullOutput) -> f32 {
+        output
+            .shapes
+            .iter()
+            .find_map(|paint| match &paint.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == "RTC session"
+                        && (230.0..500.0).contains(&text.pos.x)
+                        && text.pos.y < 180.0 =>
+                {
+                    Some(paint.clip_rect.right())
+                }
+                _ => None,
+            })
+            .expect("visible RTC session tab")
+    }
+
+    for open in [false, true] {
+        let mut app = app();
+        let context = egui::Context::default();
+        app.settings_layout.set_open(open);
+        app.reveal_panel(PanelTab::RtcTransaction);
+        app.reveal_panel(PanelTab::RtcSession);
+        render(&mut app, &context, vec![]);
+        let session = render(&mut app, &context, vec![]);
+        let before = app.settings_layout.clone();
+        app.reveal_panel(PanelTab::RtcTransaction);
+        render(&mut app, &context, vec![]);
+        let transaction = render(&mut app, &context, vec![]);
+
+        assert_eq!(
+            tab_right(&session),
+            tab_right(&transaction),
+            "Settings open: {open}"
+        );
+        assert_eq!(app.settings_layout, before);
+        assert_eq!(has_text(&transaction, "This panel has no settings."), open);
+        app.reveal_panel(PanelTab::RtcSession);
+        let session_again = render(&mut app, &context, vec![]);
+        assert_eq!(tab_right(&session), tab_right(&session_again));
+    }
+}
