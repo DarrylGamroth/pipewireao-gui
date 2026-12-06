@@ -50,9 +50,10 @@ and below them on a narrow terminal.
 Use up and down to select a setting, and left and right to collapse or expand
 a section. Press `/` to search the tree and `[` or `]` to change panels.
 Under **Display**, Enter toggles **Remove piston**, **Remove tip/tilt**, or
-**Correction roles** for the focused map. Under **Colour scale**, Enter on
-**Range** cycles through **Auto**, **Mirror limits** when available, and
-**Custom**. Select **Display limit** to enter a custom limit. These settings
+**Correction roles** for the focused map. **Map scale** uses whole-number
+magnification in **Fit** or keeps a compact map at **1×**. Under **Colour
+scale**, Enter on **Range** cycles through **Auto**, **Mirror limits** when
+available, and **Custom**. Select **Display limit** to enter a custom limit. These settings
 affect only the display and are kept separately for each DM panel.
 
 Open **Metadata** for the latest observed sample. Shape control shows
@@ -80,6 +81,8 @@ For Shack–Hartmann sensors, the map colours each subaperture by flux.
 Invalid subapertures are red and the selected subaperture is yellow.
 Select a subaperture with the mouse or arrow keys to see its flux and
 slope values. Press Enter to switch between the map and the table.
+Press `s` for **Settings** to enter a subaperture number or choose **Fit**
+or **1×** under **Map scale**.
 For pyramid sensors, each **Pupil** row shows its detector origin and raw
 flux in ADU per exposure. Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and

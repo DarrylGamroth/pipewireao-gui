@@ -372,6 +372,7 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
 #[test]
 fn terminal_draws_command_order_units_and_measurements() {
     let mut mirrors = mirrors();
+    mirrors.displays[0].scale = crate::view::MapScale::Compact;
     let (mut model, [demanded, _]) = model();
     apply_intents(&mut mirrors, &mut model, true);
     publish(
@@ -612,6 +613,7 @@ fn colour_range_cycles_and_keeps_the_custom_display_limit() {
 #[test]
 fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
     let mut mirrors = mirrors_with_grid(24, 10);
+    mirrors.displays[0].scale = crate::view::MapScale::Compact;
     let (mut model, [demanded, _]) = model();
     apply_intents(&mut mirrors, &mut model, true);
     publish(
@@ -655,6 +657,7 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
 
     let mut app = crate::app::App::new(None, None);
     app.mirrors = mirrors();
+    app.mirrors.displays[0].scale = crate::view::MapScale::Compact;
     app.page = crate::app::Page::Mirrors;
     let (mut model, [demanded, _]) = model();
     apply_intents(&mut app.mirrors, &mut model, true);
@@ -693,6 +696,26 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
     assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 0);
     assert!(click(&mut app, grid.x, grid.y));
     assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 2);
+
+    app.mirrors.toggle_settings();
+    use_setting(&mut app.mirrors, "Map scale");
+    app.mirrors.close_settings();
+    terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let scaled = mouse.panels[0].2.as_ref().unwrap().area;
+    assert!(scaled.width > grid.width);
+    assert_eq!(scaled.width / grid.width, scaled.height / grid.height);
+    assert!(mouse.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: scaled.right() - 1,
+            row: scaled.bottom() - 1,
+            modifiers: KeyModifiers::empty(),
+        }
+    ));
+    assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 0);
 }
 
 #[test]
@@ -730,7 +753,10 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
         .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
         .unwrap();
     for map in [first_map, second_map] {
-        assert_eq!(frame.buffer[(map.x + 1, map.y)].fg, Color::Rgb(255, 255, 0));
+        assert_eq!(
+            frame.buffer[(map.x + map.width / 2, map.y)].fg,
+            Color::Rgb(255, 255, 0)
+        );
     }
     mirrors.set_slots(1);
     assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 1);

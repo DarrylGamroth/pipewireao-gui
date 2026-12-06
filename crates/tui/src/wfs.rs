@@ -1,3 +1,4 @@
+use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec},
@@ -10,13 +11,27 @@ use ratatui::{
     widgets::{Block, List, ListState, Paragraph, Row, Table, TableState},
 };
 
-use crate::mouse::{List as MouseList, MouseTargets};
+use crate::{
+    mouse::{List as MouseList, MouseTargets},
+    settings::{Action, Row as Setting, Section, Settings},
+    view::MapScale,
+};
 mod map;
 
 struct Sensor {
     id: String,
     title: String,
+    detector: String,
     readout: Option<WfsReadout>,
+    scale: MapScale,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Field {
+    View,
+    Scale,
+    Selection,
+    ReadOnly(&'static str),
 }
 
 #[derive(Default)]
@@ -26,6 +41,7 @@ pub struct Wfs {
     rows: TableState,
     observing: Option<usize>,
     show_table: bool,
+    settings: Option<Settings<&'static str, Field>>,
 }
 
 impl Wfs {
@@ -47,20 +63,23 @@ impl Wfs {
                     if !products {
                         return None;
                     }
-                    let title = match view {
-                        OperatorViewSpec::NdArray(spec) => &spec.title,
-                        OperatorViewSpec::VideoSource(spec) => &spec.title,
+                    let (title, source) = match view {
+                        OperatorViewSpec::NdArray(spec) => (&spec.title, &spec.source),
+                        OperatorViewSpec::VideoSource(spec) => (&spec.title, &spec.source),
                         _ => return None,
                     };
                     Some(Sensor {
                         id: view.id().to_owned(),
                         title: title.clone(),
+                        detector: source.node_name.clone(),
                         readout: WfsReadout::new(overlay),
+                        scale: MapScale::default(),
                     })
                 })
             })
             .collect();
         self.observing = None;
+        self.settings = None;
         self.selected = self.selected.min(self.sensors.len().saturating_sub(1));
         self.select_row(self.rows.selected().unwrap_or_default());
     }
@@ -81,6 +100,123 @@ impl Wfs {
         if self.has_map() {
             self.show_table = !self.show_table;
         }
+    }
+
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    pub fn entering_text(&self) -> bool {
+        self.settings.as_ref().is_some_and(Settings::entering_text)
+    }
+
+    pub fn toggle_settings(&mut self) {
+        self.settings = if self.settings.is_none() && self.has_sensors() {
+            let mut settings = Settings::default();
+            settings.open(["Display"]);
+            Some(settings)
+        } else {
+            None
+        };
+    }
+
+    pub fn click_settings(&mut self, position: Position) -> bool {
+        self.settings
+            .as_mut()
+            .is_some_and(|settings| settings.click(position))
+    }
+
+    pub fn settings_key(&mut self, key: KeyCode) -> bool {
+        let Some(mut settings) = self.settings.take() else {
+            return false;
+        };
+        if !settings.entering_text() && matches!(key, KeyCode::Esc | KeyCode::Char('s')) {
+            return true;
+        }
+        let handled = settings.handles(key);
+        if handled {
+            match settings.key(
+                key,
+                || self.setting_sections(),
+                |field| matches!(field, Field::View | Field::Scale),
+            ) {
+                Some(Action::Activate(row, key)) => match row.field {
+                    Field::View => self.toggle_view(),
+                    Field::Scale => self.sensors[self.selected].scale.toggle(),
+                    Field::Selection if key == KeyCode::Enter => settings.begin_edit(row, ()),
+                    _ => {}
+                },
+                Some(Action::Apply(edit)) => {
+                    let count = self.sensors[self.selected]
+                        .readout
+                        .as_ref()
+                        .map_or(0, |readout| readout.origins().len());
+                    if let Some(index) = edit
+                        .text
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| index.checked_sub(1))
+                        .filter(|index| *index < count)
+                    {
+                        self.select_row(index);
+                    } else {
+                        settings.reject(edit, format!("Enter a number from 1 to {count}"));
+                    }
+                }
+                None => {}
+            }
+        }
+        self.settings = Some(settings);
+        handled
+    }
+
+    fn setting_sections(&self) -> Vec<Section<&'static str, Field>> {
+        let Some(sensor) = self.sensors.get(self.selected) else {
+            return Vec::new();
+        };
+        let Some(readout) = &sensor.readout else {
+            return Vec::new();
+        };
+        let read_only = |label, value| Setting::read_only(Field::ReadOnly(label), label, value);
+        let mut display = Vec::new();
+        if self.has_map() {
+            display.extend([
+                Setting::new(
+                    Field::View,
+                    "View",
+                    if self.showing_map() { "Map" } else { "Table" },
+                ),
+                Setting::new(Field::Scale, "Map scale", sensor.scale.label()),
+            ]);
+        }
+        display.push(Setting::new(
+            Field::Selection,
+            if self.has_map() {
+                "Subaperture"
+            } else {
+                "Pupil"
+            },
+            (self.rows.selected().unwrap_or_default() + 1).to_string(),
+        ));
+        let mut metadata = vec![read_only("Flux units", readout.flux_units().to_owned())];
+        if let Some(units) = readout.slope_units() {
+            metadata.push(read_only("Slope units", units.to_owned()));
+        }
+        vec![
+            Section::new(
+                "Source",
+                "Source",
+                vec![read_only("Detector", sensor.detector.clone())],
+            ),
+            Section::new("Display", "Display", display),
+            Section::new("Metadata", "Metadata", metadata),
+            Section::new(
+                "Details",
+                "Details",
+                vec![read_only("View ID", sensor.id.clone())],
+            ),
+        ]
     }
 
     fn shack_hartmann_layout(
@@ -160,6 +296,16 @@ impl Wfs {
         snapshot: &ClientSnapshot,
         mouse: &mut MouseTargets,
     ) {
+        let area = if self.settings_open() {
+            let [content, sidebar] = crate::view::settings_sidebar(area);
+            let sections = self.setting_sections();
+            let title = &self.sensors[self.selected].title;
+            let settings = self.settings.as_mut().expect("Settings are open");
+            mouse.settings = settings.draw(frame, sidebar, title, sections, "");
+            content
+        } else {
+            area
+        };
         let Some(sensor) = self.sensors.get(self.selected) else {
             frame.render_widget(Paragraph::new("No WFS measurements configured."), area);
             return;
@@ -212,6 +358,7 @@ impl Wfs {
                     WfsSamples::Pupils(_) => None,
                 }),
                 self.rows.selected().unwrap_or_default(),
+                sensor.scale,
             );
             return;
         }
@@ -323,4 +470,4 @@ fn number(value: Option<f32>) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

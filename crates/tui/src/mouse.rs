@@ -13,8 +13,7 @@ pub enum Button {
     Disconnect,
     SetLoop(usize, bool),
     CorrectionRoles,
-    MirrorSettings,
-    ChartSettings,
+    Settings,
     PinMirror,
     ToggleMeasurement,
     ToggleMeasurementSelector,
@@ -47,19 +46,7 @@ impl MouseTargets {
     }
 
     pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
-        if app.edit.is_some()
-            || app
-                .mirrors
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.entering_text())
-            || app.page == Page::Measurements
-                && app
-                    .measurements
-                    .settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.entering_text())
-        {
+        if app.edit.is_some() || app.editing_settings() {
             return false;
         }
         let position = Position::new(event.column, event.row);
@@ -81,8 +68,7 @@ impl MouseTargets {
                 Button::Disconnect => app.disconnect(),
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
-                Button::MirrorSettings => app.mirrors.toggle_settings(),
-                Button::ChartSettings => app.measurements.toggle_settings(),
+                Button::Settings => app.toggle_settings(),
                 Button::PinMirror => app.mirrors.toggle_pin(),
                 Button::ToggleMeasurement => app.measurements.toggle_selected(),
                 Button::ToggleMeasurementSelector => app.measurements.toggle_selector(),
@@ -91,21 +77,23 @@ impl MouseTargets {
             return true;
         }
         if self.settings.contains(position) {
-            if app.page == Page::Measurements && step.is_none() {
-                return app
+            if let Some(forward) = step {
+                app.key(if forward { KeyCode::Down } else { KeyCode::Up });
+                return true;
+            }
+            return match app.page {
+                Page::Mirrors => app
+                    .mirrors
+                    .settings
+                    .as_mut()
+                    .is_some_and(|settings| settings.click(position)),
+                Page::Measurements => app
                     .measurements
                     .settings
                     .as_mut()
-                    .is_some_and(|settings| settings.click(position));
-            }
-            return if let Some(forward) = step {
-                app.key(if forward { KeyCode::Down } else { KeyCode::Up });
-                true
-            } else {
-                app.mirrors
-                    .settings
-                    .as_mut()
-                    .is_some_and(|settings| settings.click(position))
+                    .is_some_and(|settings| settings.click(position)),
+                Page::Wfs => app.wfs.click_settings(position),
+                _ => false,
             };
         }
         if self.wfs_map.contains(position) {

@@ -476,29 +476,61 @@ impl App {
         true
     }
 
+    pub fn has_panel_settings(&self) -> bool {
+        match self.page {
+            Page::Mirrors => self.mirrors.has_panels(),
+            Page::Measurements => self.measurements.has_plots(),
+            Page::Wfs => self.wfs.has_sensors(),
+            _ => false,
+        }
+    }
+
+    pub fn settings_open(&self) -> bool {
+        match self.page {
+            Page::Mirrors => self.mirrors.settings.is_some(),
+            Page::Measurements => self.measurements.settings.is_some(),
+            Page::Wfs => self.wfs.settings_open(),
+            _ => false,
+        }
+    }
+
+    pub fn editing_settings(&self) -> bool {
+        match self.page {
+            Page::Mirrors => self
+                .mirrors
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.entering_text()),
+            Page::Measurements => self
+                .measurements
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.entering_text()),
+            Page::Wfs => self.wfs.entering_text(),
+            _ => false,
+        }
+    }
+
+    pub fn toggle_settings(&mut self) {
+        match self.page {
+            Page::Mirrors => self.mirrors.toggle_settings(),
+            Page::Measurements => self.measurements.toggle_settings(),
+            Page::Wfs => self.wfs.toggle_settings(),
+            _ => {}
+        }
+    }
+
     fn mirror_settings_key(&mut self, key: KeyCode) -> bool {
         if self.mirrors.settings_view().is_none() {
             return false;
         }
-        let entering = self
-            .mirrors
-            .settings
-            .as_ref()
-            .is_some_and(|settings| settings.entering_text());
-        if !entering {
-            match key {
-                KeyCode::Esc | KeyCode::Char('s') => {
-                    self.mirrors.close_settings();
-                    return true;
-                }
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Enter
-                | KeyCode::Char('/') => {}
-                _ => return false,
-            }
+        let settings = self.mirrors.settings.as_ref().expect("Settings are open");
+        if !settings.entering_text() && matches!(key, KeyCode::Esc | KeyCode::Char('s')) {
+            self.mirrors.close_settings();
+            return true;
+        }
+        if !settings.handles(key) {
+            return false;
         }
         let session_matches = self.graph_matches();
         let (settings, view, display) = self.mirrors.settings_parts().expect("Settings are open");
@@ -797,12 +829,12 @@ impl App {
             },
             None => {}
         }
-        if self.page == Page::Mirrors && self.mirror_settings_key(key) {
-            return false;
-        }
-        if self.page == Page::Measurements
-            && self.measurements.settings_key(key, self.graph.snapshot())
-        {
+        if match self.page {
+            Page::Mirrors => self.mirror_settings_key(key),
+            Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
+            Page::Wfs => self.wfs.settings_key(key),
+            _ => false,
+        } {
             return false;
         }
         match key {
@@ -814,10 +846,7 @@ impl App {
             KeyCode::Char('g') => self.show_page(Page::Graph),
             KeyCode::Char('c') => self.show_page(Page::Sessions),
             KeyCode::Char('d') => self.disconnect(),
-            KeyCode::Char('s') if self.page == Page::Mirrors => self.mirrors.toggle_settings(),
-            KeyCode::Char('s') if self.page == Page::Measurements => {
-                self.measurements.toggle_settings()
-            }
+            KeyCode::Char('s') if self.has_panel_settings() => self.toggle_settings(),
             KeyCode::Char('h') if self.page == Page::Measurements => {
                 self.measurements.toggle_selector()
             }

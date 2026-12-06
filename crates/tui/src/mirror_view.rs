@@ -10,6 +10,7 @@ use ratatui::{
 use crate::{
     mirrors::Mirrors,
     mouse::{List as MouseList, MouseTargets},
+    view::MapScale,
 };
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
@@ -105,7 +106,8 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
         );
         return None;
     };
-    let presentation = &mirrors.display(index).presentation;
+    let display = mirrors.display(index);
+    let presentation = &display.presentation;
     let (values, fitted) = sample.displayed_values(presentation);
     sample.values = &values;
     let fit_unavailable = presentation.remove_tip_tilt && !fitted;
@@ -185,11 +187,20 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
     let details_height = (lines.len() as u16 + 2).min(inner.height.saturating_sub(map_height));
     let [details, map] =
         Layout::vertical([Constraint::Length(details_height), Constraint::Fill(1)]).areas(inner);
-    let mut grid = Grid::new(map, &sample, actuator);
+    let lower = format!("{:+.3e}", -limit);
+    let upper = format!("{limit:+.3e}");
+    let colorbar = if show_roles {
+        0
+    } else {
+        crate::view::side_colorbar_width(lower.len().max(upper.len()) as u16)
+    };
+    let mut grid = Grid::new(map, &sample, actuator, display.scale, colorbar);
     let side_colorbar = !show_roles
-        && grid
-            .as_mut()
-            .is_some_and(|grid| draw_side_colorbar(frame, map, grid, limit));
+        && grid.as_mut().is_some_and(|grid| {
+            crate::view::side_colorbar(frame, map, &mut grid.area, &lower, &upper, |from_top| {
+                rgb(value_color((1.0 - 2.0 * from_top) * limit, limit))
+            })
+        });
     if show_roles {
         lines.push(Line::from(
             [
@@ -237,17 +248,6 @@ fn readout_columns(
     left
 }
 
-fn draw_side_colorbar(frame: &mut Frame<'_>, available: Rect, grid: &mut Grid, limit: f32) -> bool {
-    crate::view::side_colorbar(
-        frame,
-        available,
-        &mut grid.area,
-        &format!("{:+.3e}", -limit),
-        &format!("{limit:+.3e}"),
-        |from_top| rgb(value_color((1.0 - 2.0 * from_top) * limit, limit)),
-    )
-}
-
 fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
     let lower = format!("{:+.3e} ", -limit);
     let upper = format!(" {limit:+.3e}");
@@ -270,43 +270,56 @@ pub struct Grid {
     pub area: Rect,
     first_column: usize,
     first_row: usize,
+    columns: usize,
     rows: usize,
+    scale: usize,
 }
 
 impl Grid {
-    fn new(available: Rect, sample: &DeformableMirrorSample<'_>, selected: usize) -> Option<Self> {
+    fn new(
+        available: Rect,
+        sample: &DeformableMirrorSample<'_>,
+        selected: usize,
+        map_scale: MapScale,
+        colorbar: u16,
+    ) -> Option<Self> {
         if available.is_empty() {
             return None;
         }
         let [columns, rows] = sample.layout.grid_shape();
         let positions = sample.layout.command_positions();
         let &[column, row] = positions.get(selected).unwrap_or(&positions[0]);
-        let width = columns.min(usize::from(available.width));
-        let height = rows.min(usize::from(available.height) * 2);
-        let rows_on_screen = height.div_ceil(2) as u16;
+        let scale = map_scale.factor(available, [columns, rows], colorbar);
+        let visible_columns = columns.min(usize::from(available.width) / scale);
+        let visible_rows = rows.min(usize::from(available.height) * 2 / scale);
+        let width = (visible_columns * scale) as u16;
+        let rows_on_screen = (visible_rows * scale).div_ceil(2) as u16;
         Some(Self {
             area: Rect::new(
-                available.x + (available.width - width as u16) / 2,
+                available.x + (available.width - width) / 2,
                 available.y + (available.height - rows_on_screen) / 2,
-                width as u16,
+                width,
                 rows_on_screen,
             ),
-            first_column: (column - 1).saturating_sub(width / 2).min(columns - width),
-            first_row: (row - 1).saturating_sub(height / 2).min(rows - height),
-            rows: height,
+            first_column: (column - 1)
+                .saturating_sub(visible_columns / 2)
+                .min(columns - visible_columns),
+            first_row: (row - 1)
+                .saturating_sub(visible_rows / 2)
+                .min(rows - visible_rows),
+            columns: visible_columns,
+            rows: visible_rows,
+            scale,
         })
     }
 
-    fn cell(&self, [column, row]: [usize; 2]) -> Option<(Position, usize)> {
+    fn cell(&self, [column, row]: [usize; 2]) -> Option<[usize; 2]> {
         let column = (column - 1).checked_sub(self.first_column)?;
         let row = (row - 1).checked_sub(self.first_row)?;
-        if column >= usize::from(self.area.width) || row >= self.rows {
+        if column >= self.columns || row >= self.rows {
             return None;
         }
-        Some((
-            Position::new(self.area.x + column as u16, self.area.y + (row / 2) as u16),
-            row % 2,
-        ))
+        Some([column * self.scale, row * self.scale])
     }
 
     pub fn actuator_at(
@@ -315,12 +328,21 @@ impl Grid {
         positions: &[[usize; 2]],
         selected: usize,
     ) -> Option<usize> {
+        if !self.area.contains(position) {
+            return None;
+        }
+        let column = usize::from(position.x - self.area.x);
+        let row = 2 * usize::from(position.y - self.area.y);
         let mut hits = [None; 2];
         for (index, &source) in positions.iter().enumerate() {
-            if let Some((cell, half)) = self.cell(source)
-                && cell == position
+            if let Some([x, y]) = self.cell(source)
+                && (x..x + self.scale).contains(&column)
             {
-                hits[half] = Some(index);
+                for (half, hit) in hits.iter_mut().enumerate() {
+                    if (y..y + self.scale).contains(&(row + half)) {
+                        *hit = Some(index);
+                    }
+                }
             }
         }
         match hits {
@@ -346,10 +368,9 @@ fn draw_grid(
         .zip(sample.values)
         .enumerate()
     {
-        let Some((position, half)) = grid.cell(source) else {
+        let Some([x, y]) = grid.cell(source) else {
             continue;
         };
-        let cell = &mut buffer[position];
         let role = if show_roles {
             sample
                 .feedback(index)
@@ -365,7 +386,12 @@ fn draw_grid(
             role,
             sample.clipping_level(index),
         );
-        crate::view::paint_half(cell, half == 0, color);
+        for y in y..y + grid.scale {
+            for x in x..x + grid.scale {
+                let position = Position::new(grid.area.x + x as u16, grid.area.y + (y / 2) as u16);
+                crate::view::paint_half(&mut buffer[position], y % 2 == 0, color);
+            }
+        }
     }
 }
 

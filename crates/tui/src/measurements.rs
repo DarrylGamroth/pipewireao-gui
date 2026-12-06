@@ -105,20 +105,12 @@ impl Measurements {
         let Some(settings) = self.settings.as_mut() else {
             return false;
         };
-        if !settings.entering_text() {
-            match key {
-                KeyCode::Esc | KeyCode::Char('s') => {
-                    self.settings = None;
-                    return true;
-                }
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Enter
-                | KeyCode::Char('/') => {}
-                _ => return false,
-            }
+        if !settings.entering_text() && matches!(key, KeyCode::Esc | KeyCode::Char('s')) {
+            self.settings = None;
+            return true;
+        }
+        if !settings.handles(key) {
+            return false;
         }
         let view = &mut self.views[self.selected];
         let id = view.id().to_owned();
@@ -196,9 +188,10 @@ impl Measurements {
 }
 
 fn regions(area: Rect, selector_visible: bool, settings: bool) -> [Rect; 2] {
-    let width = if settings {
-        (area.width / 2).min(44)
-    } else if selector_visible {
+    if settings {
+        return crate::view::settings_sidebar(area);
+    }
+    let width = if selector_visible {
         (area.width / 3).min(29)
     } else {
         0
@@ -574,4 +567,4 @@ fn equalize_ranges(range: &mut [[f64; 2]; 2], canvas: Rect) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

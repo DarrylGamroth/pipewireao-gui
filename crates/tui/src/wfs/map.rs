@@ -1,3 +1,4 @@
+use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
     view_panel::{SubapertureMeasurement, WfsReadout},
@@ -13,6 +14,7 @@ use ratatui::{
 const SELECTED: Color = Color::Rgb(255, 255, 0);
 const INVALID: Color = Color::LightRed;
 const UNAVAILABLE: Color = Color::DarkGray;
+const FLUX_LABEL_WIDTH: usize = 10;
 
 pub(super) fn draw(
     frame: &mut Frame<'_>,
@@ -21,6 +23,7 @@ pub(super) fn draw(
     layout: &NativeShackHartmannLayout,
     samples: Option<&[SubapertureMeasurement]>,
     selected: usize,
+    scale: MapScale,
 ) -> Rect {
     let [map_area, details] = if area.width >= 72 {
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
@@ -32,19 +35,17 @@ pub(super) fn draw(
         .areas(area)
     };
     let flux_range = samples.and_then(flux_range);
-    let mut map = fit_map(map_area, layout);
-    let side_colorbar = flux_range
+    let labels = flux_range
         .filter(|[low, high]| low < high)
-        .is_some_and(|[low, high]| {
-            crate::view::side_colorbar(
-                frame,
-                map_area,
-                &mut map,
-                &format!("{low:.1}"),
-                &format!("{high:.1}"),
-                |from_top| flux_color(1.0 - f64::from(from_top)),
-            )
-        });
+        .map(|[low, high]| (flux_label(low), flux_label(high)));
+    // Reserve a fixed width so changing flux values cannot change map scale.
+    let colorbar = crate::view::side_colorbar_width(FLUX_LABEL_WIDTH as u16);
+    let mut map = fit_map(map_area, layout, scale, colorbar);
+    let side_colorbar = labels.as_ref().is_some_and(|(low, high)| {
+        crate::view::side_colorbar(frame, map_area, &mut map, low, high, |from_top| {
+            flux_color(1.0 - f64::from(from_top))
+        })
+    });
     if let Some(&[row, column]) = layout.subaperture_origins.get(selected) {
         let values = samples.and_then(|rows| rows.get(selected));
         let [slope_x, slope_y] = values.and_then(|sample| sample.slope).map_or_else(
@@ -94,7 +95,16 @@ pub(super) fn draw(
     map
 }
 
-fn fit_map(area: Rect, layout: &NativeShackHartmannLayout) -> Rect {
+fn flux_label(value: f64) -> String {
+    let decimal = format!("{value:.1}");
+    if decimal.len() <= FLUX_LABEL_WIDTH {
+        format!("{decimal:<FLUX_LABEL_WIDTH$}")
+    } else {
+        format!("{value:<FLUX_LABEL_WIDTH$.3e}")
+    }
+}
+
+fn fit_map(area: Rect, layout: &NativeShackHartmannLayout, scale: MapScale, colorbar: u16) -> Rect {
     let columns = layout.detector_shape[1];
     let rows = map_rows(layout);
     // At full size, one square half-cell per subaperture fits regular grids.
@@ -105,6 +115,16 @@ fn fit_map(area: Rect, layout: &NativeShackHartmannLayout) -> Rect {
     let aspect = 2.0 * f64::from(columns) / f64::from(rows);
     let fitted_width = width.min((f64::from(height) * aspect).round() as u32) as u16;
     let fitted_height = height.min((f64::from(width) / aspect).round() as u32) as u16;
+    if fitted_width == 0 || fitted_height == 0 {
+        return Rect::default();
+    }
+    let factor = scale.factor(
+        area,
+        [usize::from(fitted_width), 2 * usize::from(fitted_height)],
+        colorbar,
+    ) as u16;
+    let fitted_width = fitted_width * factor;
+    let fitted_height = fitted_height * factor;
     Rect::new(
         area.x + (area.width - fitted_width) / 2,
         area.y + (area.height - fitted_height) / 2,
@@ -288,21 +308,33 @@ mod tests {
             subaperture_origins: vec![[0, 0], [308, 0]],
         };
         let available = Rect::new(0, 0, 60, 20);
-        let mut map = fit_map(available, &layout);
-        assert_eq!((map.width, map.height), (16, 8));
-        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let fitted = fit_map(available, &layout, MapScale::Fit, 10);
+        assert_eq!((fitted.width, fitted.height), (32, 16));
+        let fitted_bottom_row = Position::new(fitted.x + 1, fitted.y + 14);
+        assert_eq!(hit(&layout, fitted, fitted_bottom_row, None), Some(1));
+        let samples = [Some(2600.0), Some(2700.0)].map(|flux| SubapertureMeasurement {
+            flux,
+            slope: None,
+            valid: true,
+        });
+        let views = super::super::tests::views();
+        let readout = WfsReadout::new(&views.overlays()[0]).unwrap();
+        let mut map = Rect::default();
+        let mut terminal = Terminal::new(TestBackend::new(96, 20)).unwrap();
         terminal
             .draw(|frame| {
-                assert!(crate::view::side_colorbar(
+                map = draw(
                     frame,
-                    available,
-                    &mut map,
-                    "2600.0",
-                    "2700.0",
-                    |from_top| { flux_color(1.0 - f64::from(from_top)) },
-                ));
+                    frame.area(),
+                    &readout,
+                    &layout,
+                    Some(&samples),
+                    0,
+                    MapScale::Compact,
+                );
             })
             .unwrap();
+        assert_eq!((map.width, map.height), (16, 8));
         let cells = terminal.backend().buffer();
         let x = map.right() + 1;
         assert_eq!(cells[(x, map.y)].fg, flux_color(1.0));

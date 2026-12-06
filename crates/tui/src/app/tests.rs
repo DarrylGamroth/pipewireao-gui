@@ -525,3 +525,97 @@ fn terminal_settings_require_an_explicit_offset_write_and_owner_readback() {
     app.show_page(Page::Sessions);
     assert!(app.mirrors.settings.is_none());
 }
+
+#[test]
+fn mouse_and_keyboard_share_settings_across_panel_types() {
+    use crate::{
+        measurements::tests::measurements, mirrors::tests::shape_fixture, mouse::Button,
+        wfs::tests::views,
+    };
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let (mut app, peer) = app();
+    let (mirrors, _, _) = shape_fixture();
+    app.mirrors = mirrors;
+    app.measurements = measurements();
+    app.wfs.configure(Some(&views()));
+    let mut terminal = Terminal::new(TestBackend::new(150, 38)).unwrap();
+
+    let mut render = |app: &mut App| {
+        let mut targets = crate::mouse::MouseTargets::default();
+        let frame = terminal
+            .draw(|frame| targets = crate::view::draw(frame, app))
+            .unwrap();
+        let rows = frame
+            .buffer
+            .content
+            .chunks(150)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        (targets, rows)
+    };
+    let event = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    let click = |column, row| event(MouseEventKind::Down(MouseButton::Left), column, row);
+    let settings_button = |targets: &crate::mouse::MouseTargets| -> Rect {
+        targets
+            .buttons
+            .iter()
+            .find(|(_, button)| matches!(button, Button::Settings))
+            .unwrap()
+            .0
+    };
+
+    for (page, label, result) in [
+        (Page::Mirrors, "Map scale", "1×"),
+        (Page::Measurements, "Time window (s)", "Enter Apply"),
+        (Page::Wfs, "View", "Table"),
+    ] {
+        app.show_page(page);
+        if app.settings_open() {
+            app.key(KeyCode::Char('s'));
+        }
+        let (targets, _) = render(&mut app);
+        let button = settings_button(&targets);
+        assert!(targets.handle(&mut app, click(button.x, button.y)));
+        assert!(app.settings_open());
+
+        app.key(KeyCode::Char('/'));
+        let (targets, rows) = render(&mut app);
+        assert!(rows.iter().any(|row| row.contains("Search settings")));
+        assert!(!targets.handle(&mut app, click(button.x, button.y)));
+        for character in label.chars() {
+            app.key(KeyCode::Char(character));
+        }
+        app.key(KeyCode::Enter);
+
+        let (targets, rows) = render(&mut app);
+        let row = rows
+            .iter()
+            .enumerate()
+            .skip(usize::from(targets.settings.y))
+            .find(|(_, row)| row.contains(label))
+            .unwrap()
+            .0 as u16;
+        let x = targets.settings.x + 2;
+        assert!(targets.handle(&mut app, event(MouseEventKind::ScrollUp, x, row)));
+        let (targets, _) = render(&mut app);
+        assert!(targets.handle(&mut app, click(x, row)));
+        app.key(KeyCode::Enter);
+
+        let (targets, rows) = render(&mut app);
+        assert!(rows.iter().any(|row| row.contains(result)), "{label}");
+        if app.editing_settings() {
+            app.key(KeyCode::Esc);
+        }
+        let button = settings_button(&targets);
+        assert!(targets.handle(&mut app, click(button.x, button.y)));
+        assert!(!app.settings_open());
+    }
+    assert!(peer.take_request().is_none());
+}

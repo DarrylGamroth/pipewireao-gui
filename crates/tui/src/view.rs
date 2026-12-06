@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
-    text::{Line, Span, Text},
+    text::{Line, Span},
     widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
 };
 
@@ -108,44 +108,27 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     }
 
     let keys = match app.page {
+        _ if app.editing_settings() => "Enter Apply  Esc Cancel",
         Page::Sessions if !app.correction_loops().is_empty() => {
             "↑↓ Session  Enter Attach  ←→ Loop  o Open  l Close  s Status  q Quit"
         }
         Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
-        Page::Mirrors
-            if app
-                .mirrors
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.entering_text()) =>
-        {
-            "Enter Apply  Esc Cancel"
-        }
         Page::Mirrors if app.mirrors.settings.is_some() => {
             "↑↓ Setting  ←→ Collapse/Expand  Enter Edit  / Search  [ ] Panel  p Pin  Esc Close"
         }
         Page::Mirrors => {
             "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
         }
-        Page::Measurements
-            if app
-                .measurements
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.entering_text()) =>
-        {
-            "Enter Apply  Esc Cancel"
-        }
-        Page::Measurements if app.measurements.settings.is_some() => {
-            "↑↓ Setting  ←→ Change choice  Enter Edit  / Search  Esc Close"
-        }
+        _ if app.settings_open() => "↑↓ Setting  ←→ Change choice  Enter Edit  / Search  Esc Close",
         Page::Measurements if app.measurements.selector_visible() => {
             "↑↓ Select  Enter Show/Hide plot  s Settings  h Hide selector  q Quit"
         }
         Page::Measurements => "←→ Plot  s Settings  h Show selector  q Quit",
-        Page::Wfs if app.wfs.showing_map() => "←→ Sensor  ↑↓ Subaperture  Enter Table  q Quit",
-        Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  q Quit",
-        Page::Wfs => "←→ Sensor  ↑↓ Row  m Mirrors  t Measurements  q Quit",
+        Page::Wfs if app.wfs.showing_map() => {
+            "←→ Sensor  ↑↓ Subaperture  Enter Table  s Settings  q Quit"
+        }
+        Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  s Settings  q Quit",
+        Page::Wfs => "←→ Sensor  ↑↓ Row  s Settings  t Measurements  q Quit",
         Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
     };
     let instruction = match &app.edit {
@@ -312,15 +295,9 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         ),
         (
             "[Settings]",
-            Button::MirrorSettings,
-            app.mirrors.settings.is_some(),
-            app.page == Page::Mirrors && app.mirrors.has_panels(),
-        ),
-        (
-            "[Settings]",
-            Button::ChartSettings,
-            app.measurements.settings.is_some(),
-            app.page == Page::Measurements && app.measurements.has_plots(),
+            Button::Settings,
+            app.settings_open(),
+            app.has_panel_settings(),
         ),
         (
             if app.measurements.selected_is_open() {
@@ -514,42 +491,12 @@ fn draw_list(
     mouse.list(inner, target, state.offset(), count);
 }
 
-pub(crate) fn setting_text(
-    label: String,
-    value: String,
-    width: usize,
-    wrap: bool,
-    editable: bool,
-) -> Text<'static> {
-    if value.is_empty() {
-        let text = Text::raw(label);
-        return if editable { text } else { text.dim() };
-    }
-    let text = if wrap
-        && Line::raw(label.as_str()).width() + Line::raw(value.as_str()).width() + 2 > width
-    {
-        let mut lines = Vec::new();
-        for text in [&label, &value] {
-            let mut start = 0;
-            let mut used = 0;
-            for (index, character) in text.char_indices() {
-                let columns = Span::raw(&*character.encode_utf8(&mut [0; 4])).width();
-                if index > start && used + columns > width.max(1) {
-                    lines.push(Line::raw(text[start..index].to_owned()));
-                    start = index;
-                    used = 0;
-                }
-                used += columns;
-            }
-            lines.push(Line::raw(text[start..].to_owned()));
-        }
-        Text::from(lines)
-    } else {
-        let label_width = width.saturating_sub(value.chars().count() + 2);
-        let label: String = label.chars().take(label_width).collect();
-        Text::raw(format!("{label:<label_width$}  {value}"))
-    };
-    if editable { text } else { text.dim() }
+pub(crate) fn settings_sidebar(area: Rect) -> [Rect; 2] {
+    Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length((area.width / 2).min(44)),
+    ])
+    .areas(area)
 }
 
 pub(crate) fn readout_rows<'a>(
@@ -583,7 +530,7 @@ pub(crate) fn side_colorbar(
 ) -> bool {
     let label_width = upper.len().max(lower.len()) as u16;
     let bar_width = 2;
-    let extra_width = bar_width + 2 + label_width;
+    let extra_width = side_colorbar_width(label_width);
     if map.width == 0 || map.height < 2 || available.width - map.width < extra_width {
         return false;
     }
@@ -611,6 +558,50 @@ pub(crate) fn side_colorbar(
         Rect::new(label_x, map.bottom() - 1, label_width, 1),
     );
     true
+}
+
+pub(crate) fn side_colorbar_width(label_width: u16) -> u16 {
+    4 + label_width
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum MapScale {
+    #[default]
+    Fit,
+    Compact,
+}
+
+impl MapScale {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit",
+            Self::Compact => "1×",
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        *self = match self {
+            Self::Fit => Self::Compact,
+            Self::Compact => Self::Fit,
+        };
+    }
+
+    /// A cell is two vertically stacked half blocks. Scale both axes equally.
+    pub fn factor(self, area: Rect, [columns, rows]: [usize; 2], colorbar: u16) -> usize {
+        if matches!(self, Self::Compact) {
+            return 1;
+        }
+        let width = usize::from(area.width);
+        let colorbar = usize::from(colorbar);
+        let width = if columns + colorbar <= width {
+            width - colorbar
+        } else {
+            width
+        };
+        (width / columns)
+            .min(2 * usize::from(area.height) / rows)
+            .max(1)
+    }
 }
 
 pub(crate) fn paint_half(cell: &mut ratatui::buffer::Cell, upper: bool, color: Color) {

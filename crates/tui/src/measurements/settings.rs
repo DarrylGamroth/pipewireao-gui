@@ -1,22 +1,13 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    client::ClientSnapshot, operator_view::TimeSeriesChannel, settings_search::matches,
-    view_panel::ChartSettings,
+    client::ClientSnapshot, operator_view::TimeSeriesChannel, view_panel::ChartSettings,
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
-    style::{Style, Stylize},
-    text::{Line, Text},
-    widgets::{Block, Paragraph, Wrap},
+    layout::{Position, Rect},
 };
-use tui_tree_widget::{Tree, TreeItem, TreeState};
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Item {
-    Section(&'static str),
-    Field(Field),
-}
+use crate::settings::{Action, Section};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
@@ -44,33 +35,14 @@ enum Field {
     ReadOnly(&'static str),
 }
 
-struct Row {
-    field: Field,
-    label: String,
-    value: String,
+type Row = crate::settings::Row<Field>;
+type Sections = Vec<Section<&'static str, Field>>;
+
+fn read_only(label: &'static str, value: impl Into<String>) -> Row {
+    Row::read_only(Field::ReadOnly(label), label, value)
 }
 
-impl Row {
-    fn new(field: Field, label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            field,
-            label: label.into(),
-            value: value.into(),
-        }
-    }
-
-    fn read_only(label: &'static str, value: impl Into<String>) -> Self {
-        Self::new(Field::ReadOnly(label), label, value)
-    }
-
-    fn toggle(field: Field, label: impl Into<String>, value: bool) -> Self {
-        Self::new(field, label, if value { "On" } else { "Off" })
-    }
-}
-
-type Sections = Vec<(&'static str, Vec<Row>)>;
-
-fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Sections {
+fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     let presentation = settings.presentation();
     let source = settings.configured_source();
     let mut input = vec![Row::new(
@@ -115,7 +87,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Section
                     ));
                 }
                 if published {
-                    axes_rows.push(Row::read_only(
+                    axes_rows.push(read_only(
                         if axis == 0 { "X units" } else { "Y units" },
                         units,
                     ));
@@ -127,7 +99,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Section
                 }
             }
         } else {
-            axes_rows.push(Row::read_only(
+            axes_rows.push(read_only(
                 "Channels",
                 "Source channel descriptions unavailable",
             ));
@@ -171,7 +143,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Section
                     presentation.background_history,
                 ),
                 Row::toggle(Field::Pause, "Pause history", settings.paused()),
-                Row::read_only("Retained frames", format!("{retained} / {capacity}")),
+                read_only("Retained frames", format!("{retained} / {capacity}")),
                 Row::new(Field::Clear, "Clear history", ""),
             ],
         ),
@@ -180,14 +152,14 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Section
             settings
                 .metadata_rows()
                 .into_iter()
-                .map(|(label, value)| Row::read_only(label, value))
+                .map(|(label, value)| read_only(label, value))
                 .collect(),
         ),
         (
             "Details",
             vec![
-                Row::read_only("View ID", view_id),
-                Row::read_only(
+                read_only("View ID", view_id),
+                read_only(
                     "View type",
                     if settings.is_xy() {
                         "X–Y"
@@ -195,18 +167,15 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, query: &str) -> Section
                         "Time series"
                     },
                 ),
-                Row::read_only("Node name", source.node_name.as_str()),
-                Row::read_only("Media name", source.media_name.as_str()),
+                read_only("Node name", source.node_name.as_str()),
+                read_only("Media name", source.media_name.as_str()),
             ],
         ),
     ]);
-    if !query.is_empty() {
-        sections.retain_mut(|(section, rows)| {
-            rows.retain(|row| matches(query, &format!("{section} {}", row.label)));
-            !rows.is_empty()
-        });
-    }
     sections
+        .into_iter()
+        .map(|(title, rows)| Section::new(title, title, rows))
+        .collect()
 }
 
 fn axis_name(axis: usize) -> &'static str {
@@ -216,7 +185,7 @@ fn axis_name(axis: usize) -> &'static str {
 fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
     let named = settings.presentation().channel_names.is_some();
     if named && settings.source_channels().is_none() {
-        return vec![Row::read_only(
+        return vec![read_only(
             "Channels",
             "Source channel descriptions unavailable",
         )];
@@ -266,60 +235,36 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
         rows.push(Row::new(Field::AddChannel, "Add channel", ""));
     }
     rows.push(if named {
-        Row::read_only("Units", settings.units())
+        read_only("Units", settings.units())
     } else {
         Row::new(Field::Units, "Units", settings.units())
     });
     rows
 }
 
-enum Input {
-    Search,
-    Edit {
-        field: Field,
-        label: String,
-        unchanged: bool,
-    },
-}
-
-pub struct Settings {
-    tree: TreeState<Item>,
-    query: String,
-    input: Option<Input>,
-    text: String,
-    error: Option<String>,
-}
+pub struct Settings(crate::settings::Settings<&'static str, Field>);
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut tree = TreeState::default();
+        let mut renderer = crate::settings::Settings::default();
         for section in ["Source", "X/Y axes", "Plot range", "Channels", "History"] {
-            tree.open(vec![Item::Section(section)]);
+            renderer.open([section]);
         }
-        Self {
-            tree,
-            query: String::new(),
-            input: None,
-            text: String::new(),
-            error: None,
-        }
+        Self(renderer)
     }
 }
 
 impl Settings {
     pub fn entering_text(&self) -> bool {
-        self.input.is_some()
+        self.0.entering_text()
+    }
+
+    pub fn handles(&self, key: KeyCode) -> bool {
+        self.0.handles(key)
     }
 
     pub fn click(&mut self, position: Position) -> bool {
-        let Some(path) = self.tree.rendered_at(position).map(<[Item]>::to_vec) else {
-            return false;
-        };
-        if matches!(path.last(), Some(Item::Section(_))) {
-            self.tree.toggle(path.clone());
-        }
-        self.tree.select(path);
-        true
+        self.0.click(position)
     }
 
     pub fn key(
@@ -329,126 +274,46 @@ impl Settings {
         snapshot: &ClientSnapshot,
         view_id: &str,
     ) {
-        if self.input.is_some() {
-            self.input_key(key, settings, view_id);
-            return;
-        }
-        match key {
-            KeyCode::Up => {
-                self.tree.key_up();
-            }
-            KeyCode::Down => {
-                self.tree.key_down();
-            }
-            KeyCode::Char('/') => {
-                self.text.clone_from(&self.query);
-                self.input = Some(Input::Search);
-            }
-            KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
-                let Some(&Item::Field(field)) = self.tree.selected().last() else {
-                    match key {
-                        KeyCode::Enter => {
-                            self.tree.toggle_selected();
-                        }
-                        KeyCode::Left => {
-                            self.tree.key_left();
-                        }
-                        KeyCode::Right => {
-                            self.tree.key_right();
-                        }
-                        _ => {}
-                    }
-                    return;
-                };
-                let Some(row) = sections(settings, view_id, &self.query)
-                    .into_iter()
-                    .flat_map(|(_, rows)| rows)
-                    .find(|row| row.field == field)
-                else {
-                    return;
-                };
-                self.error = None;
-                match field {
-                    Field::Source | Field::AxisChannel(_) | Field::ChannelName(_) => {
-                        self.error =
-                            change_choice(settings, snapshot, field, key != KeyCode::Left).err();
-                    }
-                    Field::ReadOnly(_) => {}
-                    _ if key != KeyCode::Enter => {}
-                    Field::Reload => settings.reload_source(snapshot),
-                    Field::Autoscale => settings.set_autoscale(settings.range().is_some()),
-                    Field::CenterOnZero => settings.center_on_zero(),
-                    Field::EqualScale => settings.set_equal_axes(!settings.equal_axes()),
-                    Field::Background => settings.toggle_background_history(),
-                    Field::Pause => settings.toggle_paused(),
-                    Field::Clear => settings.clear_history(),
-                    Field::ChannelVisible(index) => settings.toggle_channel(index),
-                    Field::AddChannel | Field::RemoveChannel(_) => {
-                        self.error = resize_channels(settings, field).err();
-                    }
-                    _ => {
-                        self.text = row.value;
-                        self.input = Some(Input::Edit {
-                            field,
-                            label: row.label,
-                            unchanged: true,
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn input_key(&mut self, key: KeyCode, settings: &mut ChartSettings<'_>, view_id: &str) {
-        match key {
-            KeyCode::Esc => {
-                self.input = None;
-                self.error = None;
-            }
-            KeyCode::Backspace | KeyCode::Char(_) => {
-                if let Some(Input::Edit { unchanged, .. }) = &mut self.input
-                    && std::mem::take(unchanged)
-                {
-                    self.text.clear();
-                } else if key == KeyCode::Backspace {
-                    self.text.pop();
-                }
-                if let KeyCode::Char(character) = key
-                    && self.text.len() < 160
-                {
-                    self.text.push(character);
-                }
-            }
-            KeyCode::Enter => match self.input.take().expect("Settings input was active") {
-                Input::Search => {
-                    self.query = self.text.trim().to_lowercase();
-                    self.tree = Self::default().tree;
-                    if !self.query.is_empty() {
-                        let mut first = None;
-                        for (section, rows) in sections(settings, view_id, &self.query) {
-                            let item = Item::Section(section);
-                            self.tree.open(vec![item]);
-                            if let Some(row) = rows.first() {
-                                first.get_or_insert(vec![item, Item::Field(row.field)]);
-                            }
-                        }
-                        if let Some(path) = first {
-                            self.tree.select(path);
-                        }
-                    }
-                }
-                Input::Edit {
-                    unchanged: true, ..
-                } => {}
-                input @ Input::Edit { field, .. } => {
-                    self.error = apply(settings, field, self.text.trim()).err();
-                    if self.error.is_some() {
-                        self.input = Some(input);
-                    }
-                }
+        match self.0.key(
+            key,
+            || sections(settings, view_id),
+            |field| {
+                matches!(
+                    field,
+                    Field::Source | Field::AxisChannel(_) | Field::ChannelName(_)
+                )
             },
-            _ => {}
+        ) {
+            Some(Action::Activate(row, key)) => match row.field {
+                Field::Source | Field::AxisChannel(_) | Field::ChannelName(_) => {
+                    if let Err(error) =
+                        change_choice(settings, snapshot, row.field, key != KeyCode::Left)
+                    {
+                        self.0.show_error(error);
+                    }
+                }
+                _ if key != KeyCode::Enter => {}
+                Field::Reload => settings.reload_source(snapshot),
+                Field::Autoscale => settings.set_autoscale(settings.range().is_some()),
+                Field::CenterOnZero => settings.center_on_zero(),
+                Field::EqualScale => settings.set_equal_axes(!settings.equal_axes()),
+                Field::Background => settings.toggle_background_history(),
+                Field::Pause => settings.toggle_paused(),
+                Field::Clear => settings.clear_history(),
+                Field::ChannelVisible(index) => settings.toggle_channel(index),
+                Field::AddChannel | Field::RemoveChannel(_) => {
+                    if let Err(error) = resize_channels(settings, row.field) {
+                        self.0.show_error(error);
+                    }
+                }
+                _ => self.0.begin_edit(row, ()),
+            },
+            Some(Action::Apply(edit)) => {
+                if let Err(error) = apply(settings, edit.field, edit.text.trim()) {
+                    self.0.reject(edit, error);
+                }
+            }
+            None => {}
         }
     }
 
@@ -460,69 +325,8 @@ impl Settings {
         view_id: &str,
         settings: &ChartSettings<'_>,
     ) -> Rect {
-        let block = Block::bordered().title(format!("Settings · {title}"));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let [search, list, status] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(if self.error.is_some() { 2 } else { 0 }),
-        ])
-        .areas(inner);
-        let instruction = match &self.input {
-            Some(Input::Edit {
-                label, unchanged, ..
-            }) => Line::from(vec![
-                format!("{label}  ").into(),
-                if *unchanged {
-                    self.text.as_str().reversed()
-                } else {
-                    self.text.as_str().into()
-                },
-            ]),
-            Some(Input::Search) => Line::raw(format!("Search settings  {}", self.text)),
-            None if self.query.is_empty() => Line::raw("/ Search settings"),
-            None => Line::raw(format!("/ Search settings  {}", self.query)),
-        };
-        frame.render_widget(instruction, search);
-        if let Some(error) = &self.error {
-            frame.render_widget(
-                Paragraph::new(error.as_str().light_red()).wrap(Wrap { trim: true }),
-                status,
-            );
-        }
-        let width = usize::from(list.width).saturating_sub(4);
-        let items: Vec<_> = sections(settings, view_id, &self.query)
-            .into_iter()
-            .map(|(section, rows)| {
-                TreeItem::new(
-                    Item::Section(section),
-                    section,
-                    rows.into_iter()
-                        .map(|row| {
-                            let read_only = matches!(row.field, Field::ReadOnly(_));
-                            let text = crate::view::setting_text(
-                                row.label, row.value, width, true, !read_only,
-                            );
-                            TreeItem::new_leaf(Item::Field(row.field), text)
-                        })
-                        .collect(),
-                )
-                .expect("unique chart settings")
-            })
-            .collect();
-        if items.is_empty() {
-            frame.render_widget(Text::raw("No matching settings"), list);
-        } else {
-            frame.render_stateful_widget(
-                Tree::new(&items)
-                    .expect("unique chart sections")
-                    .highlight_style(Style::new().reversed()),
-                list,
-                &mut self.tree,
-            );
-        }
-        list
+        self.0
+            .draw(frame, area, title, sections(settings, view_id), "")
     }
 }
 

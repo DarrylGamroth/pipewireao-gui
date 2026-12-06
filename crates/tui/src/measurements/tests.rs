@@ -8,7 +8,7 @@ use ratatui::{Terminal, backend::TestBackend};
 
 const SCHEMA: &str = "test-measurements/1";
 
-fn measurements() -> Measurements {
+pub(crate) fn measurements() -> Measurements {
     let document = parse_and_validate(
         r#"
 schema_version: 11

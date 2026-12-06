@@ -3,7 +3,6 @@ use pipewireao_gui::{
     client::NodeIdentity,
     dm_control::{BasisDefinition, BasisEdit, ShapeControl, ShapeEdit},
     rtc::RtcSnapshot,
-    settings_search::matches,
     view_panel::{
         DeformableMirrorColourRange as ColourRange, DeformableMirrorPresentation,
         DeformableMirrorValues, OBSERVED_OFFSET_LABEL, ViewPanel,
@@ -11,16 +10,16 @@ use pipewireao_gui::{
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
-    style::Style,
-    text::{Line, Text},
-    widgets::{Block, Paragraph, Wrap},
+    layout::{Position, Rect},
 };
 
-use tui_tree_widget::{Tree, TreeItem, TreeState};
+use crate::{
+    settings::{Action, Section},
+    view::MapScale,
+};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Item {
+enum Group {
     ShapeContributions,
     Basis(usize),
     ManualOffsets,
@@ -28,16 +27,6 @@ enum Item {
     ColourScale,
     Metadata,
     Details,
-    Setting(Field),
-}
-
-impl Item {
-    fn section_path(self) -> Vec<Self> {
-        match self {
-            Self::Basis(_) | Self::ManualOffsets => vec![Self::ShapeContributions, self],
-            _ => vec![self],
-        }
-    }
 }
 
 const SHAPE_CONTRIBUTIONS: &str = "Shape contributions";
@@ -47,6 +36,7 @@ enum Field {
     Roles,
     RemovePiston,
     RemoveTipTilt,
+    MapScale,
     Range,
     DisplayLimit,
     Actuator,
@@ -59,45 +49,15 @@ enum Field {
     ReadOnly(&'static str),
 }
 
-struct Row {
-    field: Field,
-    label: String,
-    value: String,
-    editable: bool,
-}
+type Row = crate::settings::Row<Field>;
 
-impl Row {
-    fn toggle(field: Field, label: &str, on: bool) -> Self {
-        Self {
-            field,
-            label: label.into(),
-            value: if on { "On" } else { "Off" }.into(),
-            editable: true,
-        }
-    }
-
-    fn read_only(label: &'static str, value: String) -> Self {
-        Self {
-            field: Field::ReadOnly(label),
-            label: label.into(),
-            value,
-            editable: false,
-        }
-    }
-
-    fn text(self, width: usize) -> Text<'static> {
-        crate::view::setting_text(
-            self.label,
-            self.value,
-            width,
-            matches!(self.field, Field::ReadOnly(_)),
-            self.editable,
-        )
-    }
+fn read_only(label: &'static str, value: String) -> Row {
+    Row::read_only(Field::ReadOnly(label), label, value)
 }
 
 pub struct MapSettings {
     pub presentation: DeformableMirrorPresentation,
+    pub scale: MapScale,
     custom_limit: Option<f32>,
 }
 
@@ -109,6 +69,7 @@ impl MapSettings {
                 use_mirror_limits: true,
                 ..Default::default()
             },
+            scale: MapScale::default(),
             custom_limit: None,
         }
     }
@@ -145,76 +106,50 @@ impl MapSettings {
     }
 }
 
-enum Input {
-    Search,
-    Value {
-        field: Field,
-        label: String,
-        source: Option<NodeIdentity>,
-        observed: Vec<f32>,
-        select_all: bool,
-    },
-}
+type OffsetReadback = (Option<NodeIdentity>, Vec<f32>);
 
-#[derive(Default)]
 pub struct Settings {
-    tree: TreeState<Item>,
-    search_tree: TreeState<Item>,
+    renderer: crate::settings::Settings<Group, Field, Option<OffsetReadback>>,
     shape_control: bool,
     initialized_bases: bool,
-    query: String,
-    input: Option<Input>,
-    text: String,
-    error: Option<String>,
 }
 
 impl Settings {
     pub fn new(shape_control: bool) -> Self {
-        let mut settings = Self {
-            shape_control,
-            ..Self::default()
-        };
-        settings.tree.open(vec![Item::Display]);
+        let mut renderer = crate::settings::Settings::default();
+        renderer.open([Group::Display]);
         if shape_control {
-            settings.tree.open(vec![Item::ShapeContributions]);
+            renderer.open([Group::ShapeContributions]);
         }
-        settings
+        Self {
+            renderer,
+            shape_control,
+            initialized_bases: false,
+        }
     }
 
     pub fn entering_text(&self) -> bool {
-        self.input.is_some()
+        self.renderer.entering_text()
     }
 
-    fn tree(&mut self) -> &mut TreeState<Item> {
-        if self.query.is_empty() {
-            &mut self.tree
-        } else {
-            &mut self.search_tree
-        }
+    pub fn handles(&self, key: KeyCode) -> bool {
+        self.renderer.handles(key)
     }
 
     pub fn click(&mut self, position: Position) -> bool {
-        let tree = self.tree();
-        let Some(path) = tree.rendered_at(position).map(<[Item]>::to_vec) else {
-            return false;
-        };
-        if !matches!(path.last(), Some(Item::Setting(_))) {
-            tree.toggle(path.clone());
-        }
-        tree.select(path);
-        true
+        self.renderer.click(position)
     }
 
-    fn sections<'a>(
-        &self,
-        view: &'a ViewPanel,
+    fn sections(
+        shape_control: bool,
+        view: &ViewPanel,
         map: &MapSettings,
-    ) -> Vec<(Item, &'a str, Vec<Row>)> {
+    ) -> Vec<Section<Group, Field>> {
         let mut sections = Vec::new();
-        if let Some(control) = view.dm_control_state().filter(|_| self.shape_control) {
+        if let Some(control) = view.dm_control_state().filter(|_| shape_control) {
             for (index, basis) in control.binding().bases.iter().enumerate() {
                 let (label, _) = basis.display(control.basis_presentation());
-                sections.push((Item::Basis(index), label, shape_rows(control, index)));
+                sections.push((Group::Basis(index), label, shape_rows(control, index)));
             }
             let actuator = view.selected_dm_actuator().unwrap_or_default();
             let offset = control.manual().get(actuator);
@@ -225,7 +160,7 @@ impl Settings {
                 .as_deref()
                 .unwrap_or_default();
             sections.push((
-                Item::ManualOffsets,
+                Group::ManualOffsets,
                 "Manual actuator offsets",
                 vec![
                     Row {
@@ -246,7 +181,7 @@ impl Settings {
             ));
         }
         sections.push((
-            Item::Display,
+            Group::Display,
             "Display",
             vec![
                 Row::toggle(
@@ -264,6 +199,7 @@ impl Settings {
                     "Correction roles",
                     map.presentation.show_correction_roles,
                 ),
+                Row::new(Field::MapScale, "Map scale", map.scale.label()),
             ],
         ));
         let mirror_limit = view.dm_mirror_limit(map.presentation.values);
@@ -286,42 +222,48 @@ impl Settings {
                 editable: range == ColourRange::Custom,
             });
         }
-        sections.push((Item::ColourScale, "Colour scale", scale));
+        sections.push((Group::ColourScale, "Colour scale", scale));
 
         let product = map.presentation.values;
         let metadata = view.native_dm_sample(product).map_or_else(
-            || vec![Row::read_only("Data unavailable", String::new())],
+            || vec![read_only("Data unavailable", String::new())],
             |sample| {
                 sample
                     .metadata_rows()
                     .into_iter()
-                    .map(|(label, value)| Row::read_only(label, value))
+                    .map(|(label, value)| read_only(label, value))
                     .collect()
             },
         );
-        sections.push((Item::Metadata, "Metadata", metadata));
+        sections.push((Group::Metadata, "Metadata", metadata));
 
-        let mut details = vec![Row::read_only("View ID", view.id().into())];
+        let mut details = vec![read_only("View ID", view.id().into())];
         if let Some(source) = view.dm_product_source_binding(product) {
             details.extend([
-                Row::read_only("Node name", source.node_name.clone()),
-                Row::read_only("Media name", source.media_name.clone()),
+                read_only("Node name", source.node_name.clone()),
+                read_only("Media name", source.media_name.clone()),
             ]);
         }
-        sections.push((Item::Details, "Details", details));
-        let query = self.query.to_lowercase();
-        if !query.is_empty() {
-            sections.retain_mut(|(group, title, rows)| {
-                let parent = match group {
-                    Item::Basis(_) | Item::ManualOffsets => SHAPE_CONTRIBUTIONS,
-                    Item::Metadata if self.shape_control => OBSERVED_OFFSET_LABEL,
-                    _ => "",
-                };
-                rows.retain(|row| matches(&query, &format!("{parent} {title} {}", row.label)));
-                !rows.is_empty()
-            });
+        sections.push((Group::Details, "Details", details));
+        let mut result = Vec::new();
+        let mut shape = Section::new(Group::ShapeContributions, SHAPE_CONTRIBUTIONS, Vec::new());
+        for (group, title, rows) in sections {
+            let title = if group == Group::Metadata && shape_control {
+                format!("{title} · {OBSERVED_OFFSET_LABEL}")
+            } else {
+                title.to_owned()
+            };
+            let branch = Section::new(group, title, rows);
+            if matches!(group, Group::Basis(_) | Group::ManualOffsets) {
+                shape.children.push(branch);
+            } else {
+                result.push(branch);
+            }
         }
-        sections
+        if !shape.children.is_empty() {
+            result.insert(0, shape);
+        }
+        result
     }
 
     pub fn key(
@@ -332,42 +274,15 @@ impl Settings {
         session_matches: bool,
         map: &mut MapSettings,
     ) {
-        if self.input.is_some() {
-            self.input_key(key, view, rtc, session_matches, map);
-            return;
-        }
-        match key {
-            KeyCode::Up => {
-                self.tree().key_up();
-            }
-            KeyCode::Down => {
-                self.tree().key_down();
-            }
-            KeyCode::Left => {
-                self.tree().key_left();
-            }
-            KeyCode::Right if !matches!(self.tree().selected().last(), Some(Item::Setting(_))) => {
-                self.tree().key_right();
-            }
-            KeyCode::Char('/') => {
-                self.text.clone_from(&self.query);
-                self.input = Some(Input::Search);
-            }
-            KeyCode::Enter => {
-                let Some(&Item::Setting(field)) = self.tree().selected().last() else {
-                    self.tree().toggle_selected();
-                    return;
-                };
-                let Some(row) = self
-                    .sections(view, map)
-                    .into_iter()
-                    .flat_map(|(_, _, rows)| rows)
-                    .find(|row| row.field == field && row.editable)
-                else {
-                    return;
-                };
-                self.error = None;
-                let (source, observed) = match row.field {
+        let shape_control = self.shape_control;
+        match self.renderer.key(
+            key,
+            || Self::sections(shape_control, view, map),
+            |field| field == Field::MapScale,
+        ) {
+            Some(Action::Activate(row, _)) if row.field == Field::MapScale => map.scale.toggle(),
+            Some(Action::Activate(row, KeyCode::Enter)) => {
+                let readback = match row.field {
                     Field::Roles => {
                         map.presentation.show_correction_roles ^= true;
                         return;
@@ -384,143 +299,63 @@ impl Settings {
                         map.cycle_range(view);
                         return;
                     }
-                    Field::DisplayLimit | Field::Actuator => (None, Vec::new()),
+                    Field::DisplayLimit | Field::Actuator => None,
                     _ => {
                         let Some(control) = view
                             .dm_control_state()
                             .filter(|control| control.can_edit(rtc, session_matches))
                         else {
-                            self.error = Some("Wait for a verified offset before editing".into());
+                            self.renderer
+                                .show_error("Wait for a verified offset before editing");
                             return;
                         };
-                        (control.source(), control.observed().to_vec())
+                        Some((control.source(), control.observed().to_vec()))
                     }
                 };
-                self.text = row.value;
-                self.input = Some(Input::Value {
-                    field: row.field,
-                    label: row.label,
-                    source,
-                    observed,
-                    select_all: true,
-                });
+                self.renderer.begin_edit(row, readback);
             }
-            _ => {}
-        }
-    }
-
-    fn input_key(
-        &mut self,
-        key: KeyCode,
-        view: &mut ViewPanel,
-        rtc: &RtcSnapshot,
-        session_matches: bool,
-        map: &mut MapSettings,
-    ) {
-        match key {
-            KeyCode::Esc => {
-                self.input = None;
-                self.error = None;
-            }
-            KeyCode::Backspace | KeyCode::Char(_) => {
-                if let Some(Input::Value { select_all, .. }) = &mut self.input
-                    && std::mem::take(select_all)
-                {
-                    self.text.clear();
-                } else if key == KeyCode::Backspace {
-                    self.text.pop();
-                }
-                if let KeyCode::Char(character) = key
-                    && self.text.len() < 128
-                {
-                    self.text.push(character);
-                }
-            }
-            KeyCode::Enter => match self.input.take().expect("Settings input was active") {
-                Input::Search => {
-                    self.query = self.text.trim().into();
-                    self.search_tree = TreeState::default();
-                    if !self.query.is_empty() {
-                        let query = self.query.to_lowercase();
-                        let mut first = None;
-                        let mut phrase = None;
-                        for (group, _, rows) in self.sections(view, map) {
-                            let path = group.section_path();
-                            self.search_tree.open(path.clone());
-                            if path.len() > 1 {
-                                self.search_tree.open(vec![Item::ShapeContributions]);
-                            }
-                            for row in rows {
-                                let mut item = path.clone();
-                                item.push(Item::Setting(row.field));
-                                if phrase.is_none() && row.label.to_lowercase().contains(&query) {
-                                    phrase = Some(item.clone());
-                                }
-                                first.get_or_insert(item);
-                            }
-                        }
-                        if let Some(path) = phrase.or(first) {
-                            self.search_tree.select(path);
-                        }
+            Some(Action::Apply(edit)) => {
+                let text = edit.text.trim();
+                let result = match edit.field {
+                    Field::DisplayLimit => text
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|limit| {
+                            DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.contains(limit)
+                        })
+                        .map(|limit| {
+                            map.presentation.symmetric_limit = Some(limit);
+                            map.custom_limit = Some(limit);
+                        })
+                        .ok_or("Enter a positive limit up to 1e6"),
+                    Field::Actuator => view
+                        .dm_control_state()
+                        .and_then(|control| {
+                            let index = text.parse::<usize>().ok()?.checked_sub(1)?;
+                            (index < control.manual().len()).then_some(index)
+                        })
+                        .map(|index| view.select_dm_actuator(index))
+                        .ok_or("Enter a valid actuator number"),
+                    _ if edit.token.as_ref().is_some_and(|(source, observed)| {
+                        view.dm_control_state().is_some_and(|control| {
+                            control.can_edit(rtc, session_matches)
+                                && control.source() == *source
+                                && control
+                                    .observed()
+                                    .iter()
+                                    .map(|value| value.to_bits())
+                                    .eq(observed.iter().map(|value| value.to_bits()))
+                        })
+                    }) =>
+                    {
+                        apply(view, rtc, session_matches, edit.field, text)
                     }
+                    _ => Err("The observed offset changed. Select the setting again"),
+                };
+                if let Err(error) = result {
+                    self.renderer.reject(edit, error);
                 }
-                Input::Value {
-                    select_all: true, ..
-                } => {}
-                Input::Value {
-                    field,
-                    label,
-                    source,
-                    observed,
-                    ..
-                } => {
-                    let result = if matches!(field, Field::DisplayLimit) {
-                        self.text
-                            .trim()
-                            .parse::<f32>()
-                            .ok()
-                            .filter(|limit| {
-                                DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.contains(limit)
-                            })
-                            .map(|limit| {
-                                map.presentation.symmetric_limit = Some(limit);
-                                map.custom_limit = Some(limit);
-                            })
-                            .ok_or("Enter a positive limit up to 1e6")
-                    } else if matches!(field, Field::Actuator) {
-                        view.dm_control_state()
-                            .and_then(|control| {
-                                let value =
-                                    self.text.trim().parse::<usize>().ok()?.checked_sub(1)?;
-                                (value < control.manual().len()).then_some(value)
-                            })
-                            .map(|actuator| view.select_dm_actuator(actuator))
-                            .ok_or("Enter a valid actuator number")
-                    } else if view.dm_control_state().is_some_and(|control| {
-                        control.can_edit(rtc, session_matches)
-                            && control.source() == source
-                            && control
-                                .observed()
-                                .iter()
-                                .map(|value| value.to_bits())
-                                .eq(observed.iter().map(|value| value.to_bits()))
-                    }) {
-                        apply(view, rtc, session_matches, field, &self.text)
-                    } else {
-                        Err("The observed offset changed. Select the setting again")
-                    };
-                    self.error = result.err().map(str::to_owned);
-                    if self.error.is_some() {
-                        self.input = Some(Input::Value {
-                            field,
-                            label,
-                            source,
-                            observed,
-                            select_all: false,
-                        });
-                    }
-                }
-            },
+            }
             _ => {}
         }
     }
@@ -534,24 +369,6 @@ impl Settings {
         session_matches: bool,
         map: &MapSettings,
     ) -> Rect {
-        let block = Block::bordered().title(format!("Settings · {}", view.title()));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let instruction = match &self.input {
-            Some(Input::Search) => Line::raw(format!("Search settings  {}", self.text)),
-            Some(Input::Value {
-                label, select_all, ..
-            }) => Line::from(vec![
-                format!("{label}  ").into(),
-                ratatui::text::Span::raw(self.text.as_str()).style(if *select_all {
-                    Style::new().reversed()
-                } else {
-                    Style::new()
-                }),
-            ]),
-            None if self.query.is_empty() => Line::raw("/ Search settings"),
-            None => Line::raw(format!("/ Search settings  {}", self.query)),
-        };
         let control = view.dm_control_state();
         if self.shape_control
             && !self.initialized_bases
@@ -560,93 +377,37 @@ impl Settings {
             self.initialized_bases = true;
             for (index, basis) in control.binding().bases.iter().enumerate() {
                 if !basis.display(control.basis_presentation()).1 {
-                    self.tree.open(Item::Basis(index).section_path());
+                    self.renderer
+                        .open([Group::ShapeContributions, Group::Basis(index)]);
                 }
             }
         }
-        let status = self.error.as_deref().unwrap_or_else(|| {
-            if self.shape_control {
-                control.map_or("Shape control unavailable", |control| {
-                    if let Some(error) = control.error() {
-                        error
-                    } else if control.awaiting_observation() || control.has_queued_edit() {
-                        "Waiting for offset readback"
-                    } else if control.can_edit(rtc, session_matches) {
-                        if control.observed_acknowledged() {
-                            "Offset confirmed"
-                        } else {
-                            ""
-                        }
+        let status = if self.shape_control {
+            control.map_or("Shape control unavailable", |control| {
+                if let Some(error) = control.error() {
+                    error
+                } else if control.awaiting_observation() || control.has_queued_edit() {
+                    "Waiting for offset readback"
+                } else if control.can_edit(rtc, session_matches) {
+                    if control.observed_acknowledged() {
+                        "Offset confirmed"
                     } else {
-                        "Waiting for verified offset"
+                        ""
                     }
-                })
-            } else {
-                ""
-            }
-        });
-        let status_height = if status.is_empty() {
-            0
+                } else {
+                    "Waiting for verified offset"
+                }
+            })
         } else {
-            2.min(inner.height)
+            ""
         };
-        let [search, list, note] = Layout::vertical([
-            Constraint::Length(u16::from(!inner.is_empty())),
-            Constraint::Fill(1),
-            Constraint::Length(status_height),
-        ])
-        .areas(inner);
-        frame.render_widget(instruction, search);
-        let mut items = Vec::new();
-        let mut shape = Vec::new();
-        for (group, title, rows) in self.sections(view, map) {
-            // The tree uses two columns per level and two for the disclosure marker.
-            let width = usize::from(list.width).saturating_sub(2 + 2 * group.section_path().len());
-            let children = rows
-                .into_iter()
-                .map(|row| TreeItem::new_leaf(Item::Setting(row.field), row.text(width)))
-                .collect();
-            let title = if group == Item::Metadata && self.shape_control {
-                Line::raw(format!("{title} · {OBSERVED_OFFSET_LABEL}"))
-            } else {
-                Line::raw(title)
-            };
-            let branch =
-                TreeItem::new(group, title, children).expect("unique settings within a section");
-            if matches!(group, Item::Basis(_) | Item::ManualOffsets) {
-                shape.push(branch);
-            } else {
-                items.push(branch);
-            }
-        }
-        if !shape.is_empty() {
-            items.insert(
-                0,
-                TreeItem::new(Item::ShapeContributions, SHAPE_CONTRIBUTIONS, shape)
-                    .expect("unique shape-control sections"),
-            );
-        }
-        frame.render_widget(Paragraph::new(status).wrap(Wrap { trim: true }), note);
-        if let Some(first) = items.first() {
-            let tree = self.tree();
-            if tree.selected().is_empty() {
-                tree.select(vec![*first.identifier()]);
-            }
-            frame.render_stateful_widget(
-                Tree::new(&items)
-                    .expect("unique settings sections")
-                    .highlight_style(Style::new().reversed()),
-                list,
-                tree,
-            );
-        } else {
-            frame.render_widget(Line::raw("No matching settings"), list);
-        }
-        if items.is_empty() {
-            Rect::default()
-        } else {
-            list
-        }
+        self.renderer.draw(
+            frame,
+            area,
+            view.title(),
+            Self::sections(self.shape_control, view, map),
+            status,
+        )
     }
 }
 
@@ -797,6 +558,7 @@ fn apply(
             });
         }
         Field::Roles
+        | Field::MapScale
         | Field::Actuator
         | Field::RemovePiston
         | Field::RemoveTipTilt

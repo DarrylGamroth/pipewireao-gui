@@ -15,6 +15,7 @@ mod mirror_settings;
 mod mirror_view;
 mod mirrors;
 mod mouse;
+mod settings;
 mod view;
 mod wfs;
 

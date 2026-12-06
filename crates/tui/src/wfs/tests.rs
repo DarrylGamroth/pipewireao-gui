@@ -14,7 +14,7 @@ use pipewireao_gui::{
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
 
-fn views() -> OperatorViewDocument {
+pub(crate) fn views() -> OperatorViewDocument {
     parse_and_validate(
         r#"
 schema_version: 11
@@ -133,6 +133,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     wfs.configure(Some(&views()));
     assert!(wfs.showing_map());
     wfs.toggle_view();
+    wfs.sensors[0].scale = crate::view::MapScale::Compact;
     let (mut model, [slopes, flux, validity, detector]) = model_with_sources([
         ("slopes", "slopes"),
         ("flux", "flux"),
@@ -231,6 +232,53 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     assert_eq!(observe(&mut wfs, &mut model, false).len(), 3);
     assert!(!wfs.is_streaming());
     assert!(!render(&mut wfs, model.snapshot()).contains("1600.000"));
+}
+
+#[test]
+fn settings_search_edits_selection_and_switches_the_map_scale() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    wfs.toggle_settings();
+    let edit = |wfs: &mut Wfs, label: &str| {
+        for key in [KeyCode::Char('/')]
+            .into_iter()
+            .chain(std::iter::repeat_n(KeyCode::Backspace, 16))
+            .chain(label.chars().map(KeyCode::Char))
+            .chain([KeyCode::Enter, KeyCode::Enter])
+        {
+            assert!(wfs.settings_key(key));
+        }
+    };
+    edit(&mut wfs, "Subaperture");
+    assert!(wfs.entering_text());
+    wfs.settings_key(KeyCode::Enter);
+    assert_eq!(wfs.rows.selected(), Some(0));
+    edit(&mut wfs, "Subaperture");
+    wfs.settings_key(KeyCode::Char('9'));
+    wfs.settings_key(KeyCode::Enter);
+    assert!(wfs.entering_text());
+    assert_eq!(wfs.rows.selected(), Some(0));
+    wfs.settings_key(KeyCode::Backspace);
+    wfs.settings_key(KeyCode::Char('2'));
+    wfs.settings_key(KeyCode::Enter);
+    assert_eq!(wfs.rows.selected(), Some(1));
+    edit(&mut wfs, "Map scale");
+    assert_eq!(wfs.sensors[0].scale.label(), "1×");
+    let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+    let mut mouse = MouseTargets::default();
+    let frame = terminal
+        .draw(|frame| wfs.draw(frame, frame.area(), &ClientSnapshot::default(), &mut mouse))
+        .unwrap();
+    let text: String = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Settings · SHWFS") && text.contains("1×"));
+    assert!(wfs.click_settings(Position::new(mouse.settings.x + 4, mouse.settings.y + 1)));
+    assert!(wfs.settings_key(KeyCode::Esc));
+    assert!(!wfs.settings_open());
 }
 
 #[test]
