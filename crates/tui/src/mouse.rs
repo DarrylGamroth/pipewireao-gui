@@ -8,7 +8,6 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub enum Button {
-    Page(Page),
     Attach,
     Workspace,
     Disconnect,
@@ -66,7 +65,6 @@ impl MouseTargets {
             }
             match button {
                 Button::Workspace => app.workspace.toggle(),
-                Button::Page(page) => app.show_page(*page),
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
                 Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
@@ -208,7 +206,7 @@ mod tests {
         targets.list(Rect::new(1, 5, 10, 4), List::Sessions, 4, app.entries.len());
         targets
             .buttons
-            .push((Rect::new(0, 2, 9, 1), Button::Page(Page::Mirrors)));
+            .push((Rect::new(0, 2, 9, 1), Button::Workspace));
         let click = MouseEventKind::Down(MouseButton::Left);
         assert!(targets.handle(&mut app, event(click, 2, 6)));
         assert_eq!(app.session_row, 5);
@@ -217,10 +215,10 @@ mod tests {
 
         app.edit = Some(crate::app::Edit::Input("pending".into()));
         assert!(!targets.handle(&mut app, event(click, 2, 2)));
-        assert!(app.page == Page::Sessions);
+        assert!(app.workspace.visible());
         app.edit = None;
         assert!(targets.handle(&mut app, event(click, 2, 2)));
-        assert!(app.page == Page::Mirrors);
+        assert!(!app.workspace.visible());
         assert!(!targets.handle(&mut app, event(MouseEventKind::Moved, 2, 2)));
     }
 }

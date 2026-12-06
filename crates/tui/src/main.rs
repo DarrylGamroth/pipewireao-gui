@@ -20,7 +20,7 @@ mod view;
 mod wfs;
 mod workspace;
 
-use app::{App, Page, Target};
+use app::{App, Target};
 
 const VIEW_LIMITS: ConfigLimits = ConfigLimits {
     max_views: std::num::NonZeroUsize::new(64).unwrap(),
@@ -102,13 +102,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let mut area = Rect::new(0, 0, size.width, size.height);
     loop {
         app.workspace.resize(area.width);
-        let maps = view::content_area(area, Page::Mirrors, app);
-        let [maps, _] = mirror_view::regions(maps, app.mirrors.settings.is_some());
+        let contents = view::content_area(area, app);
+        let [maps, _] = mirror_view::regions(contents, app.mirrors.settings.is_some());
         app.mirrors.set_slots(mirror_view::slots(maps));
-        app.measurements.slots = measurements::slots(
-            view::content_area(area, Page::Measurements, app),
-            app.measurements.settings.is_some(),
-        );
+        app.measurements.slots = measurements::slots(contents, app.measurements.settings.is_some());
         redraw |= app.poll();
         if redraw {
             terminal.draw(|frame| {

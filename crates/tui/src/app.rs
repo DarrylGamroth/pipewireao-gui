@@ -482,7 +482,7 @@ impl App {
 
     pub fn has_panel_settings(&self) -> bool {
         match self.page {
-            Page::Mirrors => self.mirrors.has_panels(),
+            Page::Mirrors => self.mirrors.panel_open(self.mirrors.selected()),
             Page::Measurements => self.measurements.has_plots(),
             Page::Wfs => self.wfs.has_sensors(),
             _ => false,

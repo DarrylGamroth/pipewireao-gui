@@ -419,7 +419,7 @@ fn disabled_edit_invalid_value_and_cancel_never_submit() {
 }
 
 #[test]
-fn terminal_shows_the_session_first_and_graph_details_on_request() {
+fn terminal_opens_graph_and_event_log_separately_from_the_rtc_session() {
     let (mut app, peer) = app();
     app.log.error("GUI", "fixture message");
     let mut terminal = Terminal::new(TestBackend::new(113, 28)).unwrap();
@@ -438,23 +438,32 @@ fn terminal_shows_the_session_first_and_graph_details_on_request() {
     };
     let session = render(&mut app);
     assert!(session.contains("RTC sessions"));
+    assert!(session.contains("[Attach]") && session.contains("[Disconnect]"));
     assert!(!session.contains("Ports"));
+    assert!(!session.contains("fixture message"));
+    for shortcut in ["[Sessions]", "[Graph]", "[Mirrors]"] {
+        assert!(!session.contains(shortcut), "{shortcut}");
+    }
     app.key(KeyCode::Char('g'));
     app.key(KeyCode::Down);
     assert!(app.page == Page::Graph);
     assert_eq!(app.node_row, 0);
     let screen = render(&mut app);
     assert!(screen.contains("Ports"));
-    for text in [
-        "RTC fixture",
-        "Running",
-        "Event log",
-        "fixture message",
-        GRAPH,
-        PROPERTY,
-    ] {
+    assert!(!screen.contains("fixture message"));
+    assert!(!screen.contains("[Attach]") && !screen.contains("[Disconnect]"));
+    for text in ["RTC fixture", "Running", GRAPH, PROPERTY] {
         assert!(screen.contains(text), "{text}");
     }
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::Reveal(
+            pipewireao_gui::workspace::PanelTab::EventLog,
+        ),
+    );
+    let log = render(&mut app);
+    assert!(log.contains("Time (UTC)") && log.contains("fixture message"));
+    assert!(!log.contains("Ports") && !log.contains("RTC sessions"));
     stage(&mut app, &peer);
     assert!(render(&mut app).contains("y Submit"));
     app.key(KeyCode::Char('y'));

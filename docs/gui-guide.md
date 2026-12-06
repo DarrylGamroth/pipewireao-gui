@@ -31,7 +31,9 @@ keyboard focus between Workspace and the panel. Use `/` to search panel
 names and bindings, Enter to accept the search, and Enter again to open
 the selected panel. Use the arrow keys to navigate and Space or the checkbox
 to show or hide a chart or mirror panel. On a narrow terminal, Workspace
-opens over the current panel and closes when you open a panel.
+opens over the current panel and closes when you open a panel. The command
+bar shows Workspace and actions for the current panel. Use **RTC → Session**
+for **Attach** and **Disconnect**.
 
 Open a mirror product in Workspace, then click an actuator to see its value. Products for the
 same mirror share the selected actuator, including Shape control. Repeated clicks

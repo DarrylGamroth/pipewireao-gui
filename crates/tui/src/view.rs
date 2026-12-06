@@ -12,27 +12,18 @@ use crate::{
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
-fn areas(area: Rect, page: Page, header_rows: u16, footer_rows: u16) -> [Rect; 5] {
+fn areas(area: Rect, app: &App) -> [Rect; 4] {
     Layout::vertical([
-        Constraint::Length(header_rows),
+        Constraint::Length(header_rows(app)),
         Constraint::Length(1),
-        Constraint::Fill(2),
-        if matches!(
-            page,
-            Page::Mirrors | Page::Measurements | Page::Wfs | Page::EventLog
-        ) {
-            Constraint::Length(0)
-        } else {
-            Constraint::Fill(1)
-        },
-        Constraint::Length(footer_rows),
+        Constraint::Fill(1),
+        Constraint::Length(footer_rows(app)),
     ])
     .areas(area)
 }
 
-pub fn content_area(area: Rect, page: Page, app: &App) -> Rect {
-    app.workspace
-        .regions(areas(area, page, header_rows(app), footer_rows(app))[2])[1]
+pub fn content_area(area: Rect, app: &App) -> Rect {
+    app.workspace.regions(areas(area, app)[2])[1]
 }
 
 fn header_rows(app: &App) -> u16 {
@@ -46,8 +37,7 @@ fn footer_rows(app: &App) -> u16 {
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
     app.workspace.resize(frame.area().width);
-    let [header, toolbar, body, log, footer] =
-        areas(frame.area(), app.page, header_rows(app), footer_rows(app));
+    let [header, toolbar, body, footer] = areas(frame.area(), app);
     let [workspace, browser] = app.workspace.regions(body);
 
     let rtc = app.rtc.snapshot_ref();
@@ -124,10 +114,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             mirrors.panel_index(id).is_some()
                 || matches!(id, pipewireao_gui::workspace::PanelTab::View(id) if charts.iter().any(|view| view.id() == id))
         });
-    }
-
-    if !log.is_empty() {
-        draw_event_log(frame, log, app.log.entries());
     }
 
     draw_footer(frame, footer, app);
@@ -257,34 +243,10 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             true,
         ),
         (
-            "[Sessions]",
-            Button::Page(Page::Sessions),
-            app.page == Page::Sessions,
-            true,
-        ),
-        (
-            "[Mirrors]",
-            Button::Page(Page::Mirrors),
-            app.page == Page::Mirrors,
-            true,
-        ),
-        (
-            "[Measurements]",
-            Button::Page(Page::Measurements),
-            app.page == Page::Measurements,
-            app.measurements.has_plots(),
-        ),
-        (
-            "[WFS]",
-            Button::Page(Page::Wfs),
-            app.page == Page::Wfs,
-            app.wfs.has_sensors(),
-        ),
-        (
-            "[Graph]",
-            Button::Page(Page::Graph),
-            app.page == Page::Graph,
-            true,
+            "[Settings]",
+            Button::Settings,
+            app.settings_open(),
+            app.has_panel_settings(),
         ),
         (
             if app.wfs.showing_map() {
@@ -306,19 +268,13 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             "[Disconnect]",
             Button::Disconnect,
             false,
-            app.selected.is_some(),
+            app.page == Page::Sessions && app.selected.is_some(),
         ),
         (
             "[Correction roles]",
             Button::CorrectionRoles,
             app.mirrors.show_correction_roles(),
-            app.page == Page::Mirrors,
-        ),
-        (
-            "[Settings]",
-            Button::Settings,
-            app.settings_open(),
-            app.has_panel_settings(),
+            app.page == Page::Mirrors && app.mirrors.panel_open(app.mirrors.selected()),
         ),
         (
             if app.measurements.selected_is_open() {
@@ -340,7 +296,7 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             },
             Button::PinMirror,
             false,
-            app.page == Page::Mirrors && app.mirrors.has_panels(),
+            app.page == Page::Mirrors && app.mirrors.panel_open(app.mirrors.selected()),
         ),
     ] {
         if !visible {
