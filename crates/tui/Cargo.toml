@@ -9,8 +9,10 @@ publish = false
 crossterm = "0.29"
 pipewireao-gui = { path = "../client" }
 pipewireao-gui-native = { path = "../native" }
+serde_json = "1"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 tui-tree-widget = "0.24.1"
 
 [dev-dependencies]
+tempfile = "3"
 pipewireao-gui-native = { path = "../native", features = ["test-support"] }

@@ -3677,6 +3677,8 @@ dependencies = [
  "pipewireao-gui",
  "pipewireao-gui-native",
  "ratatui",
+ "serde_json",
+ "tempfile",
  "tui-tree-widget",
 ]
 

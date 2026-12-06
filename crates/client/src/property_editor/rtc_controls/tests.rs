@@ -1304,7 +1304,9 @@ fn artifact_callbacks_reject_changed_removed_and_redeclared_rows_but_survive_cat
 fn catalog_choices_require_declared_target_shape_type_schema_and_units() {
     let binding = artifact_binding("matrix");
     let artifact = catalog_artifact("git", &binding);
-    assert!(catalog_compatible(&artifact, &binding));
+    assert!(crate::artifact::catalog_matches_parameter(
+        &artifact, &binding
+    ));
     for (pointer, value) in [
         ("/scope/graph", serde_json::json!("other")),
         ("/scope/parameter", serde_json::json!("other")),
@@ -1316,7 +1318,7 @@ fn catalog_choices_require_declared_target_shape_type_schema_and_units() {
         let mut invalid = artifact.clone();
         *invalid.manifest.pointer_mut(pointer).unwrap() = value;
         assert!(
-            !catalog_compatible(&invalid, &binding),
+            !crate::artifact::catalog_matches_parameter(&invalid, &binding),
             "accepted {pointer}"
         );
     }

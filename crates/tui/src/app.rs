@@ -1,6 +1,7 @@
 mod transaction;
 
-pub use transaction::{Transaction, TransactionInput, value_text};
+pub use transaction::{ArtifactPicker, Transaction, TransactionInput, TransactionRow, value_text};
+use transaction::{StagedArtifact, TransactionBatch};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,6 +39,7 @@ pub struct Target {
 pub enum Edit {
     Input(String),
     Property(TransactionInput),
+    Artifact(Box<ArtifactPicker>),
     Confirm(Submission),
     Checking {
         request: RtcRequest,
@@ -48,6 +50,7 @@ pub enum Edit {
 pub struct Submission {
     pub graph: String,
     pub drafts: RtcPropertyDrafts,
+    pub artifacts: Vec<StagedArtifact>,
     from_transaction: bool,
 }
 
@@ -57,6 +60,7 @@ struct Write {
     expected: BTreeMap<String, RtcScalar>,
     loop_title: Option<String>,
     reading_back: bool,
+    batch_total: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -90,6 +94,8 @@ pub struct App {
     pub edit: Option<Edit>,
     pub transaction: Transaction,
     binding: Option<SessionBinding>,
+    resolved_parameters: Option<Box<[pipewireao_gui::artifact::ParameterBinding]>>,
+    transaction_batch: Option<TransactionBatch>,
     discovery: Option<RtcDiscovery>,
     session: NativeRtcSession,
     observation: Option<NativeAdapter>,
@@ -129,6 +135,8 @@ impl App {
             edit: None,
             transaction: Transaction::default(),
             binding,
+            resolved_parameters: None,
+            transaction_batch: None,
             discovery: None,
             session: NativeRtcSession::default(),
             observation: None,
@@ -142,7 +150,8 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.discovery.is_some()
+        self.transaction_batch.is_some()
+            || self.discovery.is_some()
             || self.session.selecting()
             || self.rtc.snapshot_ref().pending.is_some()
     }
@@ -175,7 +184,7 @@ impl App {
     }
 
     pub fn select(&mut self) {
-        if self.session.selecting() || self.write.is_some() {
+        if self.session.selecting() || self.write.is_some() || self.transaction_batch.is_some() {
             return;
         }
         let Some(record) = self
@@ -220,6 +229,7 @@ impl App {
         }
         self.selected = None;
         self.transaction = Transaction::default();
+        self.resolved_parameters = None;
         self.page = Page::Sessions;
         self.refresh = RtcRefresh::default();
         self.loops.update_session(self.rtc.snapshot_ref());
@@ -234,6 +244,9 @@ impl App {
             self.status = "Edit cancelled.".into();
         }
         self.finish_write();
+        if let Some(batch) = self.transaction_batch.take() {
+            self.status = batch.disconnected_status(self.rtc.snapshot_ref());
+        }
     }
 
     fn submit(&mut self, command: RtcCommand) -> Result<RtcRequest, String> {
@@ -245,13 +258,22 @@ impl App {
         command: RtcCommand,
         observation: bool,
     ) -> Result<RtcRequest, String> {
+        self.submit_with_artifact(command, None, observation)
+    }
+
+    fn submit_with_artifact(
+        &mut self,
+        command: RtcCommand,
+        file: Option<Arc<pipewireao_gui_native::artifact_loader::StagedFile>>,
+        observation: bool,
+    ) -> Result<RtcRequest, String> {
         self.session
             .submit(
                 &mut self.rtc,
                 &mut self.log,
                 self.selected.as_ref(),
                 command,
-                None,
+                file,
                 observation,
             )
             .map_err(|error| match error {
@@ -348,6 +370,7 @@ impl App {
                     .unwrap_or_else(|| Err("Instrument definition unavailable".into()))
             })
         {
+            self.resolved_parameters = Some(resolved.parameters().into());
             self.wfs.configure(Some(&resolved));
             changed = true;
         }
@@ -414,6 +437,7 @@ impl App {
             return true;
         }
         changed |= self.finish_check() | self.finish_write();
+        changed |= self.advance_transaction_batch();
         changed |= self.poll_transaction();
         let now = self.started.elapsed().as_secs_f64();
         for view in &mut self.mirrors.views {
@@ -442,6 +466,9 @@ impl App {
     }
 
     fn submit_mirror_edit(&mut self, now: f64) -> bool {
+        if self.transaction_batch.is_some() {
+            return false;
+        }
         let Some(index) = self
             .mirrors
             .shape_control_view()
@@ -698,6 +725,7 @@ impl App {
         Ok(Submission {
             graph: target.graph.clone(),
             drafts,
+            artifacts: Vec::new(),
             from_transaction: false,
         })
     }
@@ -707,10 +735,15 @@ impl App {
             && self.transaction_graph() == Some(submission.graph.as_str())
         {
             self.transaction.drafts = submission.drafts;
+            self.transaction.artifacts = submission.artifacts;
         }
     }
 
     fn confirm(&mut self, submission: Submission) {
+        if !submission.drafts.has_drafts() && !submission.artifacts.is_empty() {
+            self.begin_transaction_batch(submission);
+            return;
+        }
         let checked = self.write_command(&submission).and_then(|_| {
             self.submit(RtcCommand::Properties {
                 graph: submission.graph.clone(),
@@ -764,6 +797,10 @@ impl App {
             self.error("Could not verify current values. No update was submitted.".into());
             return true;
         }
+        if !submission.artifacts.is_empty() {
+            self.begin_transaction_batch(submission);
+            return true;
+        }
         let result = self
             .write_command(&submission)
             .and_then(|command| self.submit_write(command, None));
@@ -791,9 +828,37 @@ impl App {
             expected,
             loop_title,
             reading_back: false,
+            batch_total: None,
         });
         self.status = "Write submitted. Waiting for RTC reply…".into();
         Ok(())
+    }
+
+    fn read_back_transaction(
+        &mut self,
+        graph: String,
+        expected: BTreeMap<String, RtcScalar>,
+        total: usize,
+    ) {
+        if self.matches()
+            && let Ok(request) = self.submit(RtcCommand::Properties {
+                graph: graph.clone(),
+            })
+        {
+            self.write = Some(Write {
+                request,
+                graph,
+                expected,
+                loop_title: None,
+                reading_back: true,
+                batch_total: Some(total),
+            });
+            self.status =
+                format!("All {total} operations acknowledged. Reading back scalar values…");
+        } else {
+            self.status =
+                format!("All {total} operations acknowledged. Scalar readback unavailable.");
+        }
     }
 
     fn outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
@@ -824,7 +889,8 @@ impl App {
             self.write = Some(write);
             return false;
         }
-        self.status = match self.outcome(&write.request) {
+        let batch_total = write.batch_total;
+        let status = match self.outcome(&write.request) {
             Some(RtcLastOutcome::Accepted {
                 result: RtcResult::Properties { graph, values },
                 ..
@@ -892,6 +958,10 @@ impl App {
             }
             _ => "Write outcome unknown. Reconnect and read the value.".into(),
         };
+        self.status = match batch_total {
+            Some(total) => format!("All {total} operations acknowledged. {status}"),
+            None => status,
+        };
         true
     }
 
@@ -922,6 +992,10 @@ impl App {
             }
             Some(Edit::Property(input)) => {
                 self.transaction_input(input, key);
+                return false;
+            }
+            Some(Edit::Artifact(picker)) => {
+                self.artifact_picker_key(picker, key);
                 return false;
             }
             Some(Edit::Confirm(submission)) => {

@@ -192,7 +192,7 @@ impl RtcPropertyEditor {
         artifact: &CatalogArtifact,
         binding: &ParameterBinding,
     ) -> Option<CatalogSelection> {
-        if !catalog_compatible(artifact, binding) {
+        if !crate::artifact::catalog_matches_parameter(artifact, binding) {
             return None;
         }
         let row = self
@@ -971,33 +971,6 @@ struct TransactionTable<'a> {
     removed: &'a mut Vec<PropertyKey>,
 }
 
-/// Catalog metadata narrows choices; the native owner validates the complete preparation.
-fn catalog_compatible(artifact: &CatalogArtifact, binding: &ParameterBinding) -> bool {
-    let manifest = &artifact.manifest;
-    binding.validate().is_ok()
-        && manifest
-            .pointer("/scope/graph")
-            .and_then(serde_json::Value::as_str)
-            == Some(binding.graph.as_str())
-        && manifest
-            .pointer("/scope/parameter")
-            .and_then(serde_json::Value::as_str)
-            == Some(binding.parameter.as_str())
-        && manifest.get("schema").and_then(serde_json::Value::as_str)
-            == Some(binding.schema.as_str())
-        && manifest
-            .pointer("/preparation/target_type")
-            .and_then(serde_json::Value::as_str)
-            == Some("Float32")
-        && manifest.pointer("/preparation/target_shape") == Some(&serde_json::json!(binding.shape))
-        && binding.units.as_ref().is_none_or(|units| {
-            manifest
-                .pointer("/preparation/BUNIT")
-                .and_then(serde_json::Value::as_str)
-                == Some(units.as_str())
-        })
-}
-
 /// Shared artifact proposal control for both the composer and staged rows.
 fn show_artifact_proposal(
     ui: &mut egui::Ui,
@@ -1017,10 +990,10 @@ fn show_artifact_proposal(
                     if configuration.available && !configuration.busy && !configuration.catalog_requested {
                         actions.push(RtcPanelAction::RefreshCatalog(None));
                     }
-                    for artifact in configuration.catalog.items.iter().filter(|artifact| catalog_compatible(artifact, &row.binding)) {
+                    for artifact in configuration.catalog.items.iter().filter(|artifact| crate::artifact::catalog_matches_parameter(artifact, &row.binding)) {
                         ui.selectable_value(&mut selected, Some(artifact.id.clone()), artifact.label()).on_hover_text(format!("{}\n{}", artifact.id, artifact.manifest));
                     }
-                    if !configuration.catalog.items.iter().any(|artifact| catalog_compatible(artifact, &row.binding)) {
+                    if !configuration.catalog.items.iter().any(|artifact| crate::artifact::catalog_matches_parameter(artifact, &row.binding)) {
                         ui.weak(if !configuration.catalog_requested || configuration.busy {
                             "Loading artifacts…"
                         } else {

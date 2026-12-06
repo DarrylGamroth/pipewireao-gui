@@ -27,6 +27,19 @@ pub struct PreparedArtifact {
     pub file: Arc<StagedFile>,
 }
 
+impl PreparedArtifact {
+    pub fn command(&self) -> pipewireao_gui::rtc::RtcCommand {
+        pipewireao_gui::rtc::RtcCommand::Parameter {
+            graph: self.binding.graph.clone(),
+            parameter: self.binding.parameter.clone(),
+            element_type: "F32_LE".into(),
+            dimensions: self.binding.shape.clone(),
+            schema: self.binding.schema.clone(),
+            path: self.file.path().to_string_lossy().into_owned(),
+        }
+    }
+}
+
 pub enum ImportResult {
     Selection {
         path: PathBuf,

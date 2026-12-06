@@ -111,6 +111,51 @@ pub struct ArtifactPreview {
     pub attributes: std::collections::BTreeMap<String, String>,
 }
 
+/// Describe a FITS import for the RTC-owned configuration catalog.
+pub fn catalog_registration_arguments(
+    path: &std::path::Path,
+    hdu: usize,
+    binding: &ParameterBinding,
+    session_label: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "path": path, "type": "Float32", "shape": binding.shape, "hdu": hdu,
+        "axes": (1..=binding.shape.len()).collect::<Vec<_>>(), "label": binding.title,
+        "scope": {"session_label": session_label, "graph": binding.graph, "parameter": binding.parameter},
+        "schema": binding.schema, "metadata": {"units": binding.units},
+    })
+}
+
+/// Catalog metadata narrows choices; the native owner validates the complete preparation.
+pub fn catalog_matches_parameter(
+    artifact: &crate::configuration::CatalogArtifact,
+    binding: &ParameterBinding,
+) -> bool {
+    let manifest = &artifact.manifest;
+    binding.validate().is_ok()
+        && manifest
+            .pointer("/scope/graph")
+            .and_then(serde_json::Value::as_str)
+            == Some(binding.graph.as_str())
+        && manifest
+            .pointer("/scope/parameter")
+            .and_then(serde_json::Value::as_str)
+            == Some(binding.parameter.as_str())
+        && manifest.get("schema").and_then(serde_json::Value::as_str)
+            == Some(binding.schema.as_str())
+        && manifest
+            .pointer("/preparation/target_type")
+            .and_then(serde_json::Value::as_str)
+            == Some("Float32")
+        && manifest.pointer("/preparation/target_shape") == Some(&serde_json::json!(binding.shape))
+        && binding.units.as_ref().is_none_or(|units| {
+            manifest
+                .pointer("/preparation/BUNIT")
+                .and_then(serde_json::Value::as_str)
+                == Some(units.as_str())
+        })
+}
+
 /// Validate owner materialization metadata against the exact declared target.
 pub fn validate_catalog_binding(
     artifact: &crate::configuration::CatalogArtifact,

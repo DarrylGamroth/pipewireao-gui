@@ -6,9 +6,12 @@ use crate::{
     configuration_service::{ConfigurationService, ServiceError},
 };
 use pipewireao_gui::{
-    artifact::{ArtifactPreview, CatalogSelection, ParameterBinding, validate_catalog_binding},
+    artifact::{
+        ArtifactPreview, CatalogSelection, ParameterBinding, catalog_registration_arguments,
+        validate_catalog_binding,
+    },
     configuration::{CatalogArtifact, CatalogPage, ConfigurationSnapshot},
-    rtc::{RtcCommand, RtcSnapshot},
+    rtc::RtcSnapshot,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -131,10 +134,7 @@ impl PipeWireAoApp {
         let Some(path) = self.artifact_import.path.clone() else {
             return;
         };
-        let arguments = json!({"path":path,"type":"Float32","shape":binding.shape,"hdu":dataset+1,
-            "axes":(1..=binding.shape.len()).collect::<Vec<_>>(),"label":binding.title,
-            "scope":{"session_label":scope,"graph":binding.graph,"parameter":binding.parameter},
-            "schema":binding.schema,"metadata":{"units":binding.units}});
+        let arguments = catalog_registration_arguments(&path, dataset + 1, &binding, &scope);
         self.configuration_request(
             "register",
             arguments,
@@ -441,16 +441,8 @@ impl PipeWireAoApp {
         if !self.artifact_binding_current(&candidate.binding) {
             return Err("Parameter declaration changed; select the artifact again".into());
         }
-        let command = RtcCommand::Parameter {
-            graph: candidate.binding.graph.clone(),
-            parameter: candidate.binding.parameter.clone(),
-            element_type: "F32_LE".into(),
-            dimensions: candidate.binding.shape.clone(),
-            schema: candidate.binding.schema.clone(),
-            path: candidate.file.path().to_string_lossy().into_owned(),
-        };
         Ok(super::rtc_updates::PreparedUpdate {
-            command,
+            command: candidate.command(),
             file: Some(candidate.file.clone()),
             binding: Some(candidate.binding.clone()),
         })
@@ -464,7 +456,7 @@ impl PipeWireAoApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pipewireao_gui::artifact::ArrayLayout;
+    use pipewireao_gui::{artifact::ArrayLayout, rtc::RtcCommand};
 
     fn declaration() -> ParameterBinding {
         ParameterBinding {

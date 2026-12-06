@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Edit, Page, value_text},
+    app::{App, ArtifactPicker, Edit, Page, TransactionRow, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -35,7 +35,7 @@ fn header_rows(app: &App) -> u16 {
 
 fn footer_rows(app: &App) -> u16 {
     let detail = match app.edit {
-        Some(Edit::Checking { .. }) => false,
+        Some(Edit::Checking { .. } | Edit::Artifact(_)) => false,
         Some(_) => true,
         None => app.target.is_some(),
     };
@@ -151,6 +151,19 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_) | Edit::Property(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
+        (Some(Edit::Artifact(picker)), _) if picker.import_fields().is_some() => &[
+            ("Tab", "Field"),
+            ("Enter", "Next / Import"),
+            ("Esc", "Cancel"),
+        ],
+        (Some(Edit::Artifact(_)), _) => &[
+            ("↑↓", "Artifact"),
+            ("Enter", "Stage"),
+            ("i", "Import FITS"),
+            ("PgDn", "Next page"),
+            ("Home", "First page"),
+            ("Esc", "Cancel"),
+        ],
         (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
         (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],
         _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
@@ -257,19 +270,23 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
         Some(Edit::Property(input)) => Some(Line::raw(format!("Proposed value  {}", input.text))),
         Some(Edit::Confirm(submission)) if app.page == Page::Transaction => {
-            let count = submission.drafts.changes().count();
-            Some(Line::raw(if count == 1 {
-                "Submit 1 proposed value?".to_owned()
+            let scalars = submission.drafts.changes().count();
+            let artifacts = submission.artifacts.len();
+            let sequence = if artifacts + usize::from(scalars > 0) > 1 {
+                " Updates run in sequence."
             } else {
-                format!("Submit {count} proposed values?")
-            }))
+                ""
+            };
+            Some(Line::raw(format!(
+                "Submit {scalars} scalar values and {artifacts} artifacts?{sequence}"
+            )))
         }
         Some(Edit::Confirm(submission)) => {
             submission.drafts.changes().next().map(|(_, base, value)| {
                 Line::raw(format!("{} → {}", base.value_text(), value_text(value)))
             })
         }
-        Some(Edit::Checking { .. }) => None,
+        Some(Edit::Checking { .. } | Edit::Artifact(_)) => None,
         None => app.target.as_ref().map(|target| {
             let rtc = app.rtc.snapshot_ref();
             let value = rtc
@@ -514,6 +531,10 @@ fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mo
     if inner.is_empty() {
         return;
     }
+    if let Some(Edit::Artifact(picker)) = &app.edit {
+        draw_artifact_picker(frame, inner, picker);
+        return;
+    }
     let Some(graph) = app.transaction_graph() else {
         frame.render_widget(Line::raw("No graph controls configured."), inner);
         return;
@@ -550,7 +571,7 @@ fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mo
         let message = if !app.graph_matches() {
             "Attach to the configured RTC to view graph controls."
         } else if app.rtc.snapshot_ref().properties.contains_key(graph) {
-            "No writable scalar controls reported for this graph."
+            "No writable controls reported for this graph."
         } else {
             "Waiting for RTC values…"
         };
@@ -565,15 +586,25 @@ fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mo
             .skip(first)
             .take(visible)
             .map(|(index, row)| {
-                let name = match row.key {
-                    pipewireao_gui::client::PropertyKey::Name(name) => name.clone(),
-                    pipewireao_gui::client::PropertyKey::Id(id) => id.to_string(),
+                let cells = match row {
+                    TransactionRow::Scalar(row) => [
+                        match row.key {
+                            pipewireao_gui::client::PropertyKey::Name(name) => name.clone(),
+                            pipewireao_gui::client::PropertyKey::Id(id) => id.to_string(),
+                        },
+                        row.observed.value_text(),
+                        row.proposed.map_or_else(|| "—".into(), value_text),
+                    ],
+                    TransactionRow::Artifact { binding, proposed } => [
+                        binding.title.clone(),
+                        "—".into(),
+                        proposed.map_or_else(
+                            || "Select artifact…".into(),
+                            |artifact| artifact.prepared.preview.file.clone(),
+                        ),
+                    ],
                 };
-                let rendered = Row::new([
-                    name,
-                    row.observed.value_text(),
-                    row.proposed.map_or_else(|| "—".to_owned(), value_text),
-                ]);
+                let rendered = Row::new(cells);
                 if selected == index {
                     rendered.style(Style::new().reversed())
                 } else {
@@ -589,7 +620,7 @@ fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mo
                     Constraint::Fill(1),
                 ],
             )
-            .header(Row::new(["Property", "Observed", "Proposed"]).bold()),
+            .header(Row::new(["Target", "Observed", "Proposed"]).bold()),
             table,
         );
         if visible > 0 {
@@ -624,6 +655,53 @@ fn draw_transaction(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mo
                 app.can_reload_transaction(),
             ),
         ],
+    );
+}
+
+fn draw_artifact_picker(frame: &mut Frame<'_>, area: Rect, picker: &ArtifactPicker) {
+    let [target, choices] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Line::raw(picker.binding.title.as_str()).bold(), target);
+    if let Some((path, hdu, entering_path)) = picker.import_fields() {
+        let fields = [
+            ("FITS path", path, entering_path),
+            ("HDU (1-based)", hdu, !entering_path),
+        ];
+        let lines: Vec<_> = fields
+            .into_iter()
+            .map(|(name, value, selected)| {
+                let label = Span::raw(format!("{name:<14}"));
+                let label = if selected { label.reversed() } else { label };
+                Line::from(vec![label, Span::raw(value)])
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), choices);
+        return;
+    }
+    let items = picker.items();
+    if items.is_empty() {
+        frame.render_widget(Line::raw(picker.message()).dim(), choices);
+        return;
+    }
+    let visible = usize::from(choices.height.saturating_sub(1));
+    let first = (picker.row + 1).saturating_sub(visible);
+    let rows = items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .map(|(index, item)| {
+            let row = Row::new([item.label(), item.id.as_str()]);
+            if index == picker.row {
+                row.style(Style::new().reversed())
+            } else {
+                row
+            }
+        });
+    frame.render_widget(
+        Table::new(rows, [Constraint::Fill(1), Constraint::Fill(1)])
+            .header(Row::new(["Artifact", "ID"]).bold()),
+        choices,
     );
 }
 

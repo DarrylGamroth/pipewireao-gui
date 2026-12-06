@@ -1,7 +1,13 @@
+mod artifacts;
+
+pub use artifacts::{ArtifactPicker, StagedArtifact};
+
 use super::*;
 use pipewireao_gui::{
+    artifact::ParameterBinding,
     client::{NodeIdentity, PropertyValue},
     property_editor::observed_rtc_control,
+    rtc::{UpdateBatch, UpdateProgress},
 };
 
 #[derive(Default)]
@@ -10,6 +16,7 @@ pub struct Transaction {
     pub row: usize,
     pub(super) drafts: RtcPropertyDrafts,
     pub(super) reload: bool,
+    pub(super) artifacts: Vec<StagedArtifact>,
 }
 
 pub struct TransactionInput {
@@ -27,6 +34,30 @@ pub struct ControlRow<'a> {
     pub proposed: Option<&'a PropertyValue>,
 }
 
+pub enum TransactionRow<'a> {
+    Scalar(ControlRow<'a>),
+    Artifact {
+        binding: &'a ParameterBinding,
+        proposed: Option<&'a StagedArtifact>,
+    },
+}
+
+pub(super) struct TransactionBatch {
+    updates: UpdateBatch<Update>,
+    scalar: Option<(String, BTreeMap<String, RtcScalar>)>,
+}
+
+enum Update {
+    Scalar(RtcCommand),
+    Artifact(StagedArtifact),
+}
+
+impl TransactionBatch {
+    pub(super) fn disconnected_status(self, rtc: &pipewireao_gui::rtc::RtcSnapshot) -> String {
+        self.updates.disconnected_status(rtc)
+    }
+}
+
 impl App {
     fn transaction_graphs(&self) -> &[String] {
         self.binding.as_ref().map_or(&[], |binding| &binding.graphs)
@@ -39,7 +70,8 @@ impl App {
     }
 
     pub fn can_switch_transaction_graph(&self, forward: bool) -> bool {
-        !self.transaction.drafts.has_drafts()
+        !self.transaction_has_drafts()
+            && self.transaction_batch.is_none()
             && self.edit.is_none()
             && self.write.is_none()
             && if forward {
@@ -61,31 +93,57 @@ impl App {
         }
     }
 
-    pub fn transaction_rows(&self) -> Vec<ControlRow<'_>> {
+    fn transaction_parameters(&self) -> &[ParameterBinding] {
+        self.resolved_parameters.as_deref().unwrap_or_else(|| {
+            self.mirrors
+                .document()
+                .map_or(&[], |document| document.parameters())
+        })
+    }
+
+    pub fn transaction_rows(&self) -> Vec<TransactionRow<'_>> {
         let Some(graph) = self.transaction_graph() else {
             return Vec::new();
         };
-        let Some(controls) = rtc_graph_controls(self.graph.snapshot(), graph) else {
-            return Vec::new();
-        };
-        let Some(values) = self.rtc.snapshot_ref().properties.get(graph) else {
-            return Vec::new();
-        };
-        // Keep the preview visible during confirmation and preflight.
-        let drafts = match &self.edit {
+        let (drafts, artifacts) = match &self.edit {
             Some(Edit::Confirm(submission) | Edit::Checking { submission, .. })
                 if submission.from_transaction =>
             {
-                &submission.drafts
+                (&submission.drafts, &submission.artifacts)
             }
-            _ => &self.transaction.drafts,
+            _ => (&self.transaction.drafts, &self.transaction.artifacts),
         };
+        let mut rows = self
+            .scalar_rows(graph, drafts)
+            .map(TransactionRow::Scalar)
+            .collect::<Vec<_>>();
+        rows.extend(self.transaction_parameters().iter().filter_map(|binding| {
+            if binding.graph != graph {
+                return None;
+            }
+            Some(TransactionRow::Artifact {
+                binding,
+                proposed: artifacts
+                    .iter()
+                    .find(|artifact| artifact.prepared.binding == *binding),
+            })
+        }));
+        rows
+    }
+
+    fn scalar_rows<'a>(
+        &'a self,
+        graph: &str,
+        drafts: &'a RtcPropertyDrafts,
+    ) -> impl Iterator<Item = ControlRow<'a>> {
+        let values = self.rtc.snapshot_ref().properties.get(graph);
+        let controls = rtc_graph_controls(self.graph.snapshot(), graph);
         controls
-            .properties
-            .iter()
-            .filter_map(|property| {
+            .into_iter()
+            .flat_map(|controls| &controls.properties)
+            .filter_map(move |property| {
                 let info = &property.info;
-                let observed = values.get(&info.name)?;
+                let observed = values?.get(&info.name)?;
                 if !observed_rtc_control(info, observed) {
                     return None;
                 }
@@ -95,7 +153,6 @@ impl App {
                     proposed: drafts.proposed(&info.key),
                 })
             })
-            .collect()
     }
 
     pub fn transaction_is_editable(&self) -> bool {
@@ -107,7 +164,8 @@ impl App {
     }
 
     pub fn transaction_has_drafts(&self) -> bool {
-        self.transaction.drafts.has_drafts() && self.edit.is_none()
+        self.edit.is_none()
+            && (self.transaction.drafts.has_drafts() || !self.transaction.artifacts.is_empty())
     }
 
     pub fn can_reload_transaction(&self) -> bool {
@@ -137,6 +195,9 @@ impl App {
         if self.page != Page::Transaction {
             return false;
         }
+        if matches!(self.edit, Some(Edit::Artifact(_))) {
+            return self.poll_artifact_picker();
+        }
         let Some(graph) = self.transaction_graph().map(str::to_owned) else {
             return false;
         };
@@ -150,7 +211,12 @@ impl App {
         } else {
             self.transaction.drafts = RtcPropertyDrafts::default();
         }
-        let cleared = had_drafts && !self.transaction.drafts.has_drafts();
+        let previous_artifacts = self.transaction.artifacts.len();
+        let mut staged = std::mem::take(&mut self.transaction.artifacts);
+        staged.retain(|artifact| matches && self.artifact_binding_current(artifact));
+        self.transaction.artifacts = staged;
+        let cleared = (had_drafts && !self.transaction.drafts.has_drafts())
+            || previous_artifacts != self.transaction.artifacts.len();
         if cleared {
             self.status = "Staged values cleared because the RTC binding changed.".into();
         }
@@ -177,6 +243,24 @@ impl App {
         let Some(row) = rows.get(self.transaction.row.min(rows.len().saturating_sub(1))) else {
             return;
         };
+        let row = match row {
+            TransactionRow::Scalar(row) => row,
+            TransactionRow::Artifact { binding, .. } => {
+                let result = ArtifactPicker::new(
+                    (*binding).clone(),
+                    self.rtc.snapshot_ref(),
+                    &self.selected.as_ref().expect("verified RTC").record.label,
+                );
+                match result {
+                    Ok(picker) => {
+                        self.edit = Some(Edit::Artifact(Box::new(picker)));
+                        self.status.clear();
+                    }
+                    Err(error) => self.error(error),
+                }
+                return;
+            }
+        };
         let graph = self
             .transaction_graph()
             .expect("a property row belongs to a graph");
@@ -198,6 +282,7 @@ impl App {
     pub fn discard_transaction(&mut self) {
         if self.transaction_has_drafts() {
             self.transaction.drafts = RtcPropertyDrafts::default();
+            self.transaction.artifacts.clear();
             self.status.clear();
         }
     }
@@ -211,10 +296,179 @@ impl App {
             self.edit = Some(Edit::Confirm(Submission {
                 graph,
                 drafts: std::mem::take(&mut self.transaction.drafts),
+                artifacts: std::mem::take(&mut self.transaction.artifacts),
                 from_transaction: true,
             }));
             self.status.clear();
         }
+    }
+
+    pub(super) fn artifact_picker_key(&mut self, mut picker: Box<ArtifactPicker>, key: KeyCode) {
+        if key == KeyCode::Esc {
+            return;
+        }
+        match picker.key(key) {
+            Ok(()) => {
+                self.status.clear();
+                self.edit = Some(Edit::Artifact(picker));
+            }
+
+            Err(error) => {
+                self.edit = Some(Edit::Artifact(picker));
+                self.error(error);
+            }
+        }
+    }
+
+    fn poll_artifact_picker(&mut self) -> bool {
+        let Some(Edit::Artifact(picker)) = &self.edit else {
+            return false;
+        };
+        if !picker.belongs_to(self.rtc.snapshot_ref())
+            || !self.matches()
+            || !self.transaction_parameters().contains(&picker.binding)
+        {
+            self.edit = None;
+            self.error("RTC binding changed during artifact preparation.".into());
+            return true;
+        }
+        let Some(Edit::Artifact(mut picker)) = self.edit.take() else {
+            unreachable!()
+        };
+        match picker.poll() {
+            Some(Ok(Some(artifact))) => {
+                let staged = &mut self.transaction.artifacts;
+                if let Some(existing) = staged
+                    .iter_mut()
+                    .find(|entry| entry.prepared.binding == artifact.prepared.binding)
+                {
+                    *existing = artifact;
+                } else {
+                    staged.push(artifact);
+                }
+                self.status.clear();
+                true
+            }
+            Some(Err(error)) => {
+                self.error(error);
+                true
+            }
+            result => {
+                self.edit = Some(Edit::Artifact(picker));
+                result.is_some()
+            }
+        }
+    }
+
+    fn artifact_binding_current(&self, artifact: &StagedArtifact) -> bool {
+        artifact.belongs_to(self.rtc.snapshot_ref())
+            && self
+                .transaction_parameters()
+                .contains(&artifact.prepared.binding)
+    }
+
+    pub(super) fn begin_transaction_batch(&mut self, mut submission: Submission) {
+        let result = (|| {
+            if !self.matches()
+                || submission.artifacts.iter().any(|artifact| {
+                    artifact.prepared.binding.graph != submission.graph
+                        || !self.artifact_binding_current(artifact)
+                })
+            {
+                return Err("RTC or parameter declaration changed. Review the transaction.".into());
+            }
+            let scalar = if submission.drafts.has_drafts() {
+                Some(self.write_command(&submission)?)
+            } else {
+                None
+            };
+            Ok(scalar)
+        })();
+        let scalar = match result {
+            Ok(scalar) => scalar,
+            Err(error) => {
+                self.restore_drafts(submission);
+                self.error(error);
+                return;
+            }
+        };
+        let readback = scalar.as_ref().and_then(|command| match command {
+            RtcCommand::PropertiesSet { graph, values } => Some((graph.clone(), values.clone())),
+            _ => None,
+        });
+        let updates = scalar
+            .into_iter()
+            .map(Update::Scalar)
+            .chain(submission.artifacts.drain(..).map(Update::Artifact))
+            .collect();
+        match UpdateBatch::new(self.rtc.snapshot_ref(), updates) {
+            Ok(updates) => {
+                self.transaction_batch = Some(TransactionBatch {
+                    updates,
+                    scalar: readback,
+                });
+                self.advance_transaction_batch();
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub(super) fn advance_transaction_batch(&mut self) -> bool {
+        let Some(mut batch) = self.transaction_batch.take() else {
+            return false;
+        };
+        let updates = &mut batch.updates;
+        match updates.observe(self.rtc.snapshot_ref()) {
+            UpdateProgress::Waiting => {
+                self.transaction_batch = Some(batch);
+                return false;
+            }
+            UpdateProgress::Stopped(reason) => self.error(updates.stopped_status(&reason)),
+            UpdateProgress::Complete => {
+                let total = updates.total();
+                self.status = if total == 1 {
+                    "Artifact acknowledged.".into()
+                } else {
+                    format!("All {total} operations acknowledged.")
+                };
+                if let Some((graph, expected)) = batch.scalar {
+                    self.read_back_transaction(graph, expected, total);
+                }
+            }
+            UpdateProgress::Ready => {
+                if !self.matches() {
+                    self.error(updates.stopped_status("RTC graph binding changed"));
+                    return true;
+                }
+                let (command, file) =
+                    match updates.next_update().expect("ready batch has an update") {
+                        Update::Scalar(command) => (command.clone(), None),
+                        Update::Artifact(artifact) if self.artifact_binding_current(artifact) => (
+                            artifact.prepared.command(),
+                            Some(artifact.prepared.file.clone()),
+                        ),
+                        Update::Artifact(_) => {
+                            self.error(updates.stopped_status("RTC parameter declaration changed"));
+                            return true;
+                        }
+                    };
+                match self
+                    .submit_with_artifact(command, file, false)
+                    .and_then(|request| updates.mark_submitted(&request))
+                {
+                    Ok(()) => {
+                        self.status = format!(
+                            "Submitting operation {} of {}…",
+                            updates.acknowledged() + 1,
+                            updates.total()
+                        );
+                        self.transaction_batch = Some(batch);
+                    }
+                    Err(error) => self.error(updates.stopped_status(&error)),
+                }
+            }
+        }
+        true
     }
 
     fn stage_transaction_input(&mut self, input: &TransactionInput) -> Result<(), String> {
