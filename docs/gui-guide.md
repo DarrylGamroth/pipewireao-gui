@@ -90,7 +90,8 @@ Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For Shack–Hartmann sensors, the map colours each subaperture by flux.
 Invalid subapertures are red and the selected subaperture is yellow.
 Select a subaperture with the mouse or arrow keys to see its flux and
-slope values above the map. Press Enter to switch between the map and the table.
+slope values above the map. Press `v` or use **Table** and **Map** to switch
+views.
 Press `s` for **Settings** to enter a subaperture number or choose **Fit**
 or **1×** under **Map scale**.
 For pyramid sensors, each **Pupil** row shows its detector origin and raw

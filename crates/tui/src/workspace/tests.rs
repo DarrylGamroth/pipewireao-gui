@@ -1,10 +1,12 @@
 use super::*;
 use crate::{
-    measurements::tests::measurements, mirrors::tests::shape_fixture, mouse::MouseTargets,
+    measurements::tests::measurements,
+    mirrors::tests::shape_fixture,
+    mouse::{Button, MouseTargets},
     wfs::tests::views,
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
 fn app() -> App {
     let mut app = App::new(None, None);
@@ -86,10 +88,24 @@ fn keyboard_finds_bindings_and_toggles_the_selected_chart() {
 fn compact_workspace_can_open_wfs_without_moving_the_content() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(76, 27)).unwrap();
-    assert!(draw(&mut app, &mut terminal).1.workspace.is_empty());
-    app.key(KeyCode::Char('h'));
-    let (_, mouse) = draw(&mut app, &mut terminal);
+    for visible in [false, true] {
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        let (button, _) = mouse
+            .buttons
+            .iter()
+            .find(|(_, button)| matches!(button, Button::Workspace))
+            .unwrap();
+        assert!(rows[usize::from(button.y)].starts_with("[Workspace]"));
+        assert_eq!(!mouse.workspace.is_empty(), visible);
+        let style = terminal.backend().buffer()[(button.x, button.y)].modifier;
+        assert_eq!(style.contains(Modifier::REVERSED), visible);
+        if !visible {
+            app.key(KeyCode::Char('h'));
+        }
+    }
+    let (rows, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(mouse.workspace.width, 76);
+    assert!(rows.last().unwrap().contains("[Enter] Open  [Esc] Return"));
     let click = |position: Position| MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: position.x,
@@ -106,7 +122,22 @@ fn compact_workspace_can_open_wfs_without_moving_the_content() {
     let row = rows.iter().position(|row| row.contains("  SHWFS")).unwrap() as u16;
     assert!(mouse.handle(&mut app, click(Position::new(7, row))));
     assert!(app.page == Page::Wfs);
-    assert!(draw(&mut app, &mut terminal).1.workspace.is_empty());
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(mouse.workspace.is_empty());
+    assert!(rows.last().unwrap().contains("[v] Table"));
+    app.key(KeyCode::Enter);
+    assert!(app.wfs.showing_map());
+    app.key(KeyCode::Char('v'));
+    assert!(!app.wfs.showing_map());
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(rows.last().unwrap().contains("[v] Map"));
+    let (button, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::ToggleWfsView))
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(button.as_position())));
+    assert!(app.wfs.showing_map());
 
     app.key(KeyCode::F(2));
     draw(&mut app, &mut terminal);

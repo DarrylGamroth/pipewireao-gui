@@ -31,7 +31,12 @@ fn header_rows(app: &App) -> u16 {
 }
 
 fn footer_rows(app: &App) -> u16 {
-    1 + u16::from(app.edit.is_some() || app.target.is_some())
+    let detail = match app.edit {
+        Some(Edit::Checking { .. }) => false,
+        Some(_) => true,
+        None => app.target.is_some(),
+    };
+    1 + u16::from(detail)
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
@@ -120,61 +125,147 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     mouse
 }
 
+fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
+    let mut line = Line::default();
+    let mut used = 0;
+    for &(key, action) in hints {
+        let key = Span::raw(format!("[{key}]")).cyan().bold();
+        let action = Span::raw(format!(" {action}"));
+        let gap = if line.spans.is_empty() { 0 } else { 2 };
+        used += key.width() + action.width() + gap;
+        if used > usize::from(width) {
+            break;
+        }
+        if gap > 0 {
+            line.spans.push(Span::raw("  "));
+        }
+        line.spans.extend([key, action]);
+    }
+    line
+}
+
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
-    let keys = match app.page {
-        _ if app.workspace.searching() => "Enter Use search  Esc Cancel",
-        _ if app.workspace.focused => {
-            "↑↓ Panel  ←→ Expand/Collapse  Enter Open  Space Show/Hide  / Search  h Hide  Esc Return"
-        }
-        _ if app.editing_settings() => "Enter Apply  Esc Cancel",
-        Page::Sessions if !app.correction_loops().is_empty() => {
-            "↑↓ Session  Enter Attach  ←→ Loop  o Open  l Close  s Status  q Quit"
-        }
-        Page::Sessions => "↑↓ Select  Enter Attach  r Discover  Tab Page  s Status  q Quit",
-        Page::Mirrors if app.mirrors.settings.is_some() => {
-            "↑↓ Setting  ←→ Collapse/Expand  Enter Edit  / Search  [ ] Panel  p Pin  Esc Close"
-        }
-        Page::Mirrors => {
-            "←→ Panel  ↑↓ Actuator  p Pin  s Settings  v Correction roles  c Sessions  q Quit"
-        }
-        _ if app.settings_open() => "↑↓ Setting  ←→ Change choice  Enter Edit  / Search  Esc Close",
-        Page::Measurements => "←→ Plot  Enter Show/Hide  s Settings  h Workspace  q Quit",
-        Page::Wfs if app.wfs.showing_map() => {
-            "←→ Sensor  ↑↓ Subaperture  Enter Table  s Settings  q Quit"
-        }
-        Page::Wfs if app.wfs.has_map() => "←→ Sensor  ↑↓ Row  Enter Map  s Settings  q Quit",
-        Page::Wfs => "←→ Sensor  ↑↓ Row  s Settings  t Measurements  q Quit",
-        Page::Graph => "↑↓ Node  c Sessions  m Mirrors  s Status  d Disconnect  q Quit",
-        Page::EventLog => "h Workspace  c Sessions  q Quit",
+    let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
+        (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
+        (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
+        (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],
+        _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
+        _ if app.workspace.focused => &[
+            ("Enter", "Open"),
+            ("Esc", "Return"),
+            ("Space", "Show/Hide"),
+            ("/", "Search"),
+            ("↑↓", "Panel"),
+            ("←→", "Expand/Collapse"),
+            ("h", "Hide"),
+        ],
+        _ if app.editing_settings() => &[("Enter", "Apply"), ("Esc", "Cancel")],
+        (_, Page::Sessions) if !app.correction_loops().is_empty() => &[
+            ("↑↓", "Session"),
+            ("Enter", "Attach"),
+            ("←→", "Loop"),
+            ("o", "Open"),
+            ("l", "Close"),
+            ("s", "Status"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Sessions) => &[
+            ("↑↓", "Select"),
+            ("Enter", "Attach"),
+            ("r", "Discover"),
+            ("Tab", "Page"),
+            ("s", "Status"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Mirrors) if app.mirrors.settings.is_some() => &[
+            ("↑↓", "Setting"),
+            ("←→", "Collapse/Expand"),
+            ("Enter", "Edit"),
+            ("/", "Search"),
+            ("Brackets", "Panel"),
+            ("p", "Pin"),
+            ("Esc", "Close"),
+        ],
+        (_, Page::Mirrors) => &[
+            ("←→", "Panel"),
+            ("↑↓", "Actuator"),
+            ("p", "Pin"),
+            ("s", "Settings"),
+            ("v", "Correction roles"),
+            ("c", "Sessions"),
+            ("q", "Quit"),
+        ],
+        _ if app.settings_open() => &[
+            ("↑↓", "Setting"),
+            ("←→", "Change choice"),
+            ("Enter", "Edit"),
+            ("/", "Search"),
+            ("Esc", "Close"),
+        ],
+        (_, Page::Measurements) => &[
+            ("←→", "Plot"),
+            ("Enter", "Show/Hide"),
+            ("s", "Settings"),
+            ("h", "Workspace"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Wfs) if app.wfs.showing_map() => &[
+            ("v", "Table"),
+            ("←→", "Sensor"),
+            ("↑↓", "Subaperture"),
+            ("s", "Settings"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Wfs) if app.wfs.has_map() => &[
+            ("v", "Map"),
+            ("←→", "Sensor"),
+            ("↑↓", "Row"),
+            ("s", "Settings"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Wfs) => &[
+            ("←→", "Sensor"),
+            ("↑↓", "Row"),
+            ("s", "Settings"),
+            ("t", "Measurements"),
+            ("q", "Quit"),
+        ],
+        (_, Page::Graph) => &[
+            ("↑↓", "Node"),
+            ("c", "Sessions"),
+            ("m", "Mirrors"),
+            ("s", "Status"),
+            ("d", "Disconnect"),
+            ("q", "Quit"),
+        ],
+        (_, Page::EventLog) => &[("h", "Workspace"), ("c", "Sessions"), ("q", "Quit")],
     };
-    let instruction = match &app.edit {
-        Some(Edit::Input(text)) => format!("Value: {text}  ·  Enter Stage  Esc Cancel"),
+    let detail = match &app.edit {
+        Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
         Some(Edit::Confirm(drafts)) => drafts
             .changes()
             .next()
-            .map_or_else(String::new, |(_, base, value)| {
-                format!("{} → {value:?}  ·  y Submit  n Cancel", base.value_text())
-            }),
-        Some(Edit::Checking { .. }) => "Esc Cancel".into(),
-        None => app.target.as_ref().map_or_else(String::new, |target| {
+            .map(|(_, base, value)| Line::raw(format!("{} → {value:?}", base.value_text()))),
+        Some(Edit::Checking { .. }) => None,
+        None => app.target.as_ref().map(|target| {
             let rtc = app.rtc.snapshot_ref();
             let value = rtc
                 .properties
                 .get(&target.graph)
                 .and_then(|values| values.get(&target.property));
-            format!(
-                "{} / {} = {}  ·  e Edit",
+            let mut row = shortcut_line(&[("e", "Edit")], footer.width);
+            row.spans.push(Span::raw(format!(
+                "  {} / {} = {}",
                 target.graph,
                 target.property,
                 value.map_or("Unavailable".into(), |value| value.value_text())
-            )
+            )));
+            row
         }),
     };
-    let lines = [keys, instruction.as_str()]
-        .into_iter()
-        .filter(|line| !line.is_empty())
-        .map(|line| Line::raw(line.replace(['\r', '\n'], " ")))
-        .collect::<Vec<_>>();
+    let lines: Vec<_> = std::iter::once(shortcut_line(hints, footer.width))
+        .chain(detail)
+        .collect();
     frame.render_widget(Paragraph::new(lines), footer);
 }
 
@@ -233,13 +324,9 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     }
     for (label, button, active, visible) in [
         (
-            if app.workspace.visible() {
-                "[Hide workspace]"
-            } else {
-                "[Workspace]"
-            },
+            "[Workspace]",
             Button::Workspace,
-            app.workspace.focused,
+            app.workspace.visible(),
             true,
         ),
         (

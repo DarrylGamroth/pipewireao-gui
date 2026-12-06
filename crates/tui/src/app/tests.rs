@@ -465,7 +465,7 @@ fn terminal_opens_graph_and_event_log_separately_from_the_rtc_session() {
     assert!(log.contains("Time (UTC)") && log.contains("fixture message"));
     assert!(!log.contains("Ports") && !log.contains("RTC sessions"));
     stage(&mut app, &peer);
-    assert!(render(&mut app).contains("y Submit"));
+    assert!(render(&mut app).contains("[y] Submit"));
     app.key(KeyCode::Char('y'));
     assert!(render(&mut app).contains("Checking the current value"));
 }
@@ -533,7 +533,7 @@ fn terminal_settings_require_an_explicit_offset_write_and_owner_readback() {
     for character in "0.25".chars() {
         app.key(KeyCode::Char(character));
     }
-    assert!(render(&mut app).contains("Enter Apply"));
+    assert!(render(&mut app).contains("[Enter] Apply"));
     assert!(peer.take_request().is_none());
     app.key(KeyCode::Enter);
     app.poll();
@@ -612,7 +612,7 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
 
     for (page, label, result) in [
         (Page::Mirrors, "Map scale", "1×"),
-        (Page::Measurements, "Time window (s)", "Enter Apply"),
+        (Page::Measurements, "Time window (s)", "[Enter] Apply"),
         (Page::Wfs, "View", "Table"),
     ] {
         app.show_page(page);
