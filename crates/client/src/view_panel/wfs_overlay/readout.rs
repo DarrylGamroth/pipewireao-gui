@@ -119,6 +119,22 @@ impl WfsReadout {
         products.into_iter().flatten()
     }
 
+    /// Status for a geometry-only readout. All product sources must be present
+    /// before an acquisition can supply a complete set of measurements.
+    pub fn missing_samples_status(&self, snapshot: &ClientSnapshot) -> &'static str {
+        if snapshot.connection_status == crate::client::ConnectionStatus::Connected
+            && self.bindings().all(|(_, binding, _)| {
+                snapshot
+                    .resolve_ndarray_source(binding)
+                    .is_some_and(|node| node.identity.is_some())
+            })
+        {
+            crate::view_panel::AWAITING_DATA
+        } else {
+            crate::view_panel::DATA_UNAVAILABLE
+        }
+    }
+
     pub fn observe(
         &self,
         snapshot: &ClientSnapshot,

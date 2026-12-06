@@ -570,13 +570,13 @@ impl ArrayDisplay {
         crate::view_panel::help::show_controls(ui, &rows);
     }
 
-    pub(crate) fn show_waiting(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_waiting(&mut self, ui: &mut egui::Ui, status: &str) {
         let has_readouts = !self.measurements.selected.is_empty();
         let footer_height =
             has_readouts.then(|| self.measurement_footer_height(ui, ui.available_width()));
         let canvas_size = display_canvas_size(ui, footer_height);
         let (canvas, _) = ui.allocate_exact_size(canvas_size, egui::Sense::hover());
-        crate::view_panel::layout::paint_awaiting_data(ui, canvas, 0.0);
+        crate::view_panel::layout::paint_data_status(ui, canvas, 0.0, status);
         if has_readouts {
             self.show_measurement_readouts(ui, None);
         }

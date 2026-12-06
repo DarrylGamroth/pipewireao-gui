@@ -28,8 +28,8 @@ use pipewireao_gui::{
     },
     rtc::{RtcModel, RtcRefresh},
     view_panel::{
-        PanelArea, RtcGraphControlsPanel, RtcPanel, SettingsLayout, ShelfArea, ShelfLayout,
-        ShelfOptions, ShelfOrientation, ShelfSide, ViewPanel,
+        RtcGraphControlsPanel, RtcPanel, SettingsLayout, ShelfArea, ShelfLayout, ShelfOptions,
+        ShelfOrientation, ShelfSide, ViewPanel,
     },
     workspace_navigation::Navigation,
 };
@@ -1576,21 +1576,7 @@ impl eframe::App for PipeWireAoApp {
                 },
                 |area, ui| match area {
                     ShelfArea::Shelf => self.show_panel_navigation(ui),
-                    ShelfArea::Content => {
-                        if self
-                            .active_settings_target()
-                            .is_some_and(|tab| !tab.has_settings())
-                        {
-                            self.show_dock_area(ui);
-                            return;
-                        }
-                        let mut layout = std::mem::take(&mut self.settings_layout);
-                        layout.show(ui, egui::vec2(1100.0, 650.0), |area, ui| match area {
-                            PanelArea::Display => self.show_dock_area(ui),
-                            PanelArea::Settings => self.show_active_panel_settings(ui),
-                        });
-                        self.settings_layout = layout;
-                    }
+                    ShelfArea::Content => self.show_dock_with_settings(ui),
                 },
             );
             self.workspace_layout = workspace_layout;

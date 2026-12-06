@@ -1,7 +1,7 @@
 //! Workspace-owned geometry, rendering the focused docked panel's existing controls.
 
 use eframe::egui;
-use pipewireao_gui::view_panel::PanelContent;
+use pipewireao_gui::view_panel::{PanelArea, PanelContent};
 
 use super::{
     PipeWireAoApp,
@@ -17,6 +17,17 @@ pub(super) fn popup_id() -> egui::Id {
 }
 
 impl PipeWireAoApp {
+    pub(super) fn show_dock_with_settings(&mut self, ui: &mut egui::Ui) {
+        // The shelf belongs to the workspace. Tabs with no settings keep the
+        // same dock bounds and show an empty-state message when it is open.
+        let mut layout = std::mem::take(&mut self.settings_layout);
+        layout.show(ui, egui::vec2(1100.0, 650.0), |area, ui| match area {
+            PanelArea::Display => self.show_dock_area(ui),
+            PanelArea::Settings => self.show_active_panel_settings(ui),
+        });
+        self.settings_layout = layout;
+    }
+
     pub(super) fn active_settings_target(&self) -> Option<PanelTab> {
         self.tiles_workspace
             .as_ref()

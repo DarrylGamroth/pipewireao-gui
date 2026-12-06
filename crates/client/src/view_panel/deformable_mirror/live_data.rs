@@ -95,13 +95,17 @@ impl NativeDmData {
     }
 
     pub(in crate::view_panel) fn status(&self) -> &'static str {
-        use crate::view_panel::layout::{AWAITING_DATA, DATA_AVAILABLE, DATA_INCOMPATIBLE};
+        use crate::view_panel::layout::{
+            AWAITING_DATA, DATA_AVAILABLE, DATA_INCOMPATIBLE, DATA_UNAVAILABLE,
+        };
         if self.error.is_some() {
             DATA_INCOMPATIBLE
         } else if self.revision.is_some() {
             DATA_AVAILABLE
-        } else {
+        } else if self.source.is_some() {
             AWAITING_DATA
+        } else {
+            DATA_UNAVAILABLE
         }
     }
 

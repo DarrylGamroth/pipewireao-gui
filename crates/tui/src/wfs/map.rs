@@ -74,10 +74,11 @@ pub(super) fn draw(
             }
         }
         details_text.push(Line::from(format!("Flux ({})", readout.flux_units())));
-        details_text.push(Line::from(vec![
-            Span::raw("■ Selected").fg(SELECTED),
-            Span::raw("  ■ Invalid").fg(INVALID),
-        ]));
+        let mut key = vec![Span::raw("■ Selected").fg(SELECTED)];
+        if samples.is_some() {
+            key.push(Span::raw("  ■ Invalid").fg(INVALID));
+        }
+        details_text.push(Line::from(key));
         frame.render_widget(
             Paragraph::new(details_text).wrap(Wrap { trim: true }),
             details,

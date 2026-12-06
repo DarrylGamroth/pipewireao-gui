@@ -140,7 +140,16 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
         ("validity", "validity"),
         ("detector", "pixels"),
     ]);
+    assert!(
+        render(&mut wfs, &ClientSnapshot::default()).contains("Data unavailable · Geometry only")
+    );
+    let mut incomplete_sources = model.snapshot().clone();
+    incomplete_sources
+        .nodes
+        .retain(|node| node.name != "validity");
+    assert!(render(&mut wfs, &incomplete_sources).contains("Data unavailable · Geometry only"));
     let requests = observe(&mut wfs, &mut model, true);
+    assert!(render(&mut wfs, model.snapshot()).contains("Awaiting data · Geometry only"));
     assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|request| matches!(
         request, AdapterRequest::RequestObservation { source, .. } if *source != detector
@@ -213,6 +222,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     wfs.select_from_map(map, Position::new(map.x + 1, map.y));
     assert_eq!(wfs.rows.selected(), Some(0));
     let readout = render(&mut wfs, model.snapshot());
+    assert!(!readout.contains("Geometry only"));
     for line in [
         "Subaperture  1 / 2",
         "Slope X       0.25000",
