@@ -10,7 +10,7 @@ mod render;
 mod scale;
 mod textures;
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use egui;
 
@@ -23,10 +23,56 @@ pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport};
 pub(crate) use render::format_level;
 
 pub(crate) struct AdditionalScale<'a> {
-    pub levels: Option<(f64, f64)>,
+    pub automatic_levels: Option<DisplayLevels>,
+    pub levels: &'a Cell<Option<DisplayLevels>>,
+    pub drag_start: &'a Cell<Option<(f64, f64)>>,
     pub color: fn(u8) -> egui::Color32,
     pub title: &'a str,
     pub units: Option<&'a str>,
+}
+
+const COLORBAR_HELP: &str = "Left drag vertically for brightness and horizontally for contrast. Double-click to reset levels.";
+
+impl AdditionalScale<'_> {
+    fn update(&self, response: &egui::Response) -> Option<DisplayLevels> {
+        if response.double_clicked_by(egui::PointerButton::Primary) {
+            self.levels.set(None);
+            self.drag_start.set(None);
+        }
+        if let Some(levels) = self.levels.get().or(self.automatic_levels) {
+            let mut start = self.drag_start.get();
+            if let Some(((black, white), delta)) =
+                colorbar_drag(response, (levels.black, levels.white), &mut start)
+            {
+                let (black, white) = dragged_levels(black, white, delta, response.rect.height());
+                if black.is_finite() && white.is_finite() && black < white {
+                    self.levels.set(Some(DisplayLevels { black, white }));
+                }
+            }
+            self.drag_start.set(start);
+        }
+        self.levels.get().or(self.automatic_levels)
+    }
+}
+
+fn colorbar_drag(
+    response: &egui::Response,
+    levels: (f64, f64),
+    start: &mut Option<(f64, f64)>,
+) -> Option<((f64, f64), egui::Vec2)> {
+    let primary = egui::PointerButton::Primary;
+    if response.drag_started_by(primary) {
+        *start = Some(levels);
+    }
+    let drag = if response.dragged_by(primary) {
+        start.zip(response.total_drag_delta())
+    } else {
+        None
+    };
+    if response.drag_stopped_by(primary) {
+        *start = None;
+    }
+    drag
 }
 
 use render::*;
@@ -402,11 +448,13 @@ impl ArrayDisplay {
                 .fit_to_exact_size(layout.canvas.size())
                 .sense(egui::Sense::click_and_drag()),
         );
-        let colorbar_response = ui.interact(
-            layout.colorbar, response.id.with("colorbar"), egui::Sense::click_and_drag(),
-        ).on_hover_text(
-            "Left drag vertically for brightness and horizontally for contrast. Double-click to reset levels.",
-        );
+        let colorbar_response = ui
+            .interact(
+                layout.colorbar,
+                response.id.with("colorbar"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_text(COLORBAR_HELP);
         crate::scalar_viewport::paint_colorbar(
             ui,
             layout.colorbar,
@@ -415,16 +463,24 @@ impl ArrayDisplay {
         );
 
         if let (Some(rect), Some(scale)) = (layout.secondary_colorbar, scale) {
-            crate::scalar_viewport::paint_colorbar_with(ui, rect, scale.levels, scale.color);
-            ui.interact(
-                rect,
-                response.id.with("additional-scale"),
-                egui::Sense::hover(),
-            )
-            .on_hover_text(match scale.units {
+            let title = match scale.units {
                 Some(units) => format!("{} ({units})", scale.title),
                 None => scale.title.to_owned(),
-            });
+            };
+            let response = ui
+                .interact(
+                    rect,
+                    response.id.with("additional-scale"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_text(format!("{title}\n{COLORBAR_HELP}"));
+            let levels = scale.update(&response);
+            crate::scalar_viewport::paint_colorbar_with(
+                ui,
+                rect,
+                levels.map(|levels| (levels.black, levels.white)),
+                scale.color,
+            );
         }
 
         if self.update_colorbar(&colorbar_response, frame) {
@@ -1009,20 +1065,17 @@ impl ArrayDisplay {
         if response.double_clicked_by(egui::PointerButton::Primary) {
             self.reset_levels(frame);
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            self.colorbar_drag_start = Some((self.black, self.white));
-        }
-        if response.dragged_by(egui::PointerButton::Primary)
-            && let Some((black, white)) = self.colorbar_drag_start
-            && let Some(total_delta) = response.total_drag_delta()
-            && let Some(normalization) = Normalization::new(
-                self.scale,
-                black,
-                white,
-                self.linear_threshold,
-                self.power_exponent,
-            )
-        {
+        if let Some(((black, white), total_delta)) = colorbar_drag(
+            response,
+            (self.black, self.white),
+            &mut self.colorbar_drag_start,
+        ) && let Some(normalization) = Normalization::new(
+            self.scale,
+            black,
+            white,
+            self.linear_threshold,
+            self.power_exponent,
+        ) {
             let (black, white) = dragged_levels(
                 normalization.transformed_black,
                 normalization.transformed_white,
@@ -1033,9 +1086,6 @@ impl ArrayDisplay {
             if black.is_finite() && white.is_finite() && black < white {
                 (self.black, self.white) = (black, white);
             }
-        }
-        if response.drag_stopped_by(egui::PointerButton::Primary) {
-            self.colorbar_drag_start = None;
         }
         previous != (self.black, self.white)
     }

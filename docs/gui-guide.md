@@ -174,9 +174,11 @@ configuration validation. The former standalone Shack-Hartmann view kind and
 all earlier operator-view schemas are rejected.
 
 In the graphical SHWFS panel, **Layers → Subaperture flux** fills each
-subaperture with its flux colour. The legend spans the observed valid
-subapertures in the matched frame. With **Validity** enabled, invalid
-subapertures are red.
+subaperture with its flux colour. The flux bar sits beside the detector
+bar and initially spans the valid subapertures in the matched frame.
+Drag vertically for brightness or horizontally for contrast. Double-click
+the flux bar to restore its automatic range. With **Validity** enabled,
+invalid subapertures are red.
 
 There is no built-in pyramid Differential signal panel or configured
 Differential-signal view kind. Adding a configured kind requires a concrete

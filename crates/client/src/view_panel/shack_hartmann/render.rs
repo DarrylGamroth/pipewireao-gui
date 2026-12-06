@@ -35,7 +35,19 @@ pub(in crate::view_panel) fn paint_overlays(
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(canvas));
 
     let alpha = (presentation.overlay_opacity * 255.0).round() as u8;
-    let flux_scale = presentation.show_flux.then(|| flux_scale(data)).flatten();
+    let flux_scale = presentation
+        .show_flux
+        .then(|| {
+            presentation
+                .flux_levels
+                .get()
+                .map(|levels| ShackHartmannFluxScale {
+                    low: levels.black,
+                    high: levels.white,
+                })
+                .or_else(|| flux_scale(data))
+        })
+        .flatten();
     for index in 0..data.len() {
         let Some(geometry) = data.geometry(index) else {
             continue;
@@ -342,6 +354,10 @@ mod tests {
             ShackHartmannFluxScale::gradient(1.0),
         ]) {
             let bounds = subaperture_region(subaperture).unwrap().canvas_rect(canvas);
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.rect == bounds && rect.fill == Color32::from_rgb(red, green, blue))
+            }));
         }
         assert_eq!(
             flux_scale(&fixture).map(|scale| (scale.low, scale.high)),

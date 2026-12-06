@@ -19,7 +19,7 @@ use super::{
 };
 use crate::settings_search::Section;
 use crate::{
-    array_display::{AdditionalScale, ScalarFrame, Viewport},
+    array_display::{AdditionalScale, DisplayLevels, ScalarFrame, Viewport},
     operator_view::OverlaySpec,
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,7 @@ pub(super) struct WfsOverlay {
     presentation: WfsOverlayPresentation,
     preview: bool,
     native: Option<native::NativeShackHartmannData>,
+    flux_drag_start: std::cell::Cell<Option<(f64, f64)>>,
     native_pyramid: Option<pyramid::native::NativePyramidData>,
 }
 
@@ -106,6 +107,7 @@ impl WfsOverlay {
             model,
             presentation,
             preview: false,
+            flux_drag_start: std::cell::Cell::new(None),
         }
     }
 
@@ -121,6 +123,7 @@ impl WfsOverlay {
     }
 
     pub(super) fn restore(&mut self, presentation: &WfsOverlayPresentation) {
+        self.flux_drag_start.set(None);
         match (&self.spec, presentation) {
             (
                 OverlaySpec::ShackHartmannWavefrontSensor(_),
@@ -298,7 +301,12 @@ impl WfsOverlay {
             (flux_scale(fixture), None)
         };
         Some(AdditionalScale {
-            levels: scale.map(|scale| (scale.low, scale.high)),
+            automatic_levels: scale.map(|scale| DisplayLevels {
+                black: scale.low,
+                white: scale.high,
+            }),
+            levels: &layers.flux_levels,
+            drag_start: &self.flux_drag_start,
             color: |value| {
                 let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(value) / 255.0);
                 egui::Color32::from_rgb(red, green, blue)
@@ -395,6 +403,7 @@ impl WfsOverlay {
         }
     }
     pub(super) fn hide(&mut self, view_id: &str, intents: &mut Vec<crate::client::ClientIntent>) {
+        self.flux_drag_start.set(None);
         if let Some(native) = &mut self.native {
             native.hide(view_id, intents);
         }
@@ -800,6 +809,10 @@ mod tests {
         let mut storage = Storage::default();
         let mut shack_hartmann = ShackHartmannPresentation::new(true);
         shack_hartmann.measurements = vec![ShackHartmannMeasurement::MeanFlux];
+        shack_hartmann.flux_levels.set(Some(DisplayLevels {
+            black: 4.0,
+            white: 10.0,
+        }));
         let mut pyramid = pyramid::PyramidPresentation::new(None);
         pyramid.measurements.clear();
         for presentation in [

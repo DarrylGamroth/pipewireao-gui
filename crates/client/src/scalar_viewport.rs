@@ -149,17 +149,30 @@ impl ReadoutLayout {
     }
 }
 
-fn colorbar_column(width: f32, columns: f32) -> f32 {
-    80.0_f32.min(width * 0.4 / columns)
+fn colorbar_column(width: f32, paired: bool) -> f32 {
+    if paired {
+        54.0_f32.min(width * 0.2)
+    } else {
+        80.0_f32.min(width * 0.4)
+    }
 }
 
 fn colorbar_gap(ui: &egui::Ui, width: f32) -> f32 {
     ui.spacing().item_spacing.x.min(width * 0.1)
 }
 
-fn colorbar_space(ui: &egui::Ui, width: f32, has_secondary: bool) -> f32 {
-    let columns = if has_secondary { 2.0 } else { 1.0 };
-    columns * (colorbar_column(width, columns) + colorbar_gap(ui, width))
+fn secondary_bar_offset(ui: &egui::Ui, width: f32) -> f32 {
+    colorbar_column(width, true) + colorbar_gap(ui, width).min(4.0)
+}
+
+fn colorbar_space(ui: &egui::Ui, width: f32, paired: bool) -> f32 {
+    colorbar_column(width, paired)
+        + colorbar_gap(ui, width)
+        + if paired {
+            secondary_bar_offset(ui, width)
+        } else {
+            0.0
+        }
 }
 
 pub(crate) fn allocate(
@@ -175,10 +188,9 @@ pub(crate) fn allocate(
     );
     // Fixed label space prevents changing live extrema from resizing the map.
     // Keep the gradient at the column's left edge; label space extends right.
-    let columns = if has_secondary_colorbar { 2.0 } else { 1.0 };
-    let column_width = colorbar_column(available.x, columns);
+    let column_width = colorbar_column(available.x, has_secondary_colorbar);
     let gap = colorbar_gap(ui, available.x);
-    let scales_width = columns * (column_width + gap);
+    let scales_width = colorbar_space(ui, available.x, has_secondary_colorbar);
     let image_capacity = egui::vec2((available.x - scales_width).max(1.0), available.y);
     let canvas_size = fitted_size(native, image_capacity, preserve_aspect);
     let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
@@ -193,7 +205,7 @@ pub(crate) fn allocate(
         canvas: egui::Rect::from_min_size(origin, canvas_size),
         colorbar,
         secondary_colorbar: has_secondary_colorbar
-            .then(|| colorbar.translate(egui::vec2(column_width + gap, 0.0))),
+            .then(|| colorbar.translate(egui::vec2(secondary_bar_offset(ui, available.x), 0.0))),
     }
 }
 
@@ -308,12 +320,13 @@ mod tests {
     fn flux_bar_is_to_the_right_of_the_detector_bar() {
         let ctx = egui::Context::default();
         let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-            let size = egui::vec2(300.0, 265.0);
+            let size = egui::vec2(550.0, 265.0);
             let detector = egui::vec2(256.0, 256.0);
             let layout = allocate(ui, size, detector, true, true);
             let flux = layout.secondary_colorbar.unwrap();
             assert!(layout.canvas.right() < layout.colorbar.left());
-            assert!(layout.colorbar.right() < flux.left());
+            assert!(layout.colorbar.right() <= flux.left());
+            assert!(flux.left() - layout.colorbar.left() <= 58.0);
             assert_eq!(flux.y_range(), layout.canvas.y_range());
             assert_eq!(layout.canvas.width(), layout.canvas.height());
             assert!(
