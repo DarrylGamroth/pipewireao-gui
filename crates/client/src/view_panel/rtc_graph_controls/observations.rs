@@ -35,7 +35,14 @@ pub(super) fn show_activity(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
         if !current(request(outcome), snapshot) {
             ui.weak("Retained from earlier session or connection");
         }
-        show_outcome(ui, outcome);
+        if let RtcLastOutcome::Rejected { rejection, .. } = outcome {
+            ui.horizontal_wrapped(|ui| {
+                show_outcome(ui, outcome);
+                ui.label(&rejection.message);
+            });
+        } else {
+            show_outcome(ui, outcome);
+        }
     }
     if let Some(outcome @ (RtcLastOutcome::Rejected { .. } | RtcLastOutcome::Unknown { .. })) =
         &snapshot.last

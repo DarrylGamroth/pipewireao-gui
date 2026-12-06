@@ -697,18 +697,6 @@ impl Attachment {
             RtcCommand::PropertiesSet { graph, values } => {
                 self.require_graph(graph)?;
                 self.require_mutation()?;
-                if self.control.profile == rtc_bridge::Profile::Full
-                    && values.keys().any(|name| {
-                        name.starts_with("pipewireao-recovery:")
-                            || self.control.document.session().is_some_and(|session| {
-                                session.correction_loops.iter().any(|binding| {
-                                    binding.graph == *graph && binding.property == *name
-                                })
-                            })
-                    })
-                {
-                    return Err("Configured loop controls require a proof-bound loop intent".into());
-                }
                 if values.is_empty() || values.len() > 1024 {
                     return Err("Invalid scalar transaction extent".into());
                 }

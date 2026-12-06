@@ -44,6 +44,14 @@ impl TransactionInput {
     pub fn staged_key(&self) -> Option<&PropertyKey> {
         self.staged.then_some(&self.key)
     }
+
+    fn toggle_boolean(&mut self) -> bool {
+        if !matches!(self.base, RtcScalar::Bool(_)) {
+            return false;
+        }
+        self.text = (self.text == "false").to_string();
+        true
+    }
 }
 
 pub struct ControlRow<'a> {
@@ -51,6 +59,23 @@ pub struct ControlRow<'a> {
     pub key: &'a PropertyKey,
     pub observed: &'a RtcScalar,
     pub proposed: Option<&'a PropertyValue>,
+}
+
+impl ControlRow<'_> {
+    pub fn observed_text(&self) -> String {
+        match self.observed {
+            RtcScalar::Bool(value) => checkbox(*value).into(),
+            value => value.value_text(),
+        }
+    }
+
+    pub fn proposed_text(&self) -> String {
+        match self.proposed {
+            Some(PropertyValue::Boolean(value)) => checkbox(*value).into(),
+            Some(value) => value_text(value),
+            None => "—".into(),
+        }
+    }
 }
 
 pub enum TransactionRow<'a> {
@@ -138,9 +163,7 @@ impl App {
             return Vec::new();
         };
         let (drafts, artifacts) = match &self.edit {
-            Some(Edit::Confirm(submission) | Edit::Checking { submission, .. })
-                if submission.from_transaction =>
-            {
+            Some(Edit::Checking { submission, .. }) if submission.from_transaction => {
                 (&submission.drafts, &submission.artifacts)
             }
             _ => (&self.transaction.drafts, &self.transaction.artifacts),
@@ -331,24 +354,34 @@ impl App {
         let rows = self.transaction_rows();
         match rows.get(self.transaction.row) {
             Some(TransactionRow::Scalar(row)) => {
-                self.edit = self.scalar_input(row, true).map(Edit::Property);
-                self.status.clear();
+                if let Some(input) = self.scalar_input(row, true) {
+                    self.edit_transaction_scalar(input);
+                }
             }
             Some(TransactionRow::Artifact { binding, .. }) => {
                 self.pick_transaction_artifact((*binding).clone(), true);
             }
             None => match &self.transaction.proposal {
                 Some(Proposal::Scalar(input)) => {
-                    let mut input = input.clone();
-                    input.replace = true;
-                    self.edit = Some(Edit::Property(input));
-                    self.status.clear();
+                    self.edit_transaction_scalar(input.clone());
                 }
                 Some(Proposal::Artifact { binding, .. }) => {
                     self.pick_transaction_artifact(binding.clone(), false);
                 }
                 None => self.choose_transaction_target(),
             },
+        }
+    }
+
+    fn edit_transaction_scalar(&mut self, mut input: TransactionInput) {
+        self.status.clear();
+        if input.toggle_boolean() {
+            if let Err(error) = self.apply_transaction_input(input) {
+                self.error(error);
+            }
+        } else {
+            input.replace = true;
+            self.edit = Some(Edit::Property(input));
         }
     }
 
@@ -384,11 +417,15 @@ impl App {
                         pipewireao_gui::property_editor::property_display_name(row.info).to_owned()
                     },
                 );
-                let observed = row.as_ref().map_or_else(
-                    || String::from("Unobserved"),
-                    |row| row.observed.value_text(),
-                );
-                Some([label, observed, input.text.clone()])
+                let observed = row
+                    .as_ref()
+                    .map_or_else(|| "Unobserved".into(), ControlRow::observed_text);
+                let proposed = if matches!(input.base, RtcScalar::Bool(_)) {
+                    checkbox(input.text == "true").into()
+                } else {
+                    input.text.clone()
+                };
+                Some([label, observed, proposed])
             }
             Proposal::Artifact { binding, prepared } => Some([
                 binding.title.clone(),
@@ -517,7 +554,7 @@ impl App {
         }
     }
 
-    pub fn review_transaction(&mut self) {
+    pub fn submit_transaction(&mut self) {
         if self.transaction_is_editable()
             && self.transaction_has_drafts()
             && !self.transaction_conflicts()
@@ -526,13 +563,14 @@ impl App {
                 .transaction_graph()
                 .expect("drafts belong to a graph")
                 .to_owned();
-            self.edit = Some(Edit::Confirm(Submission {
+            let submission = Submission {
                 graph,
                 drafts: std::mem::take(&mut self.transaction.drafts),
                 artifacts: std::mem::take(&mut self.transaction.artifacts),
                 from_transaction: true,
-            }));
+            };
             self.status.clear();
+            self.confirm(submission);
         }
     }
 
@@ -754,27 +792,13 @@ impl App {
     pub(super) fn transaction_input(&mut self, mut input: TransactionInput, key: KeyCode) {
         match key {
             KeyCode::Esc => return,
-            KeyCode::Enter => {
-                let mut drafts = if input.staged {
-                    std::mem::take(&mut self.transaction.drafts)
-                } else {
-                    RtcPropertyDrafts::default()
-                };
-                let result = self.validate_transaction_input(&input, &mut drafts);
-                if input.staged {
-                    self.transaction.drafts = drafts;
+            KeyCode::Enter => match self.apply_transaction_input(input.clone()) {
+                Ok(()) => {
+                    self.status.clear();
+                    return;
                 }
-                match result {
-                    Ok(()) => {
-                        if !input.staged {
-                            self.transaction.proposal = Some(Proposal::Scalar(input));
-                        }
-                        self.status.clear();
-                        return;
-                    }
-                    Err(error) => self.error(error),
-                }
-            }
+                Err(error) => self.error(error),
+            },
             KeyCode::Char(ch) if input.replace || input.text.len() < 256 => {
                 if input.replace {
                     input.text.clear();
@@ -791,6 +815,19 @@ impl App {
         self.edit = Some(Edit::Property(input));
     }
 
+    fn apply_transaction_input(&mut self, input: TransactionInput) -> Result<(), String> {
+        if input.staged {
+            let mut drafts = std::mem::take(&mut self.transaction.drafts);
+            let result = self.validate_transaction_input(&input, &mut drafts);
+            self.transaction.drafts = drafts;
+            result
+        } else {
+            self.validate_transaction_input(&input, &mut RtcPropertyDrafts::default())?;
+            self.transaction.proposal = Some(Proposal::Scalar(input));
+            Ok(())
+        }
+    }
+
     pub(super) fn transaction_key(&mut self, key: KeyCode) -> bool {
         match key {
             KeyCode::Left | KeyCode::Right => self.switch_transaction_graph(key == KeyCode::Right),
@@ -805,12 +842,16 @@ impl App {
             KeyCode::Char('x') => self.remove_transaction_row(self.transaction.row),
             KeyCode::Char('k') => self.keep_transaction_proposals(),
             KeyCode::Char('s') => self.reload_transaction(),
-            KeyCode::Char('u') => self.review_transaction(),
+            KeyCode::Char('u') => self.submit_transaction(),
             KeyCode::Delete => self.discard_transaction(),
             _ => return false,
         }
         true
     }
+}
+
+fn checkbox(value: bool) -> &'static str {
+    if value { "[x]" } else { "[ ]" }
 }
 
 pub fn value_text(value: &PropertyValue) -> String {

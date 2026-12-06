@@ -971,6 +971,26 @@ struct TransactionTable<'a> {
     removed: &'a mut Vec<PropertyKey>,
 }
 
+fn show_observed_scalar(ui: &mut egui::Ui, value: Option<&RtcScalar>) {
+    match value {
+        Some(RtcScalar::Bool(value)) => {
+            let mut checked = *value;
+            ui.add_enabled(false, egui::Checkbox::without_text(&mut checked))
+                .on_disabled_hover_text(if *value {
+                    "Observed: true"
+                } else {
+                    "Observed: false"
+                });
+        }
+        Some(value) => {
+            ui.label(value.value_text());
+        }
+        None => {
+            ui.weak("Unobserved");
+        }
+    }
+}
+
 /// Shared artifact proposal control for both the composer and staged rows.
 fn show_artifact_proposal(
     ui: &mut egui::Ui,
@@ -1086,10 +1106,10 @@ impl TransactionTable<'_> {
                         });
                     }
                     1 => {
-                        ui.label(
+                        show_observed_scalar(
+                            ui,
                             self.observed
-                                .and_then(|values| values.get(&property.info.name))
-                                .map_or_else(|| "Unobserved".into(), RtcScalar::value_text),
+                                .and_then(|values| values.get(&property.info.name)),
                         );
                     }
                     2 => {
@@ -1185,7 +1205,7 @@ impl TransactionTable<'_> {
                 match self.composer.as_ref() {
                     Some(Proposal::Scalar { key, .. }) => {
                         if let Some(property) = self.eligible.iter().find(|property| &property.info.key == key) {
-                            ui.label(self.observed.and_then(|values| values.get(&property.info.name)).map_or_else(|| "Unobserved".into(), RtcScalar::value_text));
+                            show_observed_scalar(ui, self.observed.and_then(|values| values.get(&property.info.name)));
                         }
                     }
                     Some(Proposal::Artifact(_)) => { ui.weak("Unobserved"); }

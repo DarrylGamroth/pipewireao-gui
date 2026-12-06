@@ -126,7 +126,7 @@ impl MouseTargets {
                 Button::AddTransactionProposal => app.add_transaction_proposal(),
                 Button::RemoveTransactionRow(index) => app.remove_transaction_row(*index),
                 Button::KeepTransactionProposals => app.keep_transaction_proposals(),
-                Button::SubmitTransaction => app.review_transaction(),
+                Button::SubmitTransaction => app.submit_transaction(),
                 Button::DiscardTransaction => app.discard_transaction(),
                 Button::ReloadTransaction => app.reload_transaction(),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),

@@ -224,7 +224,10 @@ pub(super) fn show_outcome(ui: &mut egui::Ui, outcome: &RtcLastOutcome) {
         } => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                if rejection.field == "control.before_send" {
+                if matches!(
+                    rejection.field.as_str(),
+                    "control.before_send" | "bridge.before_send"
+                ) {
                     "Not submitted"
                 } else if *accepted {
                     "Accepted operation failed"

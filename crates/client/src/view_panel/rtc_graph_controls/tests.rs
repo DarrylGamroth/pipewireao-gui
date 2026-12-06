@@ -48,6 +48,38 @@ fn render_never_requests() {
 }
 
 #[test]
+fn transaction_shows_the_bridge_refusal_reason_without_hovering() {
+    let mut snapshot = observed();
+    snapshot.history.push(crate::rtc::RtcLastOutcome::Rejected {
+        request: RtcRequest {
+            id: "write-1".into(),
+            generation: snapshot.generation,
+            session_id: snapshot.session_id.clone(),
+            command: RtcCommand::PropertiesSet {
+                graph: "processing".into(),
+                values: [("loop:enabled".into(), crate::rtc::RtcScalar::Bool(false))].into(),
+            },
+        },
+        accepted: false,
+        rejection: crate::rtc::RtcRejection {
+            field: "bridge.before_send".into(),
+            message: "Graph control metadata is unavailable.".into(),
+        },
+    });
+    let mut panel = RtcGraphControlsPanel::default();
+    let output = egui::Context::default().run_test_ui(egui::RawInput::default(), |ui| {
+        panel.show_transaction_content(ui, &snapshot, PanelContent::Display, &mut Vec::new());
+    });
+    let texts = rendered_text(&output);
+    assert!(texts.iter().any(|text| text == "Not submitted"));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("Graph control metadata is unavailable."))
+    );
+}
+
+#[test]
 fn session_settings_include_properties_and_transaction_without_duplicate_queries() {
     let context = egui::Context::default();
     let mut panel = RtcGraphControlsPanel::default();

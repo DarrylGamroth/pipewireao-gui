@@ -204,7 +204,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("↑↓", "Row"),
             ("←→", "Graph"),
             ("t", "Select target"),
-            ("Enter", "Edit"),
+            ("Enter", "Edit/Toggle"),
             ("a", "Add"),
             ("x", "Remove"),
             ("u", "Submit"),
@@ -278,18 +278,6 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     };
     let detail = match &app.edit {
         Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
-        Some(Edit::Confirm(submission)) if app.page == Page::Transaction => {
-            let scalars = submission.drafts.changes().count();
-            let artifacts = submission.artifacts.len();
-            let sequence = if artifacts + usize::from(scalars > 0) > 1 {
-                " Updates run in sequence."
-            } else {
-                ""
-            };
-            Some(Line::raw(format!(
-                "Submit {scalars} scalar values and {artifacts} artifacts?{sequence}"
-            )))
-        }
         Some(Edit::Confirm(submission)) => {
             submission.drafts.changes().next().map(|(_, base, value)| {
                 Line::raw(format!("{} → {}", base.value_text(), value_text(value)))

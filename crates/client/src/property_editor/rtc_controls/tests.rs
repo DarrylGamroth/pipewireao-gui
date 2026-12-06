@@ -847,6 +847,74 @@ fn checkbox_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
 }
 
 #[test]
+fn transaction_shows_boolean_checkboxes_with_a_read_only_observed_value() {
+    let mut fixture = GraphFixture::new(true);
+    let editor = &mut fixture.rtc_panel.properties;
+    editor.update(&fixture.client, &fixture.rtc, &fixture.graphs, true);
+    transaction_frame(&fixture.context, editor, &fixture.rtc, vec![]);
+    let key = PropertyKey::Name("loop:enabled".into());
+    editor.composer = Some(Proposal::Scalar {
+        key: key.clone(),
+        value: PropertyValue::Boolean(false),
+    });
+    fixture.context.enable_accesskit();
+    let (output, actions) = transaction_frame(&fixture.context, editor, &fixture.rtc, vec![]);
+    assert!(actions.is_empty());
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let boxes = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::CheckBox)
+        .collect::<Vec<_>>();
+    assert_eq!(boxes.len(), 2);
+    for (_, checkbox) in &boxes {
+        assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::False));
+    }
+    let (observed, _) = boxes
+        .iter()
+        .find(|(_, checkbox)| checkbox.is_disabled())
+        .unwrap();
+    let (proposed, _) = boxes
+        .iter()
+        .find(|(_, checkbox)| !checkbox.is_disabled())
+        .unwrap();
+    for (checkbox, expected) in [(observed, false), (proposed, true)] {
+        let click = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *checkbox,
+            data: None,
+        });
+        let (_, actions) = transaction_frame(&fixture.context, editor, &fixture.rtc, vec![click]);
+        assert!(actions.is_empty());
+        assert!(
+            matches!(&editor.composer, Some(Proposal::Scalar { value: PropertyValue::Boolean(value), .. }) if *value == expected)
+        );
+    }
+    let (output, actions) = transaction_frame(&fixture.context, editor, &fixture.rtc, vec![]);
+    assert!(actions.is_empty());
+    let (_, actions) = transaction_frame(
+        &fixture.context,
+        editor,
+        &fixture.rtc,
+        click(text_position(&output, "+ Add")),
+    );
+    assert!(actions.is_empty());
+    let (output, _) = transaction_frame(&fixture.context, editor, &fixture.rtc, vec![]);
+    let (_, actions) = transaction_frame(
+        &fixture.context,
+        editor,
+        &fixture.rtc,
+        click(text_position(&output, "Submit transaction")),
+    );
+    assert!(matches!(
+        actions.as_slice(),
+        [RtcPanelAction::Command(RtcCommand::PropertiesSet { values, .. })]
+            if values.get("loop:enabled") == Some(&RtcScalar::Bool(true))
+    ));
+}
+
+#[test]
 fn graph_settings_routes_declared_graphs_through_matching_rtc_and_preserves_native_boundary() {
     for (managed, matches, engineering) in [
         (true, true, false),

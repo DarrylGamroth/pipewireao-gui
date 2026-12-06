@@ -147,6 +147,9 @@ fn rejected_stale_disabled_and_forbidden_requests_have_no_native_effects() {
 fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
     let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
     let (mut attachment, arrival, release, commands) = fake_attachment();
+    let control = Arc::get_mut(&mut attachment.control).unwrap();
+    control.profile = rtc_bridge::Profile::Full;
+    control.document = parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n", limits()).unwrap();
     fresh(&mut attachment);
     attachment.enabled = true;
     // Native metadata must be present independently of browser assertions.
@@ -218,11 +221,29 @@ fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
     .unwrap()
     .0
     .into_inner();
+    let closed = PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &Value::Object(Object {
+            type_: spa::sys::SPA_TYPE_OBJECT_PropInfo,
+            id: spa::sys::SPA_PARAM_PropInfo,
+            properties: vec![
+                Property::new(
+                    spa::sys::SPA_PROP_INFO_name,
+                    Value::String("controller:closed".into()),
+                ),
+                Property::new(spa::sys::SPA_PROP_INFO_params, Value::Bool(true)),
+                Property::new(spa::sys::SPA_PROP_INFO_type, Value::Bool(false)),
+            ],
+        }),
+    )
+    .unwrap()
+    .0
+    .into_inner();
     attachment.graph.nodes.push(NodeSnapshot {
         id: 33,
         object_serial: Some(50),
         name: "graph".into(),
-        prop_info: Arc::new(vec![(0, raw)]),
+        prop_info: Arc::new(vec![(0, raw), (1, closed)]),
         ..Default::default()
     });
     let query = attachment
@@ -245,14 +266,22 @@ fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
                 RtcOutcome::Observed,
                 RtcResult::Properties {
                     graph: "graph".into(),
-                    values: BTreeMap::from([("gain".into(), RtcScalar::Float(0.5))]),
+                    values: [
+                        ("gain".into(), RtcScalar::Float(0.5)),
+                        ("controller:closed".into(), RtcScalar::Bool(false)),
+                    ]
+                    .into(),
                 },
             )),
         },
     });
     let command = RtcCommand::PropertiesSet {
         graph: "graph".into(),
-        values: BTreeMap::from([("gain".into(), RtcScalar::Float(0.75))]),
+        values: [
+            ("gain".into(), RtcScalar::Float(0.75)),
+            ("controller:closed".into(), RtcScalar::Bool(true)),
+        ]
+        .into(),
     };
     assert!(attachment.validate_command(&command).is_ok());
     attachment.request(browser(1, command)).unwrap();

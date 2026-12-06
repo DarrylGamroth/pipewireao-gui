@@ -116,7 +116,9 @@ Use **+ Add** or press `a` to stage the proposal. To edit a staged value, select
 its row and press Enter. Use **- Remove** or press `x` to remove the selected
 staged row.
 
-Use **Submit transaction** and press `y` to confirm. Mixed updates send the
+In the **Proposed** column, use Enter or click to toggle a boolean.
+
+Use **Submit transaction** or press `u` to submit staged values. Mixed updates send the
 scalar operation first, then the selected artifacts in staging order. Each
 operation waits for the previous acknowledgement. The sequence stops on a
 failure or unknown outcome. After acknowledgement the TUI reads back scalar

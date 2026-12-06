@@ -8,7 +8,7 @@ use ratatui::{
 
 use super::draw_actions;
 use crate::{
-    app::{App, ArtifactPicker, Edit, TransactionRow, value_text},
+    app::{App, ArtifactPicker, Edit, TransactionRow},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -166,8 +166,8 @@ fn draw_transaction_table(
         let mut cells = match row {
             TransactionRow::Scalar(control) => [
                 row.label().into(),
-                control.observed.value_text(),
-                control.proposed.map_or_else(|| "—".into(), value_text),
+                control.observed_text(),
+                control.proposed_text(),
             ],
             TransactionRow::Artifact { binding, proposed } => [
                 binding.title.clone(),

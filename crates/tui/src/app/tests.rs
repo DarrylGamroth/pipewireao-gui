@@ -13,6 +13,7 @@ use ratatui::{Terminal, backend::TestBackend};
 const GRAPH: &str = "fixture-graph";
 const PROPERTY: &str = "filter:count";
 const SECOND_PROPERTY: &str = "filter:other";
+const BOOLEAN_PROPERTY: &str = "filter:closed";
 
 fn app() -> (App, TestRtcPeer) {
     let mut app = App::new(
@@ -100,7 +101,14 @@ fn update_graph(app: &mut App, revision: u64) {
             controls: vec![SourceControlObservation {
                 source,
                 prop_info_revision: revision,
-                properties: vec![property(PROPERTY), property(SECOND_PROPERTY)],
+                properties: vec![
+                    property(PROPERTY),
+                    property(SECOND_PROPERTY),
+                    PropInfoSnapshot {
+                        shape: PropertyShape::Boolean { default: false },
+                        ..property(BOOLEAN_PROPERTY)
+                    },
+                ],
                 props: None,
                 diagnostic: None,
             }],
@@ -289,6 +297,82 @@ fn open_scalar_proposal(app: &mut App) {
 }
 
 #[test]
+fn transaction_toggles_a_configured_loop_boolean() {
+    let (mut app, peer) = app();
+    app.binding.as_mut().unwrap().correction_loops = vec![CorrectionLoopBinding {
+        id: "loop".into(),
+        title: "Correction".into(),
+        graph: GRAPH.into(),
+        property: BOOLEAN_PROPERTY.into(),
+    }];
+    app.show_page(Page::Transaction);
+    app.poll();
+    let request = peer.take_request().unwrap();
+    reply(
+        &peer,
+        request,
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false))].into(),
+        },
+    );
+    app.poll();
+    app.key(KeyCode::Char('t'));
+    app.key(KeyCode::Enter);
+    assert_eq!(app.transaction_proposal().unwrap()[1..], ["[ ]", "[ ]"]);
+    app.key(KeyCode::Enter);
+    assert!(app.edit.is_none());
+    assert_eq!(app.transaction_proposal().unwrap()[1..], ["[ ]", "[x]"]);
+    app.key(KeyCode::Char('a'));
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let screen: String = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(screen.contains("[x]"));
+    app.key(KeyCode::Up);
+    app.key(KeyCode::Enter);
+    assert!(app.edit.is_none());
+    let rows = app.transaction_rows();
+    let TransactionRow::Scalar(row) = &rows[0] else {
+        panic!("expected a staged scalar");
+    };
+    assert_eq!(row.proposed_text(), "[ ]");
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('u'));
+    let request = peer.take_request().unwrap();
+    assert_eq!(
+        request.command,
+        RtcCommand::Properties {
+            graph: GRAPH.into()
+        }
+    );
+    reply(
+        &peer,
+        request,
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false))].into(),
+        },
+    );
+    app.poll();
+    let write = peer.take_request().unwrap();
+    assert!(matches!(
+        write.command,
+        RtcCommand::PropertiesSet { values, .. }
+            if values.get(BOOLEAN_PROPERTY) == Some(&RtcScalar::Bool(true))
+    ));
+}
+
+#[test]
 fn transaction_edits_proposed_values_in_their_table_cells() {
     use crate::mouse::Button;
     use ratatui::layout::Position;
@@ -444,11 +528,13 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
         assert!(screen.contains(text), "{text}");
     }
     app.key(KeyCode::Char('u'));
-    assert!(peer.take_request().is_none());
-    app.key(KeyCode::Char('n'));
+    assert!(matches!(app.edit, Some(Edit::Checking { .. })));
+    app.key(KeyCode::Esc);
     assert!(app.transaction_has_drafts());
+    assert_properties(&peer, 2);
+    app.poll();
+    assert!(peer.take_request().is_none());
     app.key(KeyCode::Char('u'));
-    app.key(KeyCode::Char('y'));
     assert_properties(&peer, 4);
     app.poll();
     assert!(app.status.contains("changed at the RTC"));
@@ -463,8 +549,16 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     app.key(KeyCode::Char('6'));
     app.key(KeyCode::Enter);
     assert_eq!(app.transaction_rows().len(), 1);
-    app.key(KeyCode::Char('u'));
-    app.key(KeyCode::Char('y'));
+    terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let (submit, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::SubmitTransaction))
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(*submit)));
+    assert!(matches!(app.edit, Some(Edit::Checking { .. })));
     assert_properties(&peer, 4);
     app.poll();
     let write = peer.take_request().unwrap();
@@ -536,7 +630,6 @@ fn transaction_submits_and_reads_back_multiple_scalar_values_together() {
     app.key(KeyCode::Char('a'));
     assert_eq!(app.transaction_rows().len(), 2);
     app.key(KeyCode::Char('u'));
-    app.key(KeyCode::Char('y'));
     answer(2, 4);
     app.poll();
     let write = peer.take_request().unwrap();
@@ -1060,7 +1153,7 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
 }
 
 #[test]
-fn catalog_artifact_and_scalar_updates_share_confirmation_and_stop_on_lost_receipts() {
+fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts() {
     use pipewireao_gui::artifact::{ArrayLayout, ParameterBinding};
     use pipewireao_gui_native::configuration_service::ConfigurationService;
     use serde_json::{Value, json};
@@ -1215,11 +1308,6 @@ fn catalog_artifact_and_scalar_updates_share_confirmation_and_stop_on_lost_recei
         assert!(peer.take_request().is_none());
 
         app.key(KeyCode::Char('u'));
-        app.key(KeyCode::Char('n'));
-        assert_eq!(app.transaction.artifacts.len(), 1);
-        app.key(KeyCode::Char('u'));
-        assert!(peer.take_request().is_none());
-        app.key(KeyCode::Char('y'));
         if mixed {
             assert_properties(&peer, 2);
             app.poll();
