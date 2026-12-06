@@ -289,6 +289,77 @@ fn open_scalar_proposal(app: &mut App) {
 }
 
 #[test]
+fn transaction_edits_proposed_values_in_their_table_cells() {
+    use crate::mouse::Button;
+    use ratatui::layout::Position;
+
+    let (mut app, peer) = app();
+    app.target = None;
+    app.show_page(Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    app.key(KeyCode::Char('t'));
+    app.key(KeyCode::Enter);
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    for staged in [false, true] {
+        let mut mouse = crate::mouse::MouseTargets::default();
+        terminal
+            .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+            .unwrap();
+        let &(cell, _) = mouse
+            .buttons
+            .iter()
+            .find(|(_, button)| matches!(button, Button::EditTransactionRow(0)))
+            .unwrap();
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Char('4'));
+        let frame = terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &mut app);
+            })
+            .unwrap();
+        assert_eq!(frame.buffer[(cell.x, cell.y)].symbol(), "4");
+        let screen: String = frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(!screen.contains("Proposed value"));
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(cell.x + 1, cell.y)
+        );
+
+        if staged {
+            for _ in 0..cell.width {
+                app.key(KeyCode::Char('7'));
+            }
+            let frame = terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, &mut app);
+                })
+                .unwrap();
+            assert_eq!(frame.buffer[(cell.right() - 2, cell.y)].symbol(), "7");
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                Position::new(cell.right() - 1, cell.y),
+            );
+            app.key(KeyCode::Esc);
+            assert_eq!(app.transaction_rows().len(), 1);
+        } else {
+            app.key(KeyCode::Enter);
+            assert!(app.transaction_rows().is_empty());
+            app.key(KeyCode::Char('a'));
+            app.key(KeyCode::Up);
+        }
+    }
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
 fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

@@ -142,7 +142,18 @@ fn draw_transaction_table(
 ) {
     let [values, actions] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(10)]).areas(area);
-    let selected = app.transaction.row.min(rows.len());
+    let editor = if let Some(Edit::Property(input)) = &app.edit {
+        let row = match input.staged_key() {
+            Some(key) => rows.iter().position(
+                |row| matches!(row, TransactionRow::Scalar(control) if control.key == key),
+            ),
+            None => Some(rows.len()),
+        };
+        row.map(|row| (row, input.text.as_str()))
+    } else {
+        None
+    };
+    let selected = editor.map_or_else(|| app.transaction.row.min(rows.len()), |(row, _)| row);
     let visible = usize::from(area.height.saturating_sub(2));
     let first = selected
         .min(rows.len())
@@ -167,10 +178,8 @@ fn draw_transaction_table(
                 ),
             ],
         };
-        if let Some(Edit::Property(input)) = &app.edit
-            && selected == index
-        {
-            cells[2].clone_from(&input.text);
+        if editor.is_some_and(|(row, _)| row == index) {
+            cells[2].clear();
         }
         let row = Row::new(cells);
         if selected == index {
@@ -179,8 +188,13 @@ fn draw_transaction_table(
             row
         }
     });
-    let proposal = app.transaction_proposal();
+    let mut proposal = app.transaction_proposal();
     let has_proposal = proposal.is_some();
+    if let Some(cells) = proposal.as_mut()
+        && editor.is_some_and(|(row, _)| row == rows.len())
+    {
+        cells[2].clear();
+    }
     let composer = Row::new(
         proposal.unwrap_or_else(|| ["Select target".into(), String::new(), String::new()]),
     );
@@ -198,6 +212,9 @@ fn draw_transaction_table(
         return;
     }
     let count = shown.clone().count();
+    let [target, _, proposed] = Layout::horizontal(TRANSACTION_COLUMNS)
+        .spacing(1)
+        .areas(Rect::new(values.x, values.y, values.width, 1));
     for (index, _) in shown {
         let y = row_y(index);
         draw_actions(
@@ -206,13 +223,10 @@ fn draw_transaction_table(
             mouse,
             [("- Remove", Button::RemoveTransactionRow(index), editable)],
         );
-        let [_, _, proposed] = Layout::horizontal(TRANSACTION_COLUMNS)
-            .spacing(1)
-            .areas(Rect::new(values.x, y, values.width, 1));
         if editable {
             mouse
                 .buttons
-                .push((proposed, Button::EditTransactionRow(index)));
+                .push((Rect { y, ..proposed }, Button::EditTransactionRow(index)));
         }
     }
     mouse.list(
@@ -222,20 +236,34 @@ fn draw_transaction_table(
         rows.len(),
     );
     let y = values.y + 1 + count as u16;
-    let [target, _, proposed] = Layout::horizontal(TRANSACTION_COLUMNS)
-        .spacing(1)
-        .areas(Rect::new(values.x, y, values.width, 1));
     if editable {
         if !app.transaction_targets().is_empty() {
             mouse
                 .buttons
-                .push((target, Button::ChooseTransactionTarget));
+                .push((Rect { y, ..target }, Button::ChooseTransactionTarget));
         }
         if has_proposal {
-            mouse
-                .buttons
-                .push((proposed, Button::EditTransactionRow(rows.len())));
+            mouse.buttons.push((
+                Rect { y, ..proposed },
+                Button::EditTransactionRow(rows.len()),
+            ));
         }
+    }
+    if let Some((row, text)) = editor
+        && !proposed.is_empty()
+        && (row == rows.len() || (first..first + count).contains(&row))
+    {
+        let y = if row == rows.len() { y } else { row_y(row) };
+        let line = Line::raw(text);
+        let width = u16::try_from(line.width()).unwrap_or(u16::MAX);
+        let scroll = width.saturating_sub(proposed.width - 1);
+        frame.render_widget(
+            Paragraph::new(line)
+                .style(Style::new().cyan().reversed())
+                .scroll((0, scroll)),
+            Rect { y, ..proposed },
+        );
+        frame.set_cursor_position((proposed.x + (width - scroll), y));
     }
     draw_actions(
         frame,

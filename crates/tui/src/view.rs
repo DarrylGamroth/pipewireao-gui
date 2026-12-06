@@ -37,7 +37,7 @@ fn header_rows(app: &App) -> u16 {
 
 fn footer_rows(app: &App) -> u16 {
     let detail = match app.edit {
-        Some(Edit::Checking { .. } | Edit::Artifact(_)) => false,
+        Some(Edit::Checking { .. } | Edit::Artifact(_) | Edit::Property(_)) => false,
         Some(_) => true,
         None => app.target.is_some(),
     };
@@ -278,7 +278,6 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     };
     let detail = match &app.edit {
         Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
-        Some(Edit::Property(input)) => Some(Line::raw(format!("Proposed value  {}", input.text))),
         Some(Edit::Confirm(submission)) if app.page == Page::Transaction => {
             let scalars = submission.drafts.changes().count();
             let artifacts = submission.artifacts.len();
@@ -296,7 +295,12 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
                 Line::raw(format!("{} → {}", base.value_text(), value_text(value)))
             })
         }
-        Some(Edit::Checking { .. } | Edit::Artifact(_) | Edit::TransactionTarget(_)) => None,
+        Some(
+            Edit::Checking { .. }
+            | Edit::Artifact(_)
+            | Edit::TransactionTarget(_)
+            | Edit::Property(_),
+        ) => None,
         None => app.target.as_ref().map(|target| {
             let rtc = app.rtc.snapshot_ref();
             let value = rtc

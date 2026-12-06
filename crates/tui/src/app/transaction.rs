@@ -40,6 +40,12 @@ pub struct TransactionInput {
     pub text: String,
 }
 
+impl TransactionInput {
+    pub fn staged_key(&self) -> Option<&PropertyKey> {
+        self.staged.then_some(&self.key)
+    }
+}
+
 pub struct ControlRow<'a> {
     pub info: &'a pipewireao_gui::client::PropInfoSnapshot,
     pub key: &'a PropertyKey,
@@ -382,11 +388,7 @@ impl App {
                     || String::from("Unobserved"),
                     |row| row.observed.value_text(),
                 );
-                let value = match &self.edit {
-                    Some(Edit::Property(edit)) if !edit.staged => &edit.text,
-                    _ => &input.text,
-                };
-                Some([label, observed, value.clone()])
+                Some([label, observed, input.text.clone()])
             }
             Proposal::Artifact { binding, prepared } => Some([
                 binding.title.clone(),
