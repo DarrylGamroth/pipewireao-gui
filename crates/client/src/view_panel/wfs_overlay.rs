@@ -11,15 +11,15 @@ use super::{
     image_region::image_coordinate_at,
     layout::{measurement_checkboxes, settings_checkbox, show_readouts, show_settings_grid},
     shack_hartmann::{
-        ShackHartmannMeasurement, ShackHartmannPresentation,
+        ShackHartmannFluxScale, ShackHartmannMeasurement, ShackHartmannPresentation,
         fixture::ShackHartmannFixture,
         input::ShackHartmannData,
-        render::{image_canvas, paint_overlays, subaperture_at},
+        render::{flux_scale, image_canvas, paint_overlays, subaperture_at},
     },
 };
 use crate::settings_search::Section;
 use crate::{
-    array_display::{ScalarFrame, Viewport},
+    array_display::{AdditionalScale, ScalarFrame, Viewport},
     operator_view::OverlaySpec,
 };
 use serde::{Deserialize, Serialize};
@@ -273,6 +273,39 @@ impl WfsOverlay {
                 layers.show_settings(ui, self.spec.id())
             }
         }
+    }
+
+    pub(super) fn flux_colorbar(&self, frame: &dyn ScalarFrame) -> Option<AdditionalScale<'_>> {
+        let WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) = &self.presentation
+        else {
+            return None;
+        };
+        if !layers.show_flux {
+            return None;
+        }
+        let (scale, units) = if frame.node_identity().is_some() {
+            let native = self.native.as_ref()?;
+            (
+                native.input(frame).and_then(|data| flux_scale(&data)),
+                native.units().map(|(_, flux)| flux),
+            )
+        } else {
+            let WfsFixture::ShackHartmann(fixture) =
+                self.registered_fixture([frame.columns(), frame.rows()])?
+            else {
+                return None;
+            };
+            (flux_scale(fixture), None)
+        };
+        Some(AdditionalScale {
+            levels: scale.map(|scale| (scale.low, scale.high)),
+            color: |value| {
+                let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(value) / 255.0);
+                egui::Color32::from_rgb(red, green, blue)
+            },
+            title: "Subaperture flux",
+            units,
+        })
     }
 
     pub(super) fn paint(

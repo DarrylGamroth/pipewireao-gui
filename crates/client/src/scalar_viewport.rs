@@ -5,6 +5,7 @@ use crate::operator_view::ScalarColormap;
 pub(crate) struct ScalarViewport {
     pub(crate) canvas: egui::Rect,
     pub(crate) colorbar: egui::Rect,
+    pub(crate) secondary_colorbar: Option<egui::Rect>,
     pub(crate) image_capacity: egui::Vec2,
 }
 
@@ -23,6 +24,7 @@ impl ReadoutLayout {
         native: egui::Vec2,
         preserve_aspect: bool,
         overview: Option<egui::Vec2>,
+        has_secondary_colorbar: bool,
         readout_height: impl Fn(&egui::Ui, f32) -> f32,
     ) -> Self {
         let width = valid_extent(available.x, 640.0);
@@ -32,8 +34,7 @@ impl ReadoutLayout {
         let side_height = readout_height(ui, side_width);
         let side_canvas_width = (valid_extent(native.x, 1.0) * height
             / valid_extent(native.y, 1.0)
-            + colorbar_width(width)
-            + colorbar_gap(ui, width))
+            + colorbar_space(ui, width, has_secondary_colorbar))
         .max(200.0);
         let overview = overview.filter(|size| {
             let readout_space = if side_height > 0.0 {
@@ -148,12 +149,17 @@ impl ReadoutLayout {
     }
 }
 
-fn colorbar_width(width: f32) -> f32 {
-    80.0_f32.min(width * 0.4)
+fn colorbar_column(width: f32, columns: f32) -> f32 {
+    80.0_f32.min(width * 0.4 / columns)
 }
 
 fn colorbar_gap(ui: &egui::Ui, width: f32) -> f32 {
     ui.spacing().item_spacing.x.min(width * 0.1)
+}
+
+fn colorbar_space(ui: &egui::Ui, width: f32, has_secondary: bool) -> f32 {
+    let columns = if has_secondary { 2.0 } else { 1.0 };
+    columns * (colorbar_column(width, columns) + colorbar_gap(ui, width))
 }
 
 pub(crate) fn allocate(
@@ -161,6 +167,7 @@ pub(crate) fn allocate(
     available: egui::Vec2,
     native: egui::Vec2,
     preserve_aspect: bool,
+    has_secondary_colorbar: bool,
 ) -> ScalarViewport {
     let available = egui::vec2(
         valid_extent(available.x, 640.0),
@@ -168,20 +175,25 @@ pub(crate) fn allocate(
     );
     // Fixed label space prevents changing live extrema from resizing the map.
     // Keep the gradient at the column's left edge; label space extends right.
-    let column_width = colorbar_width(available.x);
+    let columns = if has_secondary_colorbar { 2.0 } else { 1.0 };
+    let column_width = colorbar_column(available.x, columns);
     let gap = colorbar_gap(ui, available.x);
-    let image_capacity = egui::vec2((available.x - column_width - gap).max(1.0), available.y);
+    let scales_width = columns * (column_width + gap);
+    let image_capacity = egui::vec2((available.x - scales_width).max(1.0), available.y);
     let canvas_size = fitted_size(native, image_capacity, preserve_aspect);
     let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-    let size = egui::vec2(canvas_size.x + gap + column_width, canvas_size.y);
+    let size = egui::vec2(canvas_size.x + scales_width, canvas_size.y);
     let origin = area.center() - size * 0.5;
+    let colorbar = egui::Rect::from_min_size(
+        origin + egui::vec2(canvas_size.x + gap, 0.0),
+        egui::vec2(column_width, canvas_size.y),
+    );
     ScalarViewport {
         image_capacity,
         canvas: egui::Rect::from_min_size(origin, canvas_size),
-        colorbar: egui::Rect::from_min_size(
-            origin + egui::vec2(canvas_size.x + gap, 0.0),
-            egui::vec2(column_width, canvas_size.y),
-        ),
+        colorbar,
+        secondary_colorbar: has_secondary_colorbar
+            .then(|| colorbar.translate(egui::vec2(column_width + gap, 0.0))),
     }
 }
 
@@ -192,6 +204,17 @@ pub(crate) fn paint_colorbar(
     rect: egui::Rect,
     colormap: &ScalarColormap,
     levels: Option<(f64, f64)>,
+) {
+    paint_colorbar_with(ui, rect, levels, |level| {
+        crate::colormap::sample(level, colormap)
+    });
+}
+
+pub(crate) fn paint_colorbar_with(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    levels: Option<(f64, f64)>,
+    color: impl Fn(u8) -> egui::Color32,
 ) {
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let label_height = 16.0_f32.min(rect.height() * 0.25);
@@ -208,7 +231,7 @@ pub(crate) fn paint_colorbar(
     let mut mesh = egui::Mesh::default();
     for level in 0..=255_u8 {
         let y = egui::lerp(bar.bottom()..=bar.top(), f32::from(level) / 255.0);
-        let color = crate::colormap::sample(level, colormap);
+        let color = color(level);
         mesh.colored_vertex(egui::pos2(bar.left(), y), color);
         mesh.colored_vertex(egui::pos2(bar.right(), y), color);
     }
@@ -282,6 +305,26 @@ mod tests {
     use crate::view_panel::layout::{readout_block_height, show_readouts};
 
     #[test]
+    fn flux_bar_is_to_the_right_of_the_detector_bar() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            let size = egui::vec2(300.0, 265.0);
+            let detector = egui::vec2(256.0, 256.0);
+            let layout = allocate(ui, size, detector, true, true);
+            let flux = layout.secondary_colorbar.unwrap();
+            assert!(layout.canvas.right() < layout.colorbar.left());
+            assert!(layout.colorbar.right() < flux.left());
+            assert_eq!(flux.y_range(), layout.canvas.y_range());
+            assert_eq!(layout.canvas.width(), layout.canvas.height());
+            assert!(
+                allocate(ui, size, detector, true, false)
+                    .secondary_colorbar
+                    .is_none()
+            );
+        });
+    }
+
+    #[test]
     fn measurements_use_spare_width_and_leave_narrow_canvases_a_compact_footer() {
         let ctx = egui::Context::default();
         let labels = ["Minimum", "Maximum", "RMS"];
@@ -289,10 +332,15 @@ mod tests {
             ctx.run_test_ui(egui::RawInput::default(), |ui| {
                 let available = egui::vec2(width, 240.0);
                 let native = egui::vec2(100.0, 100.0);
-                let layout =
-                    ReadoutLayout::allocate(ui, available, native, true, None, |ui, width| {
-                        readout_block_height(ui, width, labels)
-                    });
+                let layout = ReadoutLayout::allocate(
+                    ui,
+                    available,
+                    native,
+                    true,
+                    None,
+                    false,
+                    |ui, width| readout_block_height(ui, width, labels),
+                );
                 let readouts = layout.readouts.expect("selected measurements");
                 if beside {
                     assert_eq!(layout.canvas.height(), available.y);
@@ -314,7 +362,7 @@ mod tests {
                 });
                 assert!(readouts.expand(0.5).contains_rect(readout_rect.unwrap()));
                 let no_readouts =
-                    ReadoutLayout::allocate(ui, available, native, true, None, |_, _| 0.0);
+                    ReadoutLayout::allocate(ui, available, native, true, None, false, |_, _| 0.0);
                 assert!(no_readouts.readouts.is_none());
                 assert_eq!(no_readouts.canvas.size(), available);
             });

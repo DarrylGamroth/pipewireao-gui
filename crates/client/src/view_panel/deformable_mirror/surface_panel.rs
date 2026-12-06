@@ -331,6 +331,7 @@ impl SurfacePanel {
                                 super::render::map_bounds(map_layout).size(),
                                 true,
                                 None,
+                                false,
                                 |ui, width| self.summary_height(ui, width, &summary_title),
                             );
                             layout.show_canvas(ui, |ui, size| {
@@ -503,6 +504,7 @@ impl SurfacePanel {
             canvas_size,
             super::render::map_bounds(map_layout).size(),
             true,
+            false,
         );
         let canvas = layout.canvas;
         let response = ui.interact(

@@ -21,6 +21,14 @@ use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
 pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport};
 pub(crate) use render::format_level;
+
+pub(crate) struct AdditionalScale<'a> {
+    pub levels: Option<(f64, f64)>,
+    pub color: fn(u8) -> egui::Color32,
+    pub title: &'a str,
+    pub units: Option<&'a str>,
+}
+
 use render::*;
 pub use scale::Scale;
 use scale::{
@@ -234,7 +242,7 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
     ) -> Result<Option<DisplayedImage>, String> {
-        self.show_with_readouts(ui, frame, preserve_square_pixels, &[], |_| {})
+        self.show_with_readouts(ui, frame, preserve_square_pixels, &[], None, |_| {})
     }
 
     pub(crate) fn show_with_readouts(
@@ -243,6 +251,7 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
         additional_labels: &[&str],
+        scale: Option<AdditionalScale<'_>>,
         show_additional: impl FnOnce(&mut egui::Ui),
     ) -> Result<Option<DisplayedImage>, String> {
         let max_side = ui.input(|input| input.max_texture_side);
@@ -292,6 +301,7 @@ impl ArrayDisplay {
             full_frame,
             preserve_aspect,
             side_overview,
+            scale.is_some(),
             |ui, width| {
                 let own = self.measurement_footer_height(ui, width);
                 let additional = readout_block_height(ui, width, additional_labels.iter().copied());
@@ -311,6 +321,7 @@ impl ArrayDisplay {
                 &texture,
                 (available, cropped_frame),
                 preserve_aspect,
+                scale,
             )
             .map(|image| (image, canvas))
         })?;
@@ -359,9 +370,16 @@ impl ArrayDisplay {
         texture: &egui::TextureHandle,
         (available, native): (egui::Vec2, egui::Vec2),
         preserve_aspect: bool,
+        scale: Option<AdditionalScale<'_>>,
     ) -> Result<DisplayedImage, String> {
         let vector = frame.is_vector();
-        let mut layout = crate::scalar_viewport::allocate(ui, available, native, preserve_aspect);
+        let mut layout = crate::scalar_viewport::allocate(
+            ui,
+            available,
+            native,
+            preserve_aspect,
+            scale.is_some(),
+        );
         if vector {
             // Horizontal zoom changes the visible samples, so the strip only
             // needs to get shorter when the panel itself runs out of height.
@@ -395,6 +413,19 @@ impl ArrayDisplay {
             &self.colormap,
             self.normalization.map(|scale| (scale.black, scale.white)),
         );
+
+        if let (Some(rect), Some(scale)) = (layout.secondary_colorbar, scale) {
+            crate::scalar_viewport::paint_colorbar_with(ui, rect, scale.levels, scale.color);
+            ui.interact(
+                rect,
+                response.id.with("additional-scale"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(match scale.units {
+                Some(units) => format!("{} ({units})", scale.title),
+                None => scale.title.to_owned(),
+            });
+        }
 
         if self.update_colorbar(&colorbar_response, frame) {
             self.normalize_levels();

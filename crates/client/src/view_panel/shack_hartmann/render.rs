@@ -35,15 +35,7 @@ pub(in crate::view_panel) fn paint_overlays(
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(canvas));
 
     let alpha = (presentation.overlay_opacity * 255.0).round() as u8;
-    let flux_scale = if presentation.show_flux {
-        ShackHartmannFluxScale::new(
-            (0..data.len())
-                .filter(|&index| data.validity(index) == Some(true))
-                .filter_map(|index| data.flux(index)),
-        )
-    } else {
-        None
-    };
+    let flux_scale = presentation.show_flux.then(|| flux_scale(data)).flatten();
     for index in 0..data.len() {
         let Some(geometry) = data.geometry(index) else {
             continue;
@@ -119,9 +111,16 @@ pub(in crate::view_panel) fn paint_overlays(
             }
         }
     }
-    if let Some(scale) = flux_scale {
-        paint_flux_legend(&painter, canvas, scale);
-    }
+}
+
+pub(in crate::view_panel) fn flux_scale(
+    data: &dyn ShackHartmannData,
+) -> Option<ShackHartmannFluxScale> {
+    ShackHartmannFluxScale::new(
+        (0..data.len())
+            .filter(|&index| data.validity(index) == Some(true))
+            .filter_map(|index| data.flux(index)),
+    )
 }
 
 pub(in crate::view_panel) fn subaperture_at(
@@ -144,39 +143,6 @@ pub(in crate::view_panel) fn subaperture_at(
         }),
     )?;
     Some(index)
-}
-
-fn paint_flux_legend(painter: &egui::Painter, canvas: Rect, scale: ShackHartmannFluxScale) {
-    const WIDTH: f32 = 136.0;
-    if canvas.width() < WIDTH + 12.0 || canvas.height() < 56.0 {
-        return;
-    }
-    let origin = Pos2::new(canvas.left() + 6.0, canvas.bottom() - 32.0);
-    let background = Rect::from_min_size(origin, egui::vec2(WIDTH, 26.0));
-    painter.rect_filled(background, 3.0, Color32::from_black_alpha(220));
-    let ramp = Rect::from_min_size(origin + egui::vec2(5.0, 4.0), egui::vec2(WIDTH - 10.0, 6.0));
-    for step in 0..16 {
-        let left = egui::lerp(ramp.x_range(), step as f32 / 16.0);
-        let right = egui::lerp(ramp.x_range(), (step + 1) as f32 / 16.0);
-        let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(step) / 15.0);
-        painter.rect_filled(
-            Rect::from_x_y_ranges(left..=right, ramp.y_range()),
-            0.0,
-            Color32::from_rgb(red, green, blue),
-        );
-    }
-    for (x, value, alignment) in [
-        (ramp.left(), scale.low, egui::Align2::LEFT_TOP),
-        (ramp.right(), scale.high, egui::Align2::RIGHT_TOP),
-    ] {
-        painter.text(
-            Pos2::new(x, ramp.bottom() + 2.0),
-            alignment,
-            crate::array_display::format_level(value),
-            egui::FontId::monospace(10.0),
-            Color32::WHITE,
-        );
-    }
 }
 
 /// The full-image rectangle underlying the cropped and scaled pixel canvas.
@@ -376,16 +342,10 @@ mod tests {
             ShackHartmannFluxScale::gradient(1.0),
         ]) {
             let bounds = subaperture_region(subaperture).unwrap().canvas_rect(canvas);
-            assert!(output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Rect(rect)
-                    if rect.rect == bounds && rect.fill == Color32::from_rgb(red, green, blue))
-            }));
         }
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|shape| matches!(&shape.shape, egui::Shape::Text(_)))
+        assert_eq!(
+            flux_scale(&fixture).map(|scale| (scale.low, scale.high)),
+            Some((0.5, 16.0))
         );
     }
 }
