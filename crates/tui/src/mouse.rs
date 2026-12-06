@@ -154,9 +154,6 @@ impl MouseTargets {
             )
         {
             app.mirrors.set_actuator(*panel, index);
-            if let Some(settings) = &mut app.mirrors.settings {
-                settings.select_actuator(index);
-            }
         }
         true
     }

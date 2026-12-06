@@ -24,7 +24,8 @@ Use the left and right arrows to select a loop, then press `o` to open it or
 To inspect live deformable mirrors, pass the same view configuration you use
 in the GUI after `-- --view-config`. Attaching to the configured RTC opens
 **Mirrors** when the configuration declares mirror panels. Click a panel name
-to switch products, then click an actuator to see its value. Repeated clicks
+to switch products, then click an actuator to see its value. Products for the
+same mirror share the selected actuator, including Shape control. Repeated clicks
 cycle between the two actuators when they share a terminal cell. The wheel
 moves the selection in the list or map under the pointer. You can also use
 left and right to switch products and up and down to inspect actuators in

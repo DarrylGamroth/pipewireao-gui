@@ -109,20 +109,35 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
     let (values, fitted) = sample.displayed_values(presentation);
     sample.values = &values;
     let fit_unavailable = presentation.remove_tip_tilt && !fitted;
-    let actuator = mirrors.actuator(index).min(sample.values.len() - 1);
+    let actuator = mirrors.actuator(index);
     let limit = sample.display_limit(presentation);
-    let [column, row] = sample.layout.command_positions()[actuator];
+    let position = sample.layout.command_positions().get(actuator);
+    let [column, row] = position.map_or_else(
+        || ["—".into(), "—".into()],
+        |position| position.map(|coordinate| coordinate.to_string()),
+    );
     let [horizontal, vertical] = sample.layout.axis_labels();
-    let value = sample.values[actuator];
+    let value = sample
+        .values
+        .get(actuator)
+        .map_or_else(|| "—".into(), |value| format!("{value:.4e}"));
     let count = sample.values.len();
     let units = sample.units;
     let feedback = sample.feedback(actuator);
-    let show_roles = presentation.show_correction_roles && feedback.is_some();
+    let feedback_available = sample.feedback(0).is_some();
+    let show_roles = presentation.show_correction_roles && feedback_available;
     let mut selection = vec![
-        ("Actuator", format!("{} / {count}", actuator + 1)),
-        (horizontal, column.to_string()),
-        (vertical, row.to_string()),
-        ("Value", format!("{value:.4e}")),
+        (
+            "Actuator",
+            if position.is_some() {
+                format!("{} / {count}", actuator + 1)
+            } else {
+                format!("{} unavailable", actuator + 1)
+            },
+        ),
+        (horizontal, column),
+        (vertical, row),
+        ("Value", value),
         ("Units", units.to_owned()),
     ];
     let mut measurements = Vec::new();
@@ -190,7 +205,7 @@ fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usiz
         lines.push(horizontal_colorbar(limit, details.width));
     }
     let mut legend = vec![Span::raw("■ Selected").fg(rgb(SELECTED))];
-    if feedback.is_some() || mirrors.clipping_animating() {
+    if feedback_available || mirrors.clipping_animating() {
         legend.push(Span::raw("  ■ Clipped").fg(rgb(CLIPPED)));
     }
     lines.push(Line::from(legend));
@@ -264,7 +279,8 @@ impl Grid {
             return None;
         }
         let [columns, rows] = sample.layout.grid_shape();
-        let [column, row] = sample.layout.command_positions()[selected];
+        let positions = sample.layout.command_positions();
+        let &[column, row] = positions.get(selected).unwrap_or(&positions[0]);
         let width = columns.min(usize::from(available.width));
         let height = rows.min(usize::from(available.height) * 2);
         let rows_on_screen = height.div_ceil(2) as u16;

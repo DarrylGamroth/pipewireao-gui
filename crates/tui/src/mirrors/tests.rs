@@ -688,6 +688,7 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
     };
     assert!(click(&mut app, grid.x + 1, grid.y));
     assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 1);
+    assert_eq!(app.mirrors.actuator(1), 1);
     assert!(click(&mut app, grid.x + 1, grid.y));
     assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 0);
     assert!(click(&mut app, grid.x, grid.y));
@@ -724,16 +725,55 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
     let second_map = mouse.panels[1].2.as_ref().unwrap().area;
     assert!(first_map.right() <= second_map.x);
 
+    mirrors.select_actuator(true);
+    let frame = terminal
+        .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+        .unwrap();
+    for map in [first_map, second_map] {
+        assert_eq!(frame.buffer[(map.x + 1, map.y)].fg, Color::Rgb(255, 255, 0));
+    }
     mirrors.set_slots(1);
     assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 1);
     assert!(mirrors.sample(0).is_none());
     assert_eq!(mirrors.sample(1).unwrap().values, [2.0; 3]);
     assert!(mirrors.is_pinned(0));
+    assert_eq!(mirrors.actuator(0), 1);
     mirrors.set_slots(2);
     assert!(matches!(
         apply_intents(&mut mirrors, &mut model, true).as_slice(),
         [AdapterRequest::RequestObservation { source, .. }] if *source == demanded
     ));
+}
+
+#[test]
+fn shape_settings_share_selection_with_sibling_products_only() {
+    use crossterm::event::KeyCode;
+
+    let (mut mirrors, _, _) = shape_fixture();
+    let shape_panel = mirrors.panel_count() - 1;
+    let mut second = mirrors.document.as_ref().unwrap().views()[0].clone();
+    let OperatorViewSpec::DeformableMirrorActuatorMap(spec) = &mut second else {
+        unreachable!();
+    };
+    spec.id = "second-mirror".into();
+    mirrors.views.push(ViewPanel::new(second));
+    mirrors.panels = mirror_panels(&mirrors.views);
+    mirrors.displays.extend(
+        mirrors.panels[shape_panel + 1..]
+            .iter()
+            .map(|&(_, role)| MapSettings::new(mirror_product(role))),
+    );
+
+    mirrors.set_actuator(0, 1);
+    mirrors.select_panel(shape_panel);
+    assert_eq!(mirrors.actuator(shape_panel), 1);
+    use_setting(&mut mirrors, "Actuator");
+    setting_keys(&mut mirrors, [KeyCode::Char('3'), KeyCode::Enter]);
+    assert!(!mirrors.views[0].dm_control_needs_update());
+    for panel in 0..=shape_panel {
+        assert_eq!(mirrors.actuator(panel), 2);
+    }
+    assert_eq!(mirrors.actuator(shape_panel + 1), 0);
 }
 
 pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
@@ -801,7 +841,6 @@ pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
     }));
     mirrors.views[0] = ViewPanel::new(spec);
     mirrors.panels = mirror_panels(&mirrors.views);
-    mirrors.actuators.resize(mirrors.panels.len(), 0);
     mirrors.displays = mirrors
         .panels
         .iter()

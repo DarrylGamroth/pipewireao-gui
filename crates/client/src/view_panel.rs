@@ -594,6 +594,18 @@ impl ViewPanel {
         self.dm()?.native_mirror_limit(product)
     }
 
+    /// The selected zero-based command index shared by this mirror's products.
+    pub fn selected_dm_actuator(&self) -> Option<usize> {
+        self.dm()?.selected_actuator
+    }
+
+    /// Select a command index from this mirror's map or actuator control.
+    pub fn select_dm_actuator(&mut self, index: usize) {
+        if let Some(mirror) = self.dm_mut() {
+            mirror.selected_actuator = Some(index);
+        }
+    }
+
     /// Return the validated vector displayed by the mirror product.
     pub fn native_dm_sample(
         &self,

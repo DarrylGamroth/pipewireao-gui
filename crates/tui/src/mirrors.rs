@@ -17,7 +17,6 @@ pub struct Mirrors {
     selected: usize,
     slots: usize,
     pinned: Vec<usize>,
-    actuators: Vec<usize>,
     pub settings: Option<Settings>,
     displays: Vec<MapSettings>,
     clipping_animating: bool,
@@ -48,7 +47,6 @@ impl Mirrors {
         self.observed.clear();
         self.active.clear();
         self.settings = None;
-        self.actuators = vec![0; self.panels.len()];
         self.clipping_animating = false;
         self.checked_instrument = false;
         self.instrument_error = None;
@@ -184,21 +182,24 @@ impl Mirrors {
 
     pub fn select_actuator(&mut self, forward: bool) {
         if let Some(count) = self.sample(self.selected).map(|sample| sample.values.len()) {
-            let actuator = &mut self.actuators[self.selected];
-            *actuator = if forward {
-                (*actuator + 1).min(count - 1)
+            let index = self.actuator(self.selected).min(count);
+            let next = if forward {
+                (index + 1).min(count - 1)
             } else {
-                actuator.saturating_sub(1)
+                index.saturating_sub(1)
             };
+            self.set_actuator(self.selected, next);
         }
     }
 
     pub fn actuator(&self, panel: usize) -> usize {
-        self.actuators[panel]
+        self.views[self.panels[panel].0]
+            .selected_dm_actuator()
+            .unwrap_or_default()
     }
 
     pub fn set_actuator(&mut self, panel: usize, index: usize) {
-        self.actuators[panel] = index;
+        self.views[self.panels[panel].0].select_dm_actuator(index);
     }
 
     pub fn title(&self, panel: usize) -> String {
@@ -277,10 +278,7 @@ impl Mirrors {
     }
 
     fn settings_for_panel(&self) -> Settings {
-        Settings::new(
-            self.panels[self.selected].1 == ViewRole::ShapeControl,
-            self.actuators[self.selected],
-        )
+        Settings::new(self.panels[self.selected].1 == ViewRole::ShapeControl)
     }
 
     pub fn toggle_settings(&mut self) {

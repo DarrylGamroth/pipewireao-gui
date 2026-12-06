@@ -298,7 +298,7 @@ pub(super) struct DeformableMirrorPanel {
     native_residual: Option<live_data::NativeDmData>,
     native_control: Option<crate::dm_control::ShapeControl>,
     native_feedback: Option<native_feedback::NativeFeedback>,
-    selected_actuator: Option<usize>,
+    pub(super) selected_actuator: Option<usize>,
     coarse_adjustment: bool,
 }
 

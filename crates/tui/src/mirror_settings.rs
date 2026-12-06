@@ -183,7 +183,6 @@ pub struct Settings {
     search_tree: TreeState<Item>,
     shape_control: bool,
     initialized_bases: bool,
-    actuator: usize,
     query: String,
     input: Option<Input>,
     text: String,
@@ -191,10 +190,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(shape_control: bool, actuator: usize) -> Self {
+    pub fn new(shape_control: bool) -> Self {
         let mut settings = Self {
             shape_control,
-            actuator,
             ..Self::default()
         };
         settings.tree.open(vec![Item::Display]);
@@ -228,10 +226,6 @@ impl Settings {
         true
     }
 
-    pub fn select_actuator(&mut self, actuator: usize) {
-        self.actuator = actuator;
-    }
-
     fn sections<'a>(
         &self,
         view: &'a ViewPanel,
@@ -243,8 +237,8 @@ impl Settings {
                 let (label, _) = basis.display(control.basis_presentation());
                 sections.push((Item::Basis(index), label, shape_rows(control, index)));
             }
-            let count = control.manual().len();
-            let actuator = self.actuator.min(count - 1);
+            let actuator = view.selected_dm_actuator().unwrap_or_default();
+            let offset = control.manual().get(actuator);
             let units = control
                 .binding()
                 .parameter
@@ -264,8 +258,9 @@ impl Settings {
                     Row {
                         field: Field::Offset,
                         label: format!("Offset ({units})"),
-                        value: control.manual()[actuator].to_string(),
-                        editable: view.dm_actuator_range(actuator).is_some()
+                        value: offset.map_or_else(|| "—".into(), |value| value.to_string()),
+                        editable: offset.is_some()
+                            && view.dm_actuator_range(actuator).is_some()
                             && control.binding().controls_actuator(actuator),
                     },
                 ],
@@ -520,7 +515,7 @@ impl Settings {
                                     self.text.trim().parse::<usize>().ok()?.checked_sub(1)?;
                                 (value < control.manual().len()).then_some(value)
                             })
-                            .map(|actuator| self.actuator = actuator)
+                            .map(|actuator| view.select_dm_actuator(actuator))
                             .ok_or("Enter a valid actuator number")
                     } else if view.dm_control_state().is_some_and(|control| {
                         control.can_edit(rtc, session_matches)
@@ -531,7 +526,7 @@ impl Settings {
                                 .map(|value| value.to_bits())
                                 .eq(observed.iter().map(|value| value.to_bits()))
                     }) {
-                        apply(view, rtc, session_matches, field, self.actuator, &self.text)
+                        apply(view, rtc, session_matches, field, &self.text)
                     } else {
                         Err("The observed offset changed. Select the setting again")
                     };
@@ -731,7 +726,6 @@ fn apply(
     rtc: &RtcSnapshot,
     session_matches: bool,
     field: Field,
-    actuator: usize,
     text: &str,
 ) -> Result<(), &'static str> {
     let control = view.dm_control_state().ok_or("Shape control unavailable")?;
@@ -744,7 +738,10 @@ fn apply(
     };
     match field {
         Field::Offset => {
-            let index = actuator.min(control.manual().len() - 1);
+            let index = view.selected_dm_actuator().unwrap_or_default();
+            if index >= control.manual().len() {
+                return Err("Select an actuator available for manual offsets");
+            }
             let value = number()?;
             if !control.binding().controls_actuator(index)
                 || !view
