@@ -580,8 +580,9 @@ fn reveal_tile(app: &mut App, panel: Panel, tiles: impl IntoIterator<Item = Pane
     if focused_panel(app) == Some(panel) {
         return;
     }
-    let mut retained = std::mem::take(&mut app.workspace.retained_tiles);
-    for tile in tiles {
+    let mut retained = Vec::new();
+    let previous = std::mem::take(&mut app.workspace.retained_tiles);
+    for tile in tiles.into_iter().chain(previous) {
         if !retained.contains(&tile) {
             retained.push(tile);
         }
@@ -594,10 +595,14 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
     let charts = (0..app.measurements.views().len())
         .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
         .map(Panel::Chart);
+    let pins = app.workspace.pins.iter().copied();
+    let retained = &app.workspace.retained_tiles;
+    // Keep displayed pins through a resize and restore other pins when space opens up.
     let candidates = focused_panel(app)
         .into_iter()
-        .chain(app.workspace.retained_tiles.iter().copied())
-        .chain(app.workspace.pins.iter().copied())
+        .chain(pins.clone().filter(|panel| retained.contains(panel)))
+        .chain(retained.iter().copied())
+        .chain(pins)
         .chain(app.workspace.opened.iter().copied())
         .chain(charts);
     let mut panels = Vec::new();

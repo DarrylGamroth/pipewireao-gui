@@ -135,6 +135,7 @@ by the Workspace, panel toolbars, and Settings.
 | TUI-KEY-02 | Available RTC lifecycle commands had keyboard handlers but were missing from the visible shortcut hints. | F1 lists the current commands even when the footer is truncated. The RTC fixture checks Start, Stop, Reset, and Refresh through the keyboard and verifies that modified keys and keys pressed in Help do not send them. |
 | TUI-KEY-03 | Searches, proposed values, and file paths each implemented their own append-only editing. | A shared editor moves the cursor and edits text in place. Tests cover UTF-8 boundaries, correcting a Workspace search, inline transaction editing, FITS selection and import, and Event log export. |
 | TUI-KEY-04 | List navigation and choice editing varied by panel. | Home and End move to list boundaries. Arrows navigate tree rows and select adjacent choices. The existing fixtures cover WFS readouts, DM shape controls, chart Settings, request history, and log scrolling. |
+| TUI-KEY-05 | When the grid shrank, it could hide a visible pinned panel while keeping an unpinned panel. | The resize test checks that the pinned panel stays visible, Tab and Shift+Tab still reach both displayed panels, and expanding restores the full grid. |
 
 RTC mutations, release confirmation, scalar submissions, DM shape commands,
 and artifact registration were exercised against simulated owners. The live

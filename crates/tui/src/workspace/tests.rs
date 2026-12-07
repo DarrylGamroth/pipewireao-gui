@@ -533,3 +533,32 @@ fn workspace_marks_only_drawn_tiles_and_checkbox_can_restore_an_offscreen_pin() 
     assert!(rows.iter().any(|row| row.contains("[x] ◆ Session")));
     assert!(app.workspace.focused);
 }
+
+#[test]
+fn shrinking_workspace_keeps_visible_pins_ahead_of_unpinned_tiles() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(180, 48)).unwrap();
+    for panel in [Panel::Graph, Panel::EventLog, Panel::Transaction] {
+        draw(&mut app, &mut terminal);
+        apply(&mut app, Action::Reveal(panel));
+        if panel == Panel::EventLog {
+            app.toggle_panel_pin();
+        }
+    }
+    assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), 4);
+
+    terminal.backend_mut().resize(146, 23);
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
+    assert_eq!(panels, [Panel::Transaction, Panel::EventLog]);
+    app.key_with_panels(KeyCode::Tab.into(), &panels);
+    assert_eq!(focused_panel(&app), Some(Panel::EventLog));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
+    assert_eq!(panels, [Panel::Transaction, Panel::EventLog]);
+    app.key_with_panels(KeyCode::BackTab.into(), &panels);
+    assert_eq!(focused_panel(&app), Some(Panel::Transaction));
+
+    terminal.backend_mut().resize(180, 48);
+    assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), 4);
+}
