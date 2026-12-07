@@ -1,6 +1,6 @@
 mod transaction;
 
-use pipewireao_gui::rtc::{RtcResult, SessionControl};
+use pipewireao_gui::rtc::{LoopIntent, RtcResult, SessionControl};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -194,6 +194,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         (Some(Edit::ExportLog(_)), _) => &[("Enter", "Save"), ("Esc", "Cancel")],
         (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
         (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],
+        _ if app.confirming_release() => &[("Enter", "Release hold"), ("Esc", "Cancel")],
         _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
         _ if app.workspace.focused => &[
             ("Enter", "Open"),
@@ -217,7 +218,13 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             if app.loop_controls_available() && !app.correction_loops().is_empty() {
                 loop_hints.push(("←→", "Loop"));
                 loop_hints.extend(app.loop_actions(app.loop_row).filter_map(|action| {
-                    Some((App::loop_shortcut(&action.intent.ok()?), action.label))
+                    let intent = action.intent.ok()?;
+                    let label = if matches!(intent, LoopIntent::Release { .. }) {
+                        "Select Release hold"
+                    } else {
+                        action.label
+                    };
+                    Some((App::loop_shortcut(&intent), label))
                 }));
             }
             loop_hints.extend([("r", "Discover"), ("s", "Refresh"), ("q", "Quit")]);

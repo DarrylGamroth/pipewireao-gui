@@ -79,19 +79,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.wfs.configure(document.as_ref());
     app.mirrors = mirrors::Mirrors::new(document);
     ratatui::run(|terminal| {
-        let _capture = MouseCapture;
+        let _capture = TerminalEvents;
         // Report clicks and wheel events using SGR coordinates.
-        execute!(io::stdout(), Print("\x1b[?1000h\x1b[?1006h"))?;
+        execute!(
+            io::stdout(),
+            Print("\x1b[?1000h\x1b[?1006h"),
+            event::EnableFocusChange
+        )?;
         run(terminal, &mut app)
     })?;
     Ok(())
 }
 
-struct MouseCapture;
+struct TerminalEvents;
 
-impl Drop for MouseCapture {
+impl Drop for TerminalEvents {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), Print("\x1b[?1006l\x1b[?1000l"));
+        let _ = execute!(
+            io::stdout(),
+            event::DisableFocusChange,
+            Print("\x1b[?1006l\x1b[?1000l")
+        );
     }
 }
 
@@ -139,6 +147,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     redraw = true;
                 }
                 Event::Mouse(event) => redraw = mouse.handle(app, event),
+                Event::FocusLost => redraw |= app.cancel_release_confirmation(),
                 Event::Resize(width, height) => {
                     area = Rect::new(0, 0, width, height);
                     redraw = true;

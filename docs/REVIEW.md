@@ -2,7 +2,7 @@
 
 Reviewed 2026-12-07 at `6eab76cb7a10d3156e4540c91e31a84d9a75a84d`. This includes the three TUI artifact-picker and background-read commits after local `main` at `fb92642`. Uncommitted fixture dependency updates in the development checkout were outside this baseline.
 
-All 13 findings have been addressed in the review worktree. See the [resolutions](#resolution-of-the-findings) and [verification results](#verification-of-the-fixes).
+All 13 findings have been addressed. See the [resolutions](#resolution-of-the-findings) and [verification results](#verification-of-the-fixes).
 
 ## Assessment at the reviewed commit
 
@@ -71,7 +71,7 @@ The session tests set `allow_updates` themselves and verify it resets on session
 | Finding | Change | Regression check |
 | --- | --- | --- |
 | REV-01 | The TUI and mirror controls look up the exact request in both the latest outcome and retained history. | Fill the history with significant outcomes, then complete preflight, write and readback. |
-| REV-02 | The Session panel uses `v` to reconcile and `u` to release the hold. Release requires a key press. | Hold Reconcile across the state transition and check that only an explicit Release can advance recovery. |
+| REV-02 | The Session panel uses `v` to reconcile. An unmodified `u` selects the qualified hold and `Enter` releases it. | Hold Reconcile across qualification, send repeated `u` presses as a legacy terminal would, and try Ctrl+U. Verify that releasing requires a separate Enter and still-current owner evidence. |
 | REV-03 | Browser scalar admission requires an owner Properties reply for the current graph generation, object ID and serial. | Replace the graph before and after a Properties reply, then verify that only a fresh read permits a write. |
 | REV-04 | The desktop reconnects the failed channel. A healthy observer stays attached across successful control reverification of the same RTC instance. | Exercise both one-sided disconnects. Change the incarnation, endpoint or remote and check that the observer detaches. A late Stop reply from the old generation has no effect. |
 | REV-05 | A definite observation setup failure retires the sample subscription with its diagnostic. An idle or negotiating source can still publish its first frame. | Compare rejected and pending metadata and check subscription cleanup. |
@@ -85,9 +85,10 @@ The session tests set `allow_updates` themselves and verify it resets on session
 
 ## Verification of the fixes
 
-- The default locked native workspace suite passed 1,659 tests. The local CI-equivalent run also exercised private PipeWire and RTC fixtures, module load and unload, and browser streaming and switching. It covered 75,455 of 83,252 native lines (90.63%) against the 90.01% gate. The two opt-in FITS size tests passed separately.
+- The default locked native workspace suite passed 1,661 tests. The local CI-equivalent run also exercised private PipeWire and RTC fixtures, module load and unload, and browser streaming and switching. It covered 75,533 of 83,316 native lines (90.66%) against the 90.01% gate. The two opt-in FITS size tests passed separately.
 - Chromium passed management receipts, RTC deadlines, disconnect during a batch, reconnect, artifact selection and inspection HDU recovery. The new inspection case rejects a truncated worker input, retries export of the same HDU, and reads the pixel, unit, axis order and ordered source cards from the downloaded FITS. The case runs in the browser CI job.
 - Native and WASM Clippy, project formatting, browser dependency boundaries and both worker request-fidelity tests passed. Native Clippy emitted the five previously recorded warnings in the vendored Wayland dependency.
+- The pre-merge TUI regression reproduced an unintended Release hold request from Ctrl+U. All 56 TUI tests passed after the input change, including legacy repeated presses, owner replacement, reconnect and mouse activation.
 - Tests used synthetic sessions. A browser resolving producer-port subscriptions needs the updated bundle to supply the upstream link identity. Update the browser and bridge together when deploying these changes.
 
 ### Large inspection export

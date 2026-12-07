@@ -113,6 +113,11 @@ impl MouseTargets {
             MouseEventKind::ScrollDown => Some(true),
             _ => return false,
         };
+        let cancelled_release = app.cancel_release_confirmation();
+        self.handle_at(app, position, step) || cancelled_release
+    }
+
+    fn handle_at(&self, app: &mut App, position: Position, step: Option<bool>) -> bool {
         if app.edit.is_some() {
             return self.handle_transaction_picker(app, position, step);
         }

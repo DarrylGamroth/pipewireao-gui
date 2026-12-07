@@ -21,6 +21,11 @@ the loop state and offers **Open** or **Close** once the RTC has been verified.
 Use the left and right arrows to select a loop, then press `o` to open it or
 `l` to close it. The state updates after readback from the RTC.
 
+When **Reconcile** is available, press `v` to check the held reference.
+When **Release hold** is available, press `u` to select it and then Enter
+to release the hold. Press Esc to cancel. You can also click **Release hold**
+directly.
+
 To inspect live deformable mirrors, pass the same view configuration you use
 in the GUI after `-- --view-config`. Open a mirror panel from **Workspace** or
 press `m` to open **Mirrors**.

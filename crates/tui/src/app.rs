@@ -70,6 +70,13 @@ enum SessionAction {
     Loop { row: usize, intent: LoopIntent },
 }
 
+struct ReleaseConfirmation {
+    generation: u64,
+    session_id: String,
+    row: usize,
+    intent: LoopIntent,
+}
+
 struct Write {
     request: RtcRequest,
     graph: String,
@@ -119,6 +126,7 @@ pub struct App {
     session: NativeRtcSession,
     last_session: Option<RtcSessionRecord>,
     pending_session_action: Option<(u64, Option<String>, SessionAction)>,
+    release_confirmation: Option<ReleaseConfirmation>,
     pub verifying_session: Option<RtcSessionRecord>,
     observation: Option<NativeAdapter>,
     observed_remote: Option<String>,
@@ -165,6 +173,7 @@ impl App {
             session: NativeRtcSession::default(),
             last_session: None,
             pending_session_action: None,
+            release_confirmation: None,
             verifying_session: None,
             observation: None,
             observed_remote: None,
@@ -188,6 +197,7 @@ impl App {
     }
 
     pub fn show_page(&mut self, page: Page) {
+        self.cancel_release_confirmation();
         if page != Page::Mirrors {
             self.mirrors.close_settings();
         }
@@ -298,6 +308,7 @@ impl App {
     }
 
     pub fn disconnect(&mut self) {
+        self.cancel_release_confirmation();
         self.verifying_session = None;
         self.session
             .detach(&mut self.rtc, &mut self.log, self.selected.as_ref());
@@ -432,7 +443,7 @@ impl App {
         for event in events {
             self.log
                 .apply_rtc(&mut self.rtc, event, self.selected.as_ref());
-            self.update_loops();
+            changed |= self.update_loops();
             verified |= matches!(
                 self.rtc.snapshot_ref().last.as_ref(),
                 Some(RtcLastOutcome::Accepted {
@@ -552,7 +563,7 @@ impl App {
             view.update_dm_control_at(self.rtc.snapshot_ref(), now);
         }
         changed |= self.submit_mirror_edit(now);
-        self.update_loops();
+        changed |= self.update_loops();
         changed |= self.dispatch_pending_session_action();
         let rtc = self.rtc.snapshot_ref();
         let refresh_status = !rtc.fresh_status && self.selected_owner_matches();
@@ -710,7 +721,7 @@ impl App {
         )
     }
 
-    fn update_loops(&mut self) {
+    fn update_loops(&mut self) -> bool {
         let matches = self.graph_matches();
         let snapshot = self.rtc.snapshot_ref();
         self.loops.update_session(snapshot);
@@ -724,6 +735,10 @@ impl App {
         if matches {
             self.loops.update_recovery(snapshot, recovery_clock_ns());
         }
+        self.release_confirmation
+            .as_ref()
+            .is_some_and(|selection| !self.release_confirmation_current(selection))
+            && self.cancel_release_confirmation()
     }
 
     pub fn correction_loops(&self) -> &[CorrectionLoopBinding] {
@@ -794,14 +809,16 @@ impl App {
     fn session_action_available(&self, action: &SessionAction) -> bool {
         match action {
             SessionAction::Control(control) => self.session_control_available(*control),
-            SessionAction::Loop { row, intent } => {
-                self.loop_controls_available()
-                    && self.graph_matches()
-                    && self
-                        .loop_actions(*row)
-                        .any(|action| action.intent.as_ref() == Ok(intent))
-            }
+            SessionAction::Loop { row, intent } => self.loop_action_available(*row, intent),
         }
+    }
+
+    fn loop_action_available(&self, row: usize, intent: &LoopIntent) -> bool {
+        self.loop_controls_available()
+            && self.graph_matches()
+            && self
+                .loop_actions(row)
+                .any(|action| action.intent.as_ref() == Ok(intent))
     }
 
     fn request_session_action(&mut self, action: SessionAction) {
@@ -885,9 +902,41 @@ impl App {
             .loop_actions(self.loop_row)
             .filter_map(|action| action.intent.ok())
             .find(|intent| Self::loop_shortcut(intent).starts_with(key));
-        if let Some(intent) = intent {
+        let Some(intent) = intent else {
+            return;
+        };
+        if matches!(intent, LoopIntent::Release { .. }) {
+            let rtc = self.rtc.snapshot_ref();
+            if let Some(session_id) = rtc.session_id.clone()
+                && self.loop_action_available(self.loop_row, &intent)
+            {
+                self.release_confirmation = Some(ReleaseConfirmation {
+                    generation: rtc.generation,
+                    session_id,
+                    row: self.loop_row,
+                    intent,
+                });
+            }
+        } else {
             self.act_on_loop(self.loop_row, &intent);
         }
+    }
+
+    pub fn confirming_release(&self) -> bool {
+        self.release_confirmation.is_some()
+    }
+
+    pub fn cancel_release_confirmation(&mut self) -> bool {
+        self.release_confirmation.take().is_some()
+    }
+
+    fn release_confirmation_current(&self, selection: &ReleaseConfirmation) -> bool {
+        let rtc = self.rtc.snapshot_ref();
+        !self.workspace.focused
+            && selection.generation == rtc.generation
+            && rtc.session_id.as_deref() == Some(selection.session_id.as_str())
+            && selection.row == self.loop_row
+            && self.loop_action_available(selection.row, &selection.intent)
     }
 
     fn matches(&self) -> bool {
@@ -1151,14 +1200,34 @@ impl App {
     }
 
     pub fn key_event(&mut self, key: KeyEvent) -> bool {
-        key.kind != KeyEventKind::Release && self.handle_key(key.code, key.kind)
+        key.kind != KeyEventKind::Release && self.handle_key(key)
     }
 
     pub fn key(&mut self, key: KeyCode) -> bool {
-        self.handle_key(key, KeyEventKind::Press)
+        self.key_event(key.into())
     }
 
-    fn handle_key(&mut self, key: KeyCode, kind: KeyEventKind) -> bool {
+    fn handle_key(&mut self, event: KeyEvent) -> bool {
+        let key = event.code;
+        let plain_press = event.kind == KeyEventKind::Press && event.modifiers.is_empty();
+        if let Some(selection) = self.release_confirmation.take() {
+            match key {
+                KeyCode::Enter if plain_press => {
+                    if self.release_confirmation_current(&selection) {
+                        self.act_on_loop(selection.row, &selection.intent);
+                    }
+                    return false;
+                }
+                KeyCode::Enter | KeyCode::Char('u') => {
+                    if self.release_confirmation_current(&selection) {
+                        self.release_confirmation = Some(selection);
+                    }
+                    return false;
+                }
+                KeyCode::Esc => return false,
+                _ => {}
+            }
+        }
         match self.edit.take() {
             Some(Edit::ExportLog(mut path)) => {
                 match key {
@@ -1319,7 +1388,7 @@ impl App {
             KeyCode::Char(key @ ('o' | 'l' | 'v' | 'x')) if self.page == Page::Sessions => {
                 self.loop_key(key);
             }
-            KeyCode::Char('u') if self.page == Page::Sessions && kind == KeyEventKind::Press => {
+            KeyCode::Char('u') if self.page == Page::Sessions && plain_press => {
                 self.loop_key('u');
             }
             KeyCode::Char('v') if self.page == Page::Mirrors => {
