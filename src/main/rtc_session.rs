@@ -1,14 +1,15 @@
 use super::PipeWireAoApp;
 use pipewireao_gui::{
-    rtc::{RtcCommand, RtcSessionEntry, RtcSessionLifecycle, RtcSessionRecord},
+    rtc::{
+        MAX_RTC_SESSION_ENTRIES, RtcCommand, RtcSessionEntry, RtcSessionLifecycle,
+        RtcSessionRecord, clear_session_verification, record_session_verification,
+    },
     view_panel::RtcPanelAction,
 };
 
 #[cfg(test)]
 use pipewireao_gui::rtc::RtcEvent;
 use pipewireao_gui_native::rtc_session::{SubmitError, recovery_clock_ns};
-
-const MAX_RTC_SESSION_ENTRIES: usize = 128;
 
 impl PipeWireAoApp {
     pub(super) fn poll_rtc(&mut self, context: &super::egui::Context) {
@@ -236,19 +237,8 @@ impl PipeWireAoApp {
         self.rtc_selection_pending = None;
         self.rtc_attach_pending = false;
         self.rtc_selected_status_fresh = false;
-        if let Some(session_id) = self
-            .rtc_selected_session
-            .as_ref()
-            .map(|session| session.record.session_id.clone())
-            && let Some(entry) = self.rtc_session_entries.iter_mut().find(|entry| {
-                entry
-                    .record
-                    .as_ref()
-                    .is_some_and(|record| record.session_id == session_id)
-            })
-        {
-            entry.verification = pipewireao_gui::rtc::RtcSessionVerification::Unverified;
-            entry.detail.clear();
+        if let Some(selected) = &self.rtc_selected_session {
+            clear_session_verification(&mut self.rtc_session_entries, &selected.record);
         }
         self.rtc_selected_session = None;
         self.rtc_model.disconnect();
@@ -589,7 +579,10 @@ impl PipeWireAoApp {
                 let generation = self.rtc_model.snapshot().generation.wrapping_add(1);
                 self.disconnect_rtc();
                 self.set_panel_preview(false);
-                self.mark_selection_verified(&session);
+                record_session_verification(
+                    &mut self.rtc_session_entries,
+                    RtcSessionEntry::verified(&session),
+                );
                 self.last_rtc_session = Some(session.record.clone());
                 self.rtc_selected_session = Some(session);
                 self.rtc_selected_status_fresh = true;
@@ -614,45 +607,15 @@ impl PipeWireAoApp {
         } else {
             entry.detail.clone()
         };
-        self.record_selection_failure(entry);
+        let retained = record_session_verification(&mut self.rtc_session_entries, entry);
         self.event_log.error("RTC", &detail);
-        self.rtc_discovery_error = Some(detail.clone());
+        self.rtc_discovery_error = Some(if retained {
+            detail.clone()
+        } else {
+            format!("{detail} · Session list limit ({MAX_RTC_SESSION_ENTRIES}) reached")
+        });
         self.rtc_panel.set_error(detail);
         self.connection_dialog = Some(super::ConnectionDialog::Session);
-    }
-
-    fn record_selection_failure(&mut self, entry: RtcSessionEntry) {
-        if let Some(session_id) = entry
-            .record
-            .as_ref()
-            .map(|record| record.session_id.clone())
-            && let Some(existing) = self.rtc_session_entries.iter_mut().find(|candidate| {
-                candidate
-                    .record
-                    .as_ref()
-                    .is_some_and(|record| record.session_id == session_id)
-            })
-        {
-            *existing = entry;
-        } else if self.rtc_session_entries.len() < MAX_RTC_SESSION_ENTRIES {
-            self.rtc_session_entries.push(entry);
-        } else {
-            self.rtc_discovery_error = Some(format!(
-                "Session list limit ({MAX_RTC_SESSION_ENTRIES}) reached; selection failure was not added to the list."
-            ));
-        }
-    }
-
-    fn mark_selection_verified(&mut self, session: &pipewireao_gui::rtc::RtcSelectedSession) {
-        if let Some(entry) = self.rtc_session_entries.iter_mut().find(|entry| {
-            entry
-                .record
-                .as_ref()
-                .is_some_and(|record| record.session_id == session.record.session_id)
-        }) {
-            entry.verification = pipewireao_gui::rtc::RtcSessionVerification::Verified;
-            entry.detail.clear();
-        }
     }
 
     fn submit_rtc_command(&mut self, command: RtcCommand) {

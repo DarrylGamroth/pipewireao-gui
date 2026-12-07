@@ -107,12 +107,72 @@ pub enum RtcSessionVerification {
     Malformed,
 }
 
+impl RtcSessionVerification {
+    /// Label shown beside a discovered session.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unverified => "Unverified",
+            Self::Verified => "Verified",
+            Self::Inaccessible => "Inaccessible",
+            Self::Replaced => "Replaced",
+            Self::Malformed => "Malformed",
+        }
+    }
+}
+
+/// Maximum number of session entries retained by an operator client.
+pub const MAX_RTC_SESSION_ENTRIES: usize = 128;
+
 /// One discovery row. Malformed candidates have no selectable record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RtcSessionEntry {
     pub record: Option<RtcSessionRecord>,
     pub verification: RtcSessionVerification,
     pub detail: String,
+}
+
+impl RtcSessionEntry {
+    /// Present the record actually verified by the native adapter.
+    pub fn verified(session: &RtcSelectedSession) -> Self {
+        Self {
+            record: Some(session.record.clone()),
+            verification: RtcSessionVerification::Verified,
+            detail: String::new(),
+        }
+    }
+}
+
+/// Record an explicit verification result in the session list, subject to its row limit.
+pub fn record_session_verification(
+    entries: &mut Vec<RtcSessionEntry>,
+    entry: RtcSessionEntry,
+) -> bool {
+    if let Some(record) = &entry.record
+        && let Some(existing) = entries.iter_mut().find(|candidate| {
+            candidate
+                .record
+                .as_ref()
+                .is_some_and(|row| row.session_id == record.session_id)
+        })
+    {
+        *existing = entry;
+    } else if entries.len() < MAX_RTC_SESSION_ENTRIES {
+        entries.push(entry);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Retire the verification for the exact session being disconnected.
+pub fn clear_session_verification(entries: &mut [RtcSessionEntry], record: &RtcSessionRecord) {
+    if let Some(entry) = entries.iter_mut().find(|entry| {
+        entry.record.as_ref() == Some(record)
+            && entry.verification == RtcSessionVerification::Verified
+    }) {
+        entry.verification = RtcSessionVerification::Unverified;
+        entry.detail.clear();
+    }
 }
 
 /// Lifecycle observed from a fresh direct-session status query.
@@ -469,6 +529,8 @@ pub struct RtcSnapshot {
 mod model;
 pub use model::RtcModel;
 mod refresh;
+/// Frontend-neutral labels and details for local request history.
+pub mod request_history;
 pub use refresh::RtcRefresh;
 pub mod simulated;
 #[cfg(test)]

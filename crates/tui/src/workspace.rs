@@ -408,7 +408,7 @@ pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
 
 pub fn active(app: &App) -> PanelTab {
     match app.page {
-        Page::Sessions => PanelTab::RtcSession,
+        Page::Sessions | Page::RequestHistory => PanelTab::RtcSession,
         Page::Transaction => PanelTab::RtcTransaction,
         Page::Graph => PanelTab::Graph,
         Page::EventLog => PanelTab::EventLog,

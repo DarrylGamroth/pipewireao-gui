@@ -9,6 +9,10 @@ use crate::{
 
 pub enum Button {
     Attach,
+    Reconnect,
+    RequestHistory,
+    Sessions,
+    ExportLog,
     Workspace,
     Disconnect,
     Loop(usize, LoopIntent),
@@ -32,6 +36,7 @@ pub enum Button {
 #[derive(Clone, Copy)]
 pub enum List {
     Sessions,
+    History,
     Nodes,
     WfsRows,
     Transaction,
@@ -49,6 +54,8 @@ pub struct MouseTargets {
     pub workspace: Rect,
     pub workspace_search: Rect,
     pub wfs_map: Rect,
+    pub event_log: Rect,
+    pub history_details: Rect,
 }
 
 impl MouseTargets {
@@ -113,6 +120,10 @@ impl MouseTargets {
             match button {
                 Button::Workspace => app.workspace.toggle(),
                 Button::Attach => app.select(),
+                Button::Reconnect => app.reconnect(),
+                Button::RequestHistory => app.show_page(Page::RequestHistory),
+                Button::Sessions => app.show_page(Page::Sessions),
+                Button::ExportLog => app.begin_log_export(),
                 Button::Disconnect => app.disconnect(),
                 Button::Loop(row, intent) => app.act_on_loop(*row, intent),
                 Button::Session(control) => app.session_control(*control),
@@ -157,6 +168,23 @@ impl MouseTargets {
             return true;
         }
         app.workspace.leave();
+        if let Some(forward) = step {
+            if self.event_log.contains(position) {
+                return app
+                    .log_scroll
+                    .key(if forward { KeyCode::Down } else { KeyCode::Up });
+            }
+            if self.history_details.contains(position) {
+                return app.history.key(
+                    app.rtc.snapshot_ref(),
+                    if forward {
+                        KeyCode::PageDown
+                    } else {
+                        KeyCode::PageUp
+                    },
+                );
+            }
+        }
         if self.settings.contains(position) {
             if let Some(forward) = step {
                 app.key(if forward { KeyCode::Down } else { KeyCode::Up });
@@ -200,6 +228,7 @@ impl MouseTargets {
                 if index < count {
                     match list {
                         List::Sessions => app.session_row = index,
+                        List::History => app.history.select(app.rtc.snapshot_ref(), index),
                         List::Nodes => app.node_row = index,
                         List::WfsRows => app.wfs.select_row(index),
                         List::Transaction => app.transaction.row = index,

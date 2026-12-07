@@ -1044,6 +1044,7 @@ fn terminal_opens_graph_and_event_log_separately_from_the_rtc_session() {
     let log = render(&mut app);
     assert!(log.contains("Time (UTC)") && log.contains("fixture message"));
     assert!(!log.contains("Ports") && !log.contains("RTC sessions"));
+    app.key(KeyCode::Char('c'));
     stage(&mut app, &peer);
     assert!(render(&mut app).contains("[y] Submit"));
     app.key(KeyCode::Char('y'));
@@ -1459,4 +1460,92 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
         }
         assert!(peer.take_request().is_none());
     }
+}
+
+#[test]
+fn failed_verification_is_retained_without_displacing_the_active_session() {
+    let (mut app, peer) = app();
+    let active = app.selected.clone().unwrap();
+    let mut candidate = active.record.clone();
+    candidate.session_id = "other-session".into();
+    candidate.label = "other".into();
+    app.entries = vec![
+        RtcSessionEntry::verified(&active),
+        RtcSessionEntry {
+            record: Some(candidate.clone()),
+            verification: RtcSessionVerification::Unverified,
+            detail: String::new(),
+        },
+    ];
+    app.last_session = Some(active.record.clone());
+    app.verifying_session = Some(candidate.clone());
+    app.verification_failed(RtcSessionEntry {
+        record: None,
+        verification: RtcSessionVerification::Inaccessible,
+        detail: "Endpoint disappeared".into(),
+    });
+    app.status.clear();
+    assert_eq!(app.selected.as_ref(), Some(&active));
+    assert_eq!(app.entries.len(), 2);
+    assert_eq!(app.entries[1].record.as_ref(), Some(&candidate));
+    assert!(app.verifying_session.is_none());
+    assert!(!app.can_reconnect());
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let output = frame
+        .buffer
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(output.contains("Inaccessible · other · Endpoint disappeared"));
+    assert!(peer.take_request().is_none());
+
+    app.disconnect();
+    assert!(app.can_reconnect());
+    assert_eq!(app.last_session.as_ref(), Some(&active.record));
+    assert_eq!(
+        app.entries[0].verification,
+        RtcSessionVerification::Unverified
+    );
+    assert_eq!(
+        app.entries[1].verification,
+        RtcSessionVerification::Inaccessible
+    );
+    assert!(!app.rtc.snapshot_ref().history.is_empty());
+    app.key(KeyCode::Char('i'));
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let output = frame
+        .buffer
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(output.contains("Local request history"));
+    assert!(output.contains("Earlier session or connection generation"));
+    assert!(output.contains("Issued session: fixture-id"));
+    app.key(KeyCode::Down);
+    let frame = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let output = frame
+        .buffer
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(output.contains("observed"));
+    app.key(KeyCode::Esc);
+    assert!(app.page == Page::Sessions);
 }

@@ -99,8 +99,17 @@ flux in ADU per exposure. Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and
 right arrows select a sensor when more than one is configured.
 
-The connection and RTC status appear above the workspace. Open **Event log**
-under **Diagnostics** to inspect timestamped events and errors.
+The connection and RTC status appear above the workspace. The session list
+shows the result of verification. Use **Reconnect** or `C` to verify and
+attach to the last connected session again. Open **Request history** from
+**RTC > Session** with `i` to inspect the request, its issued session, and the
+RTC outcome. Use the arrow keys to select a request and Page Up or Page Down
+to scroll its details.
+
+Open **Event log** under **Diagnostics** to inspect timestamped events and
+errors. Scroll with the arrow keys, Page Up or Page Down, or the mouse wheel.
+End returns to the latest entries. Use **Export log…** or `e` and enter a
+destination path to save the retained history as text.
 
 Open **RTC > Session** for **Start**, **Stop**, **Reset**, and **Refresh**.
 The RTC's reported state determines which actions are available.

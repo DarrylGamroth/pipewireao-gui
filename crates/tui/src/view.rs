@@ -1,15 +1,12 @@
 mod transaction;
 
-use pipewireao_gui::{
-    event_log::EventLogEntry,
-    rtc::{RtcResult, SessionControl},
-};
+use pipewireao_gui::rtc::{RtcResult, SessionControl};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table},
+    widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 
 use crate::{
@@ -37,7 +34,9 @@ fn header_rows(app: &App) -> u16 {
 
 fn footer_rows(app: &App) -> u16 {
     let detail = match app.edit {
-        Some(Edit::Checking { .. } | Edit::Artifact(_) | Edit::Property(_)) => false,
+        Some(
+            Edit::Checking { .. } | Edit::Artifact(_) | Edit::Property(_) | Edit::ExportLog(_),
+        ) => false,
         Some(_) => true,
         None => app.target.is_some(),
     };
@@ -113,7 +112,18 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             .wfs
             .draw(frame, browser, app.graph.snapshot(), &mut mouse),
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
-        Page::EventLog => draw_event_log(frame, browser, app.log.entries()),
+        Page::EventLog => crate::diagnostics::draw_event_log(
+            frame,
+            browser,
+            &app.log,
+            &mut app.log_scroll,
+            match app.edit.as_ref() {
+                Some(Edit::ExportLog(path)) => Some(path),
+                _ => None,
+            },
+            &mut mouse,
+        ),
+        Page::RequestHistory => app.history.draw(frame, browser, rtc, &mut mouse),
     }
     if !workspace.is_empty() {
         let groups = crate::workspace::groups(app);
@@ -171,6 +181,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("Home", "First page"),
             ("Esc", "Cancel"),
         ],
+        (Some(Edit::ExportLog(_)), _) => &[("Enter", "Save"), ("Esc", "Cancel")],
         (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
         (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],
         _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
@@ -184,24 +195,24 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("h", "Hide"),
         ],
         _ if app.editing_settings() => &[("Enter", "Apply"), ("Esc", "Cancel")],
-        (_, Page::Sessions) if !app.correction_loops().is_empty() => {
-            loop_hints = vec![("↑↓", "Session"), ("Enter", "Attach"), ("←→", "Loop")];
-            if app.loop_controls_available() {
+        (_, Page::Sessions) => {
+            loop_hints = vec![
+                ("↑↓", "Session"),
+                ("Enter", "Attach"),
+                ("i", "Request history"),
+            ];
+            if app.can_reconnect() {
+                loop_hints.push(("C", "Reconnect"));
+            }
+            if app.loop_controls_available() && !app.correction_loops().is_empty() {
+                loop_hints.push(("←→", "Loop"));
                 loop_hints.extend(app.loop_actions(app.loop_row).filter_map(|action| {
                     Some((App::loop_shortcut(&action.intent.ok()?), action.label))
                 }));
             }
-            loop_hints.extend([("s", "Refresh"), ("q", "Quit")]);
+            loop_hints.extend([("r", "Discover"), ("s", "Refresh"), ("q", "Quit")]);
             &loop_hints
         }
-        (_, Page::Sessions) => &[
-            ("↑↓", "Select"),
-            ("Enter", "Attach"),
-            ("r", "Discover"),
-            ("Tab", "Page"),
-            ("s", "Refresh"),
-            ("q", "Quit"),
-        ],
         (_, Page::Transaction) => &[
             ("↑↓", "Row"),
             ("←→", "Graph"),
@@ -276,7 +287,19 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("d", "Disconnect"),
             ("q", "Quit"),
         ],
-        (_, Page::EventLog) => &[("h", "Workspace"), ("c", "Sessions"), ("q", "Quit")],
+        (_, Page::EventLog) => &[
+            ("↑↓", "Scroll"),
+            ("PgUp/PgDn", "Page"),
+            ("End", "Latest"),
+            ("e", "Export log"),
+            ("q", "Quit"),
+        ],
+        (_, Page::RequestHistory) => &[
+            ("↑↓", "Request"),
+            ("PgUp/PgDn", "Scroll details"),
+            ("Esc", "Session"),
+            ("q", "Quit"),
+        ],
     };
     let detail = match &app.edit {
         Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
@@ -289,7 +312,8 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             Edit::Checking { .. }
             | Edit::Artifact(_)
             | Edit::TransactionTarget(_)
-            | Edit::Property(_),
+            | Edit::Property(_)
+            | Edit::ExportLog(_),
         ) => None,
         None => app.target.as_ref().map(|target| {
             let rtc = app.rtc.snapshot_ref();
@@ -311,55 +335,6 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         .chain(detail)
         .collect();
     frame.render_widget(Paragraph::new(lines), footer);
-}
-
-fn draw_event_log<'a>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    entries: impl DoubleEndedIterator<Item = &'a EventLogEntry>,
-) {
-    let block = Block::bordered().title("Event log");
-    let inner = block.inner(area);
-    let header = inner.height > 1;
-    let compact = inner.width < 54;
-    let rows = entries
-        .rev()
-        .take(usize::from(inner.height.saturating_sub(u16::from(header))))
-        .map(|entry| {
-            let timestamp = if compact {
-                entry
-                    .timestamp
-                    .split_once('T')
-                    .map_or(entry.timestamp.as_str(), |(_, time)| time)
-            } else {
-                entry.timestamp.as_str()
-            };
-            let row = Row::new([
-                timestamp.into(),
-                entry.source.into(),
-                entry.message.replace('\n', " "),
-            ]);
-            if entry.error {
-                row.style(Style::new().fg(Color::Red))
-            } else {
-                row
-            }
-        });
-    let mut table = Table::new(
-        rows,
-        [
-            Constraint::Length(if compact { 13 } else { 24 }),
-            Constraint::Length(9),
-            Constraint::Fill(1),
-        ],
-    )
-    .column_spacing(2)
-    .block(block);
-    if header {
-        table =
-            table.header(Row::new(["Time (UTC)", "Source", "Message"]).style(Style::new().bold()));
-    }
-    frame.render_widget(table, area);
 }
 
 fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut MouseTargets) {
@@ -396,10 +371,34 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.page == Page::Sessions,
         ),
         (
+            "[Reconnect]",
+            Button::Reconnect,
+            false,
+            app.page == Page::Sessions && app.can_reconnect(),
+        ),
+        (
             "[Disconnect]",
             Button::Disconnect,
             false,
             app.page == Page::Sessions && app.selected.is_some(),
+        ),
+        (
+            "[Request history]",
+            Button::RequestHistory,
+            false,
+            app.page == Page::Sessions,
+        ),
+        (
+            "[Session]",
+            Button::Sessions,
+            false,
+            app.page == Page::RequestHistory,
+        ),
+        (
+            "[Export log…]",
+            Button::ExportLog,
+            false,
+            app.page == Page::EventLog && app.log.entries().len() != 0 && app.edit.is_none(),
         ),
         (
             "[Correction roles]",
@@ -433,7 +432,7 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         if !visible {
             continue;
         }
-        let width = label.len() as u16;
+        let width = label.chars().count() as u16;
         if width > area.width {
             break;
         }
@@ -479,10 +478,21 @@ fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mouse
         .entries
         .iter()
         .map(|entry| {
-            ListItem::new(entry.record.as_ref().map_or_else(
-                || entry.detail.clone(),
-                |record| format!("{} · {}", record.label, record.session_id),
-            ))
+            let verification = if entry.record.is_some()
+                && entry.record.as_ref() == app.verifying_session.as_ref()
+            {
+                "Checking…"
+            } else {
+                entry.verification.label()
+            };
+            let detail = entry.detail.replace(['\r', '\n'], " ");
+            ListItem::new(match (&entry.record, detail.is_empty()) {
+                (Some(record), true) => {
+                    format!("{verification} · {} · {}", record.label, record.session_id)
+                }
+                (Some(record), false) => format!("{verification} · {} · {detail}", record.label),
+                (None, _) => format!("{verification} · {detail}"),
+            })
         })
         .collect();
     draw_list(
@@ -788,50 +798,5 @@ pub(crate) fn paint_half(cell: &mut ratatui::buffer::Cell, upper: bool, color: C
         cell.set_bg(color);
     } else {
         cell.set_char('▄').set_fg(color);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::{Terminal, backend::TestBackend};
-
-    #[test]
-    fn event_log_aligns_variable_timestamps_and_source_names() {
-        let entries = [
-            EventLogEntry {
-                timestamp: "2026-12-04T20:11:13.71Z".into(),
-                source: "RTC",
-                message: "Graph live".into(),
-                error: false,
-            },
-            EventLogEntry {
-                timestamp: "2026-12-04T20:11:13.765Z".into(),
-                source: "PipeWire",
-                message: "Source\nready".into(),
-                error: true,
-            },
-        ];
-        for width in [100, 42] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
-            let frame = terminal
-                .draw(|frame| draw_event_log(frame, frame.area(), entries.iter()))
-                .unwrap();
-            let row = |y| {
-                (0..width)
-                    .map(|x| frame.buffer[(x, y)].symbol())
-                    .collect::<String>()
-            };
-            assert!(row(1).contains("Time (UTC)"));
-            assert_eq!(
-                row(2).find("PipeWire").unwrap(),
-                row(3).find("RTC").unwrap()
-            );
-            let error_row = row(2);
-            let message = error_row.find("Source ready").unwrap();
-            assert_eq!(message, row(3).find("Graph live").unwrap());
-            let column = error_row[..message].chars().count() as u16;
-            assert_eq!(frame.buffer[(column, 2)].fg, Color::Red);
-        }
     }
 }

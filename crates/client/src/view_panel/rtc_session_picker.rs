@@ -99,7 +99,7 @@ impl RtcSessionPicker {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            ui.label(verification_label(entry.verification));
+                                            ui.label(entry.verification.label());
                                             if entry.verification
                                                 != RtcSessionVerification::Malformed
                                             {
@@ -147,7 +147,7 @@ impl RtcSessionPicker {
                                         }
                                     };
                                     ui.strong(title);
-                                    ui.label(verification_label(entry.verification));
+                                    ui.label(entry.verification.label());
                                 });
                                 if !entry.detail.is_empty() {
                                     ui.small(entry.detail.chars().take(240).collect::<String>());
@@ -175,16 +175,6 @@ impl RtcSessionPicker {
             }
         }
         action
-    }
-}
-
-fn verification_label(verification: RtcSessionVerification) -> &'static str {
-    match verification {
-        RtcSessionVerification::Unverified => "Unverified",
-        RtcSessionVerification::Verified => "Verified",
-        RtcSessionVerification::Inaccessible => "Inaccessible",
-        RtcSessionVerification::Replaced => "Replaced",
-        RtcSessionVerification::Malformed => "Malformed",
     }
 }
 

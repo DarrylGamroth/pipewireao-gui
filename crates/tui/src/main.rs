@@ -10,6 +10,7 @@ use ratatui::DefaultTerminal;
 use ratatui::layout::Rect;
 
 mod app;
+mod diagnostics;
 mod measurements;
 mod mirror_settings;
 mod mirror_view;

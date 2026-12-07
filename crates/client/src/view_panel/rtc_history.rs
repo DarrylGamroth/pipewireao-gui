@@ -1,44 +1,13 @@
 //! Shared bounded request history for RTC Session and RTC Controls.
 
-use crate::rtc::{RtcCommand, RtcLastOutcome, RtcOutcome, RtcRequest, RtcSnapshot};
-
-pub(super) fn current(request: &RtcRequest, snapshot: &RtcSnapshot) -> bool {
-    request.generation == snapshot.generation && request.session_id == snapshot.session_id
-}
-
-fn operation_label(command: &RtcCommand) -> &'static str {
-    match command {
-        RtcCommand::Status => "Status",
-        RtcCommand::Groups => "Execution groups",
-        RtcCommand::Properties { .. } => "Properties",
-        RtcCommand::PropertyGeneration { .. } => "Property generation",
-        RtcCommand::ParameterGeneration { .. } => "Parameter generation",
-        RtcCommand::SessionStart => "Start",
-        RtcCommand::SessionStop => "Stop",
-        RtcCommand::Reset => "Reset",
-        RtcCommand::StartGroup { .. } => "Start group",
-        RtcCommand::StopGroup { .. } => "Stop group",
-        RtcCommand::PropertiesSet { .. } => "Property update",
-        RtcCommand::Parameter { .. } => "Parameter update",
-    }
-}
-
-fn command_target(command: &RtcCommand) -> String {
-    match command {
-        RtcCommand::Properties { graph } | RtcCommand::PropertiesSet { graph, .. } => graph.clone(),
-        RtcCommand::PropertyGeneration { graph, node }
-        | RtcCommand::ParameterGeneration { graph, node } => format!("{graph} / {node}"),
-        RtcCommand::Parameter {
-            graph, parameter, ..
-        } => format!("{graph} / {parameter}"),
-        RtcCommand::StartGroup { group } | RtcCommand::StopGroup { group } => group.clone(),
-        RtcCommand::Groups
-        | RtcCommand::Status
-        | RtcCommand::SessionStart
-        | RtcCommand::SessionStop
-        | RtcCommand::Reset => "Session".into(),
-    }
-}
+pub(super) use crate::rtc::request_history::{current, request};
+use crate::rtc::{
+    RtcLastOutcome, RtcRequest, RtcSnapshot,
+    request_history::{
+        RequestIdentity, command_target, issue_detail, operation_label, outcome_label,
+        request_context, request_identity, request_values,
+    },
+};
 
 pub(super) fn show_history(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
     egui::CollapsingHeader::new("Local request history")
@@ -110,16 +79,6 @@ pub(super) fn show_history(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
                 ui.weak("Select a request to inspect its complete values and session identity.");
             }
         });
-}
-
-type RequestIdentity = (u64, Option<String>, String);
-
-fn request_identity(request: &RtcRequest) -> RequestIdentity {
-    (
-        request.generation,
-        request.session_id.clone(),
-        request.id.clone(),
-    )
 }
 
 struct HistoryTable<'a> {
@@ -197,97 +156,32 @@ impl egui_table::TableDelegate for HistoryTable<'_> {
     }
 }
 
-pub(super) fn request(outcome: &RtcLastOutcome) -> &RtcRequest {
-    match outcome {
-        RtcLastOutcome::Accepted { request, .. }
-        | RtcLastOutcome::Rejected { request, .. }
-        | RtcLastOutcome::Unknown { request, .. } => request,
-    }
-}
-
 pub(super) fn show_outcome(ui: &mut egui::Ui, outcome: &RtcLastOutcome) {
-    match outcome {
-        RtcLastOutcome::Accepted { outcome, .. } => {
-            let label = match outcome {
-                RtcOutcome::Observed => "observed",
-                RtcOutcome::Requested => "requested",
-                RtcOutcome::Completed => "completed",
-                RtcOutcome::Submitted => "submitted",
-                RtcOutcome::Active => "active",
-            };
-            ui.label(label).on_hover_text("Outcome reported by the owner. Requested or submitted does not establish active adoption.");
-        }
-        RtcLastOutcome::Rejected {
-            accepted,
-            rejection,
-            ..
-        } => {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                if matches!(
-                    rejection.field.as_str(),
-                    "control.before_send" | "bridge.before_send"
-                ) {
-                    "Not submitted"
-                } else if *accepted {
-                    "Accepted operation failed"
-                } else {
-                    "Rejected by owner"
-                },
-            )
-            .on_hover_text(format!("{}: {}", rejection.field, rejection.message));
-        }
-        RtcLastOutcome::Unknown { detail, .. } => {
-            ui.colored_label(ui.visuals().warn_fg_color, "Unknown outcome · not retried")
-                .on_hover_text(detail);
-        }
-    }
+    let label = outcome_label(outcome);
+    let response = match outcome {
+        RtcLastOutcome::Accepted { .. } => ui.label(label),
+        RtcLastOutcome::Rejected { .. } => ui.colored_label(ui.visuals().error_fg_color, label),
+        RtcLastOutcome::Unknown { .. } => ui.colored_label(ui.visuals().warn_fg_color, label),
+    };
+    response.on_hover_text(issue_detail(outcome).unwrap_or_else(|| {
+        "Outcome reported by the owner. Requested or submitted does not establish active adoption.".into()
+    }));
 }
 
 pub(super) fn show_issue_details(ui: &mut egui::Ui, outcome: &RtcLastOutcome) {
-    match outcome {
-        RtcLastOutcome::Rejected { rejection, .. } => {
-            ui.label(format!("{}: {}", rejection.field, rejection.message));
-        }
-        RtcLastOutcome::Unknown { detail, .. } => {
-            ui.label(detail);
-        }
-        RtcLastOutcome::Accepted { .. } => {}
+    if let Some(detail) = issue_detail(outcome) {
+        ui.label(detail);
     }
 }
 
 pub(super) fn show_request(ui: &mut egui::Ui, request: &RtcRequest) {
     ui.monospace(&request.id);
-    ui.label(format!(
-        "Issued session: {} · generation {}",
-        request.session_id.as_deref().unwrap_or("not observed"),
-        request.generation
-    ));
-    match &request.command {
-        RtcCommand::PropertiesSet { graph, values } => {
-            ui.monospace(graph);
-            for (property, value) in values {
-                ui.monospace(format!(
-                    "{property}: {} ({})",
-                    value.value_text(),
-                    value.type_name()
-                ));
-            }
-        }
-        RtcCommand::Parameter {
-            graph,
-            parameter,
-            dimensions,
-            schema,
-            path,
-            ..
-        } => {
-            ui.monospace(format!("{graph} / {parameter}"));
-            ui.monospace(format!("F32_LE {dimensions:?} · {schema}"));
-            ui.monospace(path);
-        }
-        command => {
-            ui.label(command_target(command));
+    ui.label(request_context(request));
+    for value in request_values(&request.command) {
+        if request.command.is_mutation() {
+            ui.monospace(value);
+        } else {
+            ui.label(value);
         }
     }
 }

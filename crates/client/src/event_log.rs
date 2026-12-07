@@ -22,6 +22,7 @@ pub struct EventLogEntry {
 
 pub struct EventLog {
     entries: VecDeque<EventLogEntry>,
+    total_entries: usize,
     pipewire: (ConnectionStatus, Option<ConnectionGeneration>),
     pipewire_error: Option<String>,
     rtc_connection: Option<(u64, String)>,
@@ -34,6 +35,7 @@ impl Default for EventLog {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
+            total_entries: 0,
             pipewire: (ConnectionStatus::Disconnected, None),
             pipewire_error: None,
             rtc_connection: None,
@@ -47,6 +49,11 @@ impl Default for EventLog {
 impl EventLog {
     pub fn entries(&self) -> impl DoubleEndedIterator<Item = &EventLogEntry> + ExactSizeIterator {
         self.entries.iter()
+    }
+
+    /// Number of events recorded, including entries retired from the bounded log.
+    pub fn total_entries(&self) -> usize {
+        self.total_entries
     }
 
     pub fn observe_pipewire(&mut self, snapshot: &ClientSnapshot) {
@@ -188,6 +195,7 @@ impl EventLog {
         if self.entries.len() == MAX_ENTRIES {
             self.entries.pop_front();
         }
+        self.total_entries = self.total_entries.saturating_add(1);
         self.entries.push_back(EventLogEntry {
             timestamp,
             source,
@@ -228,7 +236,8 @@ impl EventLog {
             .show(ui, &mut EventTable(&self.entries));
     }
 
-    fn text(&self) -> String {
+    /// Serialize the retained entries for text export.
+    pub fn text(&self) -> String {
         let mut text = String::new();
         for entry in &self.entries {
             let level = if entry.error { "ERROR" } else { "INFO" };

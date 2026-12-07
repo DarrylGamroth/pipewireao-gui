@@ -5,6 +5,8 @@ use transaction::{StagedArtifact, TransactionBatch};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io::Write as _,
     sync::Arc,
     time::Instant,
 };
@@ -17,8 +19,9 @@ use pipewireao_gui::{
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
     rtc::{
         CorrectionLoops, LoopAction, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh,
-        RtcRequest, RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState,
-        SessionControl,
+        RtcRequest, RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcSessionRecord,
+        RtcSessionVerification, RtcState, SessionControl, clear_session_verification,
+        record_session_verification,
     },
     view_panel::RtcPanelAction,
     workspace::reduce_observation_event,
@@ -30,7 +33,10 @@ use pipewireao_gui_native::{
     rtc_session::{NativeRtcSession, SubmitError, graph_session_matches, recovery_clock_ns},
 };
 
-use crate::mirrors::Mirrors;
+use crate::{
+    diagnostics::{LogScroll, RequestHistory},
+    mirrors::Mirrors,
+};
 
 pub struct Target {
     pub graph: String,
@@ -38,6 +44,7 @@ pub struct Target {
 }
 
 pub enum Edit {
+    ExportLog(String),
     Input(String),
     Property(TransactionInput),
     TransactionTarget(usize),
@@ -75,6 +82,7 @@ pub enum Page {
     Wfs,
     Graph,
     EventLog,
+    RequestHistory,
 }
 
 pub struct App {
@@ -83,6 +91,8 @@ pub struct App {
     pub rtc: RtcModel,
     pub graph: ClientModel,
     pub log: EventLog,
+    pub log_scroll: LogScroll,
+    pub history: RequestHistory,
     pub mirrors: Mirrors,
     pub measurements: crate::measurements::Measurements,
     pub wfs: crate::wfs::Wfs,
@@ -100,6 +110,8 @@ pub struct App {
     transaction_batch: Option<TransactionBatch>,
     discovery: Option<RtcDiscovery>,
     session: NativeRtcSession,
+    last_session: Option<RtcSessionRecord>,
+    pub verifying_session: Option<RtcSessionRecord>,
     observation: Option<NativeAdapter>,
     observed_remote: Option<String>,
     write: Option<Write>,
@@ -124,6 +136,8 @@ impl App {
             rtc: RtcModel::new(),
             graph: ClientModel::default(),
             log: EventLog::default(),
+            log_scroll: LogScroll::default(),
+            history: RequestHistory::default(),
             mirrors: Mirrors::default(),
             measurements: crate::measurements::Measurements::default(),
             wfs: crate::wfs::Wfs::default(),
@@ -141,6 +155,8 @@ impl App {
             transaction_batch: None,
             discovery: None,
             session: NativeRtcSession::default(),
+            last_session: None,
+            verifying_session: None,
             observation: None,
             observed_remote: None,
             write: None,
@@ -186,26 +202,89 @@ impl App {
     }
 
     pub fn select(&mut self) {
-        if self.session.selecting() || self.write.is_some() || self.transaction_batch.is_some() {
-            return;
-        }
-        let Some(record) = self
+        if let Some(record) = self
             .entries
             .get(self.session_row)
             .and_then(|row| row.record.clone())
-        else {
-            return;
-        };
-        match RtcAdapter::select(record, self.rtc.snapshot_ref().generation.wrapping_add(1)) {
-            Ok(candidate) => {
-                self.session.stage_selection(candidate);
-                self.status = "Verifying RTC session…".into();
-            }
-            Err(error) => self.error(error),
+        {
+            self.verify_session(record);
         }
     }
 
+    pub fn can_reconnect(&self) -> bool {
+        self.last_session.is_some()
+            && !self.busy()
+            && self.write.is_none()
+            && self.edit.is_none()
+            && (self.selected.is_none()
+                || self.graph.snapshot().connection_status
+                    == pipewireao_gui::client::ConnectionStatus::Disconnected)
+    }
+
+    pub fn reconnect(&mut self) {
+        if self.can_reconnect()
+            && let Some(record) = self.last_session.clone()
+        {
+            self.verify_session(record);
+        }
+    }
+
+    fn verify_session(&mut self, record: RtcSessionRecord) {
+        if self.session.selecting()
+            || self.write.is_some()
+            || self.transaction_batch.is_some()
+            || self.edit.is_some()
+        {
+            return;
+        }
+        match RtcAdapter::select(
+            record.clone(),
+            self.rtc.snapshot_ref().generation.wrapping_add(1),
+        ) {
+            Ok(candidate) => {
+                self.session.stage_selection(candidate);
+                self.verifying_session = Some(record);
+                self.status = "Verifying RTC session…".into();
+            }
+            Err(detail) => self.verification_failed(RtcSessionEntry {
+                record: Some(record),
+                verification: RtcSessionVerification::Inaccessible,
+                detail,
+            }),
+        }
+    }
+
+    fn verification_failed(&mut self, mut entry: RtcSessionEntry) {
+        let candidate = self.verifying_session.take();
+        if entry.record.is_none() {
+            entry.record = candidate;
+        }
+        if entry.detail.is_empty() {
+            entry.detail = "RTC session verification failed".into();
+        }
+        self.status.clone_from(&entry.detail);
+        self.log.error("RTC", &entry.detail);
+        record_session_verification(&mut self.entries, entry);
+    }
+
+    pub fn begin_log_export(&mut self) {
+        if self.log.entries().len() != 0 && self.edit.is_none() {
+            self.edit = Some(Edit::ExportLog(String::new()));
+        }
+    }
+
+    fn export_log(&mut self, path: &str) -> std::io::Result<()> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(self.log.text().as_bytes())?;
+        self.status = format!("Event log exported to {path}");
+        Ok(())
+    }
+
     pub fn disconnect(&mut self) {
+        self.verifying_session = None;
         self.session
             .detach(&mut self.rtc, &mut self.log, self.selected.as_ref());
         self.rtc.disconnect();
@@ -229,10 +308,14 @@ impl App {
                 self.status = error.to_owned();
             }
         }
-        self.selected = None;
+        if let Some(selected) = self.selected.take() {
+            clear_session_verification(&mut self.entries, &selected.record);
+        }
         self.transaction = Transaction::default();
         self.resolved_parameters = None;
-        self.page = Page::Sessions;
+        if !matches!(self.page, Page::EventLog | Page::RequestHistory) {
+            self.page = Page::Sessions;
+        }
         self.refresh = RtcRefresh::default();
         self.loops.update_session(self.rtc.snapshot_ref());
         self.observation = None;
@@ -242,7 +325,7 @@ impl App {
         self.measurements.disconnect();
         self.wfs.configure(self.mirrors.document());
         self.log.observe_pipewire(self.graph.snapshot());
-        if self.edit.take().is_some() {
+        if !matches!(self.edit, Some(Edit::ExportLog(_))) && self.edit.take().is_some() {
             self.status = "Edit cancelled.".into();
         }
         self.finish_write();
@@ -290,6 +373,14 @@ impl App {
             match result {
                 Ok(entries) => {
                     self.entries = entries;
+                    if let Some(selected) = &self.selected
+                        && let Some(entry) = self
+                            .entries
+                            .iter_mut()
+                            .find(|entry| entry.record.as_ref() == Some(&selected.record))
+                    {
+                        *entry = RtcSessionEntry::verified(selected);
+                    }
                     self.session_row = self.session_row.min(self.entries.len().saturating_sub(1));
                     self.status.clear();
                 }
@@ -303,6 +394,11 @@ impl App {
                     self.disconnect();
                     self.rtc.connect();
                     self.session.active = Some(adapter);
+                    self.last_session = Some(selected.record.clone());
+                    record_session_verification(
+                        &mut self.entries,
+                        RtcSessionEntry::verified(&selected),
+                    );
                     self.selected = Some(selected);
                     self.log
                         .observe_rtc(self.rtc.snapshot_ref(), self.selected.as_ref());
@@ -311,7 +407,7 @@ impl App {
                         self.error(error);
                     }
                 }
-                Err(entry) => self.error(entry.detail),
+                Err(entry) => self.verification_failed(entry),
             }
             changed = true;
         }
@@ -1010,6 +1106,24 @@ impl App {
 
     pub fn key(&mut self, key: KeyCode) -> bool {
         match self.edit.take() {
+            Some(Edit::ExportLog(mut path)) => {
+                match key {
+                    KeyCode::Esc => return false,
+                    KeyCode::Enter if !path.is_empty() => match self.export_log(&path) {
+                        Ok(()) => return false,
+                        Err(error) => self.error(format!("Event log export failed: {error}")),
+                    },
+                    KeyCode::Char(character) if path.len() < 4096 && !character.is_control() => {
+                        path.push(character);
+                    }
+                    KeyCode::Backspace => {
+                        path.pop();
+                    }
+                    _ => {}
+                }
+                self.edit = Some(Edit::ExportLog(path));
+                return false;
+            }
             Some(Edit::Input(mut text)) => {
                 match key {
                     KeyCode::Esc => {}
@@ -1098,6 +1212,17 @@ impl App {
             KeyCode::Char('w') if self.wfs.has_sensors() => self.show_page(Page::Wfs),
             KeyCode::Char('g') => self.show_page(Page::Graph),
             KeyCode::Char('c') => self.show_page(Page::Sessions),
+            KeyCode::Char('C') if self.page == Page::Sessions => self.reconnect(),
+            KeyCode::Char('i') if self.page == Page::Sessions => {
+                self.show_page(Page::RequestHistory)
+            }
+            KeyCode::Esc | KeyCode::Char('i') if self.page == Page::RequestHistory => {
+                self.show_page(Page::Sessions);
+            }
+            KeyCode::Char('e') if self.page == Page::EventLog => self.begin_log_export(),
+            key if self.page == Page::EventLog && self.log_scroll.key(key) => {}
+            key if self.page == Page::RequestHistory
+                && self.history.key(self.rtc.snapshot_ref(), key) => {}
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('s') if self.has_panel_settings() => self.toggle_settings(),
             KeyCode::Char('h') => self.workspace.toggle(),
@@ -1171,7 +1296,7 @@ impl App {
                     Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
                     Page::Mirrors | Page::Measurements if self.wfs.has_sensors() => Page::Wfs,
                     Page::Mirrors | Page::Measurements | Page::Wfs => Page::Graph,
-                    Page::Graph | Page::EventLog => Page::Sessions,
+                    Page::Graph | Page::EventLog | Page::RequestHistory => Page::Sessions,
                 });
             }
             KeyCode::Up | KeyCode::Down if matches!(self.page, Page::Sessions | Page::Graph) => {
