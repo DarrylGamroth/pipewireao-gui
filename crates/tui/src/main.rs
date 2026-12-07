@@ -16,7 +16,9 @@ mod mirror_settings;
 mod mirror_view;
 mod mirrors;
 mod mouse;
+mod navigation;
 mod settings;
+mod text_input;
 mod view;
 mod wfs;
 mod workspace;
@@ -138,7 +140,8 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     {
                         break;
                     }
-                    if app.key_event(key) {
+                    let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
+                    if app.key_with_panels(key, &panels) {
                         break;
                     }
                     redraw = true;

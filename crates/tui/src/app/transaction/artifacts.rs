@@ -4,6 +4,8 @@ use std::{
 };
 
 use crossterm::event::KeyCode;
+
+use crate::navigation::list_row;
 use pipewireao_gui::{
     artifact::{ParameterBinding, catalog_matches_parameter, catalog_registration_arguments},
     configuration::{CatalogArtifact, CatalogPage, catalog_list_arguments},
@@ -44,14 +46,14 @@ enum Phase {
 
 enum ImportStep {
     Browse,
-    Path(String),
+    Path(crate::text_input::TextInput),
     Inspect(ArtifactJob),
     Hdu(PathBuf, Vec<ArtifactDataset>),
 }
 
 pub enum ArtifactImportView<'a> {
     Files(&'a FileBrowser),
-    Path(&'a str),
+    Path(&'a crate::text_input::TextInput),
     Inspecting,
     Hdu(&'a Path, &'a [ArtifactDataset]),
 }
@@ -210,9 +212,8 @@ impl ArtifactPicker {
         if let Phase::Import { browser, step, .. } = &mut self.phase {
             match step {
                 ImportStep::Browse => match key {
-                    KeyCode::Up => self.row = self.row.saturating_sub(1),
-                    KeyCode::Down => {
-                        self.row = (self.row + 1).min(browser.entries.len().saturating_sub(1))
+                    key if let Some(row) = list_row(self.row, browser.entries.len(), key) => {
+                        self.row = row
                     }
                     KeyCode::Left | KeyCode::Backspace => {
                         if let Some(parent) = browser.directory.parent() {
@@ -220,7 +221,9 @@ impl ArtifactPicker {
                             self.row = 0;
                         }
                     }
-                    KeyCode::Char('p') => *step = ImportStep::Path(String::new()),
+                    KeyCode::Char('p') => {
+                        *step = ImportStep::Path(crate::text_input::TextInput::default())
+                    }
                     KeyCode::Enter if let Some(entry) = browser.entries.get(self.row) => {
                         browser.open(entry.path.clone(), step)?;
                         self.row = 0;
@@ -228,21 +231,18 @@ impl ArtifactPicker {
                     _ => {}
                 },
                 ImportStep::Path(path) => match key {
-                    KeyCode::Enter if !path.is_empty() => {
-                        browser.open(browser.directory.join(path.as_str()), step)?;
+                    KeyCode::Enter if !path.text().is_empty() => {
+                        browser.open(browser.directory.join(path.text()), step)?;
                         self.row = 0;
                     }
-                    KeyCode::Char(ch) if !ch.is_control() && path.len() < 4096 => path.push(ch),
-                    KeyCode::Backspace => {
-                        path.pop();
+                    key => {
+                        path.key(key, 4096);
                     }
-                    _ => {}
                 },
                 ImportStep::Inspect(_) => {}
                 ImportStep::Hdu(path, datasets) => match key {
-                    KeyCode::Up => self.row = self.row.saturating_sub(1),
-                    KeyCode::Down => {
-                        self.row = (self.row + 1).min(datasets.len().saturating_sub(1))
+                    key if let Some(row) = list_row(self.row, datasets.len(), key) => {
+                        self.row = row
                     }
                     KeyCode::Enter if let Some(dataset) = datasets.get(self.row) => {
                         let path = path.to_str().ok_or("The FITS path must be valid UTF-8")?;
@@ -266,13 +266,12 @@ impl ArtifactPicker {
             return Ok(());
         };
         match key {
-            KeyCode::Up => self.row = self.row.saturating_sub(1),
-            KeyCode::Down => self.row = (self.row + 1).min(page.items.len().saturating_sub(1)),
+            KeyCode::Home => self.list(None)?,
+            key if let Some(row) = list_row(self.row, page.items.len(), key) => self.row = row,
             KeyCode::PageDown if page.next_after_sequence.is_some() => {
                 let cursor = page.next_after_sequence;
                 self.list(cursor)?
             }
-            KeyCode::Home => self.list(None)?,
             KeyCode::Char('i') => {
                 let directory = std::env::current_dir().map_err(|error| error.to_string())?;
                 let browser = FileBrowser::read(directory)?;

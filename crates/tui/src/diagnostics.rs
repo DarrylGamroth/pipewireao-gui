@@ -17,7 +17,10 @@ use ratatui::{
     widgets::{Block, Paragraph, Row, Table, TableState, Wrap},
 };
 
-use crate::mouse::{List, MouseTargets};
+use crate::{
+    mouse::{List, MouseTargets},
+    text_input::TextInput,
+};
 
 #[derive(Default)]
 pub struct LogScroll {
@@ -59,7 +62,7 @@ pub fn draw_event_log(
     area: Rect,
     log: &EventLog,
     scroll: &mut LogScroll,
-    export_path: Option<&str>,
+    export_path: Option<&TextInput>,
     mouse: &mut MouseTargets,
     block: Block<'_>,
 ) {
@@ -69,11 +72,7 @@ pub fn draw_event_log(
     ])
     .areas(area);
     if let Some(path) = export_path {
-        frame.render_widget(Paragraph::new(format!("Save log to  {path}▏")), input);
-        if !input.is_empty() {
-            let column = (13 + path.chars().count()).min(usize::from(input.width - 1));
-            frame.set_cursor_position((input.x + column as u16, input.y));
-        }
+        path.draw(frame, input, "Save log to  ", Style::new());
     }
     let height = table.height.saturating_sub(3);
     scroll.update(

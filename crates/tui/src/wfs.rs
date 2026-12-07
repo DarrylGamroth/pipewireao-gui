@@ -16,6 +16,7 @@ use ratatui::{
 
 use crate::{
     mouse::{List as MouseList, MouseTargets},
+    navigation::list_row,
     settings::{Action, Row as Setting, Section, Settings},
     view::{MapScale, PanelStyle},
 };
@@ -208,6 +209,7 @@ impl Wfs {
                         .map_or(0, |readout| readout.origins().len());
                     if let Some(index) = edit
                         .text
+                        .text()
                         .trim()
                         .parse::<usize>()
                         .ok()
@@ -320,6 +322,19 @@ impl Wfs {
     pub fn move_row(&mut self, forward: bool) {
         if let Some(sensor) = self.sensors.get(self.selected) {
             self.select_row(step(sensor.rows.selected().unwrap_or_default(), forward));
+        }
+    }
+
+    pub fn navigate_rows(&mut self, key: KeyCode) {
+        if let Some(sensor) = self.sensors.get(self.selected)
+            && let Some(readout) = &sensor.readout
+            && let Some(row) = list_row(
+                sensor.rows.selected().unwrap_or_default(),
+                readout.origins().len(),
+                key,
+            )
+        {
+            self.select_row(row);
         }
     }
 

@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Style, Stylize},
     text::Line,
-    widgets::{Block, ListItem, Paragraph, Row, Table},
+    widgets::{Block, ListItem, Row, Table},
 };
 
 use super::{draw_actions, draw_list};
@@ -157,7 +157,7 @@ fn draw_transaction_table(
             ),
             None => Some(rows.len()),
         };
-        row.map(|row| (row, input.text.as_str()))
+        row.map(|row| (row, &input.text))
     } else {
         None
     };
@@ -262,16 +262,7 @@ fn draw_transaction_table(
         && (row == rows.len() || (first..first + count).contains(&row))
     {
         let y = if row == rows.len() { y } else { row_y(row) };
-        let line = Line::raw(text);
-        let width = u16::try_from(line.width()).unwrap_or(u16::MAX);
-        let scroll = width.saturating_sub(proposed.width - 1);
-        frame.render_widget(
-            Paragraph::new(line)
-                .style(Style::new().cyan().reversed())
-                .scroll((0, scroll)),
-            Rect { y, ..proposed },
-        );
-        frame.set_cursor_position((proposed.x + (width - scroll), y));
+        text.draw(frame, Rect { y, ..proposed }, "", Style::new().cyan());
     }
     draw_actions(
         frame,
@@ -463,7 +454,7 @@ fn draw_artifact_import(
         }
         ArtifactImportView::Path(path) => {
             draw_actions(frame, actions, mouse, [("Back", back, true)]);
-            frame.render_widget(Line::raw(format!("FITS file or directory  {path}")), detail);
+            path.draw(frame, detail, "FITS file or directory  ", Style::new());
         }
         ArtifactImportView::Inspecting => {
             draw_actions(frame, actions, mouse, [("Back", back, true)]);

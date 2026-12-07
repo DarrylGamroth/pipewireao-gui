@@ -81,12 +81,14 @@ impl MapSettings {
         }
     }
 
-    fn cycle_range(&mut self, view: &ViewPanel) {
+    fn cycle_range(&mut self, view: &ViewPanel, forward: bool) {
         let mirror_limit = view.dm_mirror_limit(self.presentation.values);
-        let range = match self.range(mirror_limit) {
-            ColourRange::Auto if mirror_limit.is_some() => ColourRange::MirrorLimits,
-            ColourRange::Auto | ColourRange::MirrorLimits => ColourRange::Custom,
-            ColourRange::Custom => ColourRange::Auto,
+        let range = match (self.range(mirror_limit), forward) {
+            (ColourRange::Auto, true) | (ColourRange::Custom, false) if mirror_limit.is_some() => {
+                ColourRange::MirrorLimits
+            }
+            (ColourRange::Auto, _) | (ColourRange::MirrorLimits, true) => ColourRange::Custom,
+            _ => ColourRange::Auto,
         };
         self.presentation.use_mirror_limits = range == ColourRange::MirrorLimits;
         self.presentation.symmetric_limit = if range == ColourRange::Custom {
@@ -278,9 +280,12 @@ impl Settings {
         match self.renderer.key(
             key,
             || Self::sections(shape_control, view, map),
-            |field| field == Field::MapScale,
+            |field| matches!(field, Field::MapScale | Field::Range),
         ) {
             Some(Action::Activate(row, _)) if row.field == Field::MapScale => map.scale.toggle(),
+            Some(Action::Activate(row, key)) if row.field == Field::Range => {
+                map.cycle_range(view, key != KeyCode::Left);
+            }
             Some(Action::Activate(row, KeyCode::Enter)) => {
                 let readback = match row.field {
                     Field::Roles => {
@@ -293,10 +298,6 @@ impl Settings {
                     }
                     Field::RemoveTipTilt => {
                         map.presentation.remove_tip_tilt ^= true;
-                        return;
-                    }
-                    Field::Range => {
-                        map.cycle_range(view);
                         return;
                     }
                     Field::DisplayLimit | Field::Actuator => None,
@@ -315,7 +316,7 @@ impl Settings {
                 self.renderer.begin_edit(row, readback);
             }
             Some(Action::Apply(edit)) => {
-                let text = edit.text.trim();
+                let text = edit.text.text().trim();
                 let result = match edit.field {
                     Field::DisplayLimit => text
                         .parse::<f32>()

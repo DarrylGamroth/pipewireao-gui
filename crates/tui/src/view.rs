@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph},
 };
 
 use crate::{
@@ -124,8 +124,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     );
 
     draw_toolbar(frame, toolbar, app, &mut mouse);
-    draw_tiles(frame, browser, app, &mut mouse);
-    if !workspace.is_empty() {
+    if app.shortcut_help.is_none() {
+        draw_tiles(frame, browser, app, &mut mouse);
+    }
+    if app.shortcut_help.is_none() && !workspace.is_empty() {
         let groups = crate::workspace::groups(app);
         let active = crate::workspace::active(app);
         let mirrors = &app.mirrors;
@@ -143,6 +145,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
                 });
     }
 
+    if app.shortcut_help.is_some() {
+        draw_shortcut_help(frame, body, app);
+    }
     draw_footer(frame, footer, app);
     mouse
 }
@@ -171,6 +176,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
     let [content, sidebar] = data_regions(area, app);
     let (panels, columns) = panel_grid(content, app);
     if app.settings_open() {
+        let focused = app.settings_focused();
         mouse.settings = match app.page {
             Page::Mirrors => {
                 let matches = app.graph_matches();
@@ -185,6 +191,15 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
             Page::Wfs => app.wfs.draw_settings(frame, sidebar),
             _ => unreachable!("data panel Settings"),
         };
+        if focused && !sidebar.is_empty() {
+            frame.buffer_mut().set_style(
+                Rect {
+                    height: 1,
+                    ..sidebar
+                },
+                Style::new().fg(Color::Cyan),
+            );
+        }
     }
     if panels.is_empty() {
         let message = match app.page {
@@ -207,7 +222,9 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
         for (&panel, cell) in panels.iter().zip(cells.iter().copied()) {
             mouse.tiles.push((panel, cell));
             let style = PanelStyle {
-                focused: Some(panel) == focused,
+                focused: Some(panel) == focused
+                    && !app.workspace.focused
+                    && !app.settings_focused(),
                 pinned: app.workspace.pinned(panel),
             };
             match panel {
@@ -271,7 +288,7 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
     line
 }
 
-fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
+fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
     let mut loop_hints;
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
@@ -338,7 +355,16 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
                     Some((App::loop_shortcut(&intent), label))
                 }));
             }
-            loop_hints.extend([("r", "Discover"), ("s", "Refresh"), ("q", "Quit")]);
+            loop_hints.extend(
+                SessionControl::ALL
+                    .into_iter()
+                    .filter(|&control| app.session_control_available(control))
+                    .map(|control| (App::session_shortcut(control), control.label())),
+            );
+            if app.selected.is_some() {
+                loop_hints.push(("d", "Disconnect"));
+            }
+            loop_hints.extend([("r", "Discover"), ("q", "Quit")]);
             &loop_hints
         }
         (_, Page::Transaction) => &[
@@ -346,20 +372,20 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("←→", "Graph"),
             ("t", "Select target"),
             ("Enter", "Edit/Toggle"),
-            ("a", "Add"),
+            ("a", "Add proposal"),
             ("x", "Remove"),
             ("u", "Submit"),
             ("k", "Keep proposed"),
-            ("Del", "Discard"),
-            ("s", "Reload"),
+            ("Del", "Discard transaction"),
+            ("s", "Reload values"),
             ("q", "Quit"),
         ],
-        (_, Page::Mirrors) if app.mirrors.settings.is_some() => &[
+        (_, Page::Mirrors) if app.settings_focused() => &[
             ("↑↓", "Setting"),
             ("←→", "Collapse/Expand"),
             ("Enter", "Edit"),
             ("/", "Search"),
-            ("Brackets", "Panel"),
+            ("[ / ]", "Mirror panel"),
             ("Esc", "Close"),
         ],
         (_, Page::Mirrors) => &[
@@ -370,9 +396,9 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("c", "Sessions"),
             ("q", "Quit"),
         ],
-        _ if app.settings_open() => &[
+        _ if app.settings_focused() => &[
             ("↑↓", "Setting"),
-            ("←→", "Change choice"),
+            ("←→", "Expand, collapse or change choice"),
             ("Enter", "Edit"),
             ("/", "Search"),
             ("Esc", "Close"),
@@ -427,8 +453,97 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("q", "Quit"),
         ],
     };
+    let pin_hint = focused_panel(app)
+        .filter(|_| {
+            app.edit.is_none()
+                && !app.workspace.focused
+                && !app.editing_settings()
+                && !app.confirming_release()
+        })
+        .map(|panel| {
+            (
+                "p",
+                if app.workspace.pinned(panel) {
+                    "Unpin"
+                } else {
+                    "Pin"
+                },
+            )
+        });
+    pin_hint.into_iter().chain(hints.iter().copied()).collect()
+}
+
+fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    frame.render_widget(Clear, area);
+    let mut commands = vec![("Ctrl+C", "Quit")];
+    let typing = app.workspace.searching()
+        || app.editing_settings()
+        || matches!(
+            app.edit,
+            Some(Edit::Input(_) | Edit::Property(_) | Edit::ExportLog(_))
+        )
+        || matches!(&app.edit, Some(Edit::Artifact(picker)) if matches!(picker.import_view(), Some(ArtifactImportView::Path(_))));
+    if typing {
+        commands.extend([
+            ("←→ / Home / End", "Move the cursor"),
+            ("Backspace / Delete", "Erase text"),
+        ]);
+    } else if app.edit.is_none() {
+        commands.extend([
+            ("Tab / Shift+Tab", "Move focus forward or backward"),
+            ("F2", "Focus Workspace or return to the panel"),
+            ("h", "Show or hide Workspace"),
+        ]);
+    }
+    commands.push(("", "Current controls"));
+    let items = commands
+        .into_iter()
+        .chain(shortcuts(app))
+        .map(|(key, label)| {
+            ListItem::new(if key.is_empty() {
+                Line::from(label.bold())
+            } else {
+                Line::from(vec![
+                    Span::raw(format!("[{key}]")).cyan(),
+                    Span::raw(format!("  {label}")),
+                ])
+            })
+        })
+        .collect::<Vec<_>>();
+    let row = app
+        .shortcut_help
+        .unwrap_or_default()
+        .min(items.len().saturating_sub(1));
+    app.shortcut_help = Some(row);
+    let mut state = ListState::default().with_selected(Some(row));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(Block::bordered().title("Keyboard shortcuts"))
+            .highlight_style(Style::new().reversed()),
+        area,
+        &mut state,
+    );
+}
+
+fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
+    if app.shortcut_help.is_some() {
+        frame.render_widget(
+            shortcut_line(
+                &[
+                    ("Esc / F1", "Close"),
+                    ("↑↓", "Scroll"),
+                    ("Home / End", "First / Last"),
+                ],
+                footer.width,
+            ),
+            footer,
+        );
+        return;
+    }
+    let mut hints = vec![("F1", "Shortcuts")];
+    hints.extend(shortcuts(app));
     let detail = match &app.edit {
-        Some(Edit::Input(text)) => Some(Line::raw(format!("Value: {text}"))),
+        Some(Edit::Input(_)) => None,
         Some(Edit::Confirm(submission)) => {
             submission.drafts.changes().next().map(|(_, base, value)| {
                 Line::raw(format!("{} → {}", base.value_text(), value_text(value)))
@@ -457,28 +572,23 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             row
         }),
     };
-    let pin_hint = focused_panel(app)
-        .filter(|_| {
-            app.edit.is_none()
-                && !app.workspace.focused
-                && !app.editing_settings()
-                && !app.confirming_release()
-        })
-        .map(|panel| {
-            (
-                "p",
-                if app.workspace.pinned(panel) {
-                    "Unpin"
-                } else {
-                    "Pin"
-                },
-            )
-        });
-    let hints: Vec<_> = pin_hint.into_iter().chain(hints.iter().copied()).collect();
     let lines: Vec<_> = std::iter::once(shortcut_line(&hints, footer.width))
         .chain(detail)
         .collect();
     frame.render_widget(Paragraph::new(lines), footer);
+    if let Some(Edit::Input(text)) = &app.edit {
+        text.draw(
+            frame,
+            Rect::new(
+                footer.x,
+                footer.y.saturating_add(1),
+                footer.width,
+                footer.height.saturating_sub(1),
+            ),
+            "Value  ",
+            Style::new(),
+        );
+    }
 }
 
 fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut MouseTargets) {

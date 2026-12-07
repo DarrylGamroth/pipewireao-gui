@@ -70,6 +70,10 @@ fn keyboard_finds_bindings_and_toggles_the_selected_chart() {
     app.key(KeyCode::Char(' '));
     assert!(!app.measurements.panel_open(2));
     assert!(app.measurements.panel_open(0));
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::Char(' '));
+    assert!(app.measurements.panel_open(2));
+    assert!(app.workspace.focused);
 
     search(&mut app, "no-panel");
     assert!(
@@ -373,4 +377,67 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
         );
         assert!(pins.iter().all(|&panel| app.workspace.pinned(panel)));
     }
+}
+
+#[test]
+fn tab_and_shift_tab_follow_the_visible_workspace_and_settings() {
+    let mut app = app();
+    for panel in [Panel::Session, Panel::Graph] {
+        panel.focus(&mut app);
+        app.toggle_panel_pin();
+    }
+    Panel::Wfs(0).focus(&mut app);
+    let mut terminal = Terminal::new(TestBackend::new(160, 36)).unwrap();
+    let mut press = |app: &mut App, key: KeyCode, modifiers: KeyModifiers| {
+        let (_, mouse) = draw(app, &mut terminal);
+        let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
+        app.key_with_panels(crossterm::event::KeyEvent::new(key, modifiers), &panels)
+    };
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(focused_panel(&app), Some(Panel::Graph));
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
+    app.key(KeyCode::Char('s'));
+    assert!(app.settings_focused());
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert!(app.settings_open());
+    assert!(!app.settings_focused());
+    assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(app.settings_focused());
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(app.workspace.focused);
+    press(&mut app, KeyCode::Tab, KeyModifiers::SHIFT);
+    assert!(app.settings_focused());
+    app.key(KeyCode::Esc);
+    assert!(!app.settings_open());
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(app.workspace.focused);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(focused_panel(&app), Some(Panel::Session));
+    assert!(!app.workspace.focused);
+}
+
+#[test]
+fn workspace_search_can_be_corrected_in_place_with_only_keys() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(78, 23)).unwrap();
+    app.key(KeyCode::F(2));
+    app.key(KeyCode::Char('/'));
+    for key in "Event lxog".chars().map(KeyCode::Char) {
+        app.key(key);
+    }
+    for key in [
+        KeyCode::Left,
+        KeyCode::Left,
+        KeyCode::Backspace,
+        KeyCode::Enter,
+    ] {
+        app.key(key);
+    }
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|row| row.contains("/ Event log")));
+    app.key(KeyCode::Enter);
+    assert_eq!(focused_panel(&app), Some(Panel::EventLog));
+    assert!(!app.workspace.focused);
 }

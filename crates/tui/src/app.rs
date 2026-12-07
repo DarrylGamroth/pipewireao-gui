@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use pipewireao_gui::{
     client::{AdapterConfiguration, AdapterRequest, ClientAdapter, ClientModel, PropertyKey},
     event_log::EventLog,
@@ -38,7 +38,9 @@ use pipewireao_gui_native::{
 use crate::{
     diagnostics::{LogScroll, RequestHistory},
     mirrors::Mirrors,
-    workspace::{Panel, focused_panel},
+    navigation::list_row,
+    text_input::TextInput,
+    workspace::{Panel, focus_tile, focused_panel},
 };
 
 pub struct Target {
@@ -47,8 +49,8 @@ pub struct Target {
 }
 
 pub enum Edit {
-    ExportLog(String),
-    Input(String),
+    ExportLog(TextInput),
+    Input(TextInput),
     Property(TransactionInput),
     TransactionTarget(usize),
     Artifact(Box<ArtifactPicker>),
@@ -69,6 +71,13 @@ pub struct Submission {
 enum SessionAction {
     Control(SessionControl),
     Loop { row: usize, intent: LoopIntent },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Workspace,
+    Panel(Panel),
+    Settings,
 }
 
 struct ReleaseConfirmation {
@@ -116,6 +125,8 @@ pub struct App {
     pub loop_row: usize,
     pub page: Page,
     pub workspace: crate::workspace::Workspace,
+    settings_focus: bool,
+    pub shortcut_help: Option<usize>,
     pub status: String,
     pub target: Option<Target>,
     pub edit: Option<Edit>,
@@ -163,6 +174,8 @@ impl App {
             loop_row: 0,
             page: Page::default(),
             workspace: crate::workspace::Workspace::default(),
+            settings_focus: false,
+            shortcut_help: None,
             status: String::new(),
             target,
             edit: None,
@@ -199,6 +212,10 @@ impl App {
 
     pub fn show_page(&mut self, page: Page) {
         self.cancel_release_confirmation();
+        self.workspace.clear_retained_tiles();
+        if self.page != page {
+            self.settings_focus = false;
+        }
         if page != Page::Mirrors {
             self.mirrors.close_settings();
         }
@@ -308,7 +325,7 @@ impl App {
 
     pub fn begin_log_export(&mut self) {
         if self.log.entries().len() != 0 && self.edit.is_none() {
-            self.edit = Some(Edit::ExportLog(String::new()));
+            self.edit = Some(Edit::ExportLog(TextInput::default()));
         }
     }
 
@@ -324,6 +341,7 @@ impl App {
 
     pub fn disconnect(&mut self) {
         self.cancel_release_confirmation();
+        self.workspace.clear_retained_tiles();
         self.verifying_session = None;
         self.session
             .detach(&mut self.rtc, &mut self.log, self.selected.as_ref());
@@ -692,29 +710,87 @@ impl App {
     }
 
     pub fn editing_settings(&self) -> bool {
-        match self.page {
-            Page::Mirrors => self
-                .mirrors
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.entering_text()),
-            Page::Measurements => self
-                .measurements
-                .settings
-                .as_ref()
-                .is_some_and(|settings| settings.entering_text()),
-            Page::Wfs => self.wfs.entering_text(),
-            _ => false,
+        self.settings_focused()
+            && match self.page {
+                Page::Mirrors => self
+                    .mirrors
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.entering_text()),
+                Page::Measurements => self
+                    .measurements
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.entering_text()),
+                Page::Wfs => self.wfs.entering_text(),
+                _ => false,
+            }
+    }
+
+    pub fn settings_focused(&self) -> bool {
+        self.settings_focus && !self.workspace.focused && self.settings_open()
+    }
+
+    pub fn focus_content(&mut self) {
+        self.workspace.leave();
+        self.settings_focus = false;
+    }
+
+    pub fn focus_settings(&mut self) {
+        self.workspace.leave();
+        self.settings_focus = self.settings_open();
+    }
+
+    fn cycle_focus(&mut self, panels: &[Panel], backwards: bool) {
+        let mut order = Vec::new();
+        if self.workspace.shown() {
+            order.push(Focus::Workspace);
+        }
+        let active = focused_panel(self);
+        for &panel in panels {
+            order.push(Focus::Panel(panel));
+            if active == Some(panel) && self.settings_open() {
+                order.push(Focus::Settings);
+            }
+        }
+        if active.is_none() && self.settings_open() {
+            order.push(Focus::Settings);
+        }
+        if order.is_empty() {
+            return;
+        }
+        let current = if self.workspace.focused {
+            Some(Focus::Workspace)
+        } else if self.settings_focused() {
+            Some(Focus::Settings)
+        } else {
+            focused_panel(self).map(Focus::Panel)
+        };
+        let next = match current.and_then(|focus| order.iter().position(|&entry| entry == focus)) {
+            Some(index) if backwards => (index + order.len() - 1) % order.len(),
+            Some(index) => (index + 1) % order.len(),
+            None if backwards => order.len() - 1,
+            None => 0,
+        };
+        match order[next] {
+            Focus::Workspace => self.workspace.focused = true,
+            Focus::Panel(panel) => focus_tile(self, panel, panels.iter().copied()),
+            Focus::Settings => self.focus_settings(),
         }
     }
 
     pub fn toggle_settings(&mut self) {
+        if self.settings_open() && !self.settings_focused() {
+            self.focus_settings();
+            return;
+        }
         match self.page {
             Page::Mirrors => self.mirrors.toggle_settings(),
             Page::Measurements => self.measurements.toggle_settings(),
             Page::Wfs => self.wfs.toggle_settings(),
             _ => {}
         }
+        self.focus_settings();
     }
 
     fn mirror_settings_key(&mut self, key: KeyCode) -> bool {
@@ -929,6 +1005,15 @@ impl App {
         match result {
             Ok(()) => self.loops = loops,
             Err(error) => self.error(error),
+        }
+    }
+
+    pub fn session_shortcut(control: SessionControl) -> &'static str {
+        match control {
+            SessionControl::Start => "S",
+            SessionControl::Stop => "T",
+            SessionControl::Reset => "R",
+            SessionControl::Refresh => "s",
         }
     }
 
@@ -1253,17 +1338,47 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     pub fn key_event(&mut self, key: KeyEvent) -> bool {
-        key.kind != KeyEventKind::Release && self.handle_key(key)
+        self.key_with_panels(key, &[])
     }
 
     pub fn key(&mut self, key: KeyCode) -> bool {
-        self.key_event(key.into())
+        self.key_with_panels(key.into(), &[])
     }
 
-    fn handle_key(&mut self, event: KeyEvent) -> bool {
-        let key = event.code;
-        let plain_press = event.kind == KeyEventKind::Press && event.modifiers.is_empty();
+    pub fn key_with_panels(&mut self, event: KeyEvent, panels: &[Panel]) -> bool {
+        if event.kind == KeyEventKind::Release {
+            return false;
+        }
+        if !(event.modifiers - KeyModifiers::SHIFT).is_empty() {
+            if !matches!(event.code, KeyCode::Enter | KeyCode::Char('u')) {
+                self.cancel_release_confirmation();
+            }
+            return false;
+        }
+        let key = match event.code {
+            KeyCode::Tab if event.modifiers.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
+            key => key,
+        };
+        let press = event.kind == KeyEventKind::Press;
+        let plain_press = press && event.modifiers.is_empty();
+        if key == KeyCode::F(1) && plain_press {
+            self.cancel_release_confirmation();
+            self.shortcut_help = self.shortcut_help.is_none().then_some(0);
+            return false;
+        }
+        if let Some(row) = &mut self.shortcut_help {
+            match key {
+                KeyCode::Esc => self.shortcut_help = None,
+                KeyCode::Up => *row = row.saturating_sub(1),
+                KeyCode::Down => *row = row.saturating_add(1),
+                KeyCode::Home => *row = 0,
+                KeyCode::End => *row = usize::MAX,
+                _ => {}
+            }
+            return false;
+        }
         if let Some(selection) = self.release_confirmation.take() {
             match key {
                 KeyCode::Enter if plain_press => {
@@ -1286,17 +1401,14 @@ impl App {
             Some(Edit::ExportLog(mut path)) => {
                 match key {
                     KeyCode::Esc => return false,
-                    KeyCode::Enter if !path.is_empty() => match self.export_log(&path) {
+                    KeyCode::Enter if !path.text().is_empty() => match self.export_log(path.text())
+                    {
                         Ok(()) => return false,
                         Err(error) => self.error(format!("Event log export failed: {error}")),
                     },
-                    KeyCode::Char(character) if path.len() < 4096 && !character.is_control() => {
-                        path.push(character);
+                    key => {
+                        path.key(key, 4096);
                     }
-                    KeyCode::Backspace => {
-                        path.pop();
-                    }
-                    _ => {}
                 }
                 self.edit = Some(Edit::ExportLog(path));
                 return false;
@@ -1304,7 +1416,7 @@ impl App {
             Some(Edit::Input(mut text)) => {
                 match key {
                     KeyCode::Esc => {}
-                    KeyCode::Enter => match self.stage(&text) {
+                    KeyCode::Enter => match self.stage(text.text()) {
                         Ok(drafts) => self.edit = Some(Edit::Confirm(drafts)),
                         Err(error) => {
                             self.error(error);
@@ -1312,13 +1424,7 @@ impl App {
                         }
                     },
                     key => {
-                        match key {
-                            KeyCode::Char(character) if text.len() < 256 => text.push(character),
-                            KeyCode::Backspace => {
-                                text.pop();
-                            }
-                            _ => {}
-                        }
+                        text.key(key, 256);
                         self.edit = Some(Edit::Input(text));
                     }
                 }
@@ -1338,7 +1444,7 @@ impl App {
             }
             Some(Edit::Confirm(submission)) => {
                 match key {
-                    KeyCode::Char('y') => self.confirm(submission),
+                    KeyCode::Char('y') if plain_press => self.confirm(submission),
                     KeyCode::Esc | KeyCode::Char('n') => self.restore_drafts(submission),
                     _ => self.edit = Some(Edit::Confirm(submission)),
                 }
@@ -1358,27 +1464,30 @@ impl App {
             },
             None => {}
         }
+        if matches!(key, KeyCode::Tab | KeyCode::BackTab)
+            && !self.workspace.searching()
+            && !self.editing_settings()
+        {
+            self.cycle_focus(panels, key == KeyCode::BackTab);
+            return false;
+        }
         if self.workspace.focused && (key != KeyCode::Char('q') || self.workspace.searching()) {
             if let Some(action) = self.workspace.key(key) {
-                if matches!(
-                    action,
-                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
-                ) {
-                    self.workspace.leave();
-                }
                 crate::workspace::apply(self, action);
             }
             return false;
         }
-        if match self.page {
-            Page::Mirrors => self.mirror_settings_key(key),
-            Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
-            Page::Wfs => self.wfs.settings_key(key),
-            _ => false,
-        } {
+        if self.settings_focused()
+            && match self.page {
+                Page::Mirrors => self.mirror_settings_key(key),
+                Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
+                Page::Wfs => self.wfs.settings_key(key),
+                _ => false,
+            }
+        {
             return false;
         }
-        if self.page == Page::Transaction && self.transaction_key(key) {
+        if self.page == Page::Transaction && self.transaction_key(key, plain_press) {
             return false;
         }
         match key {
@@ -1401,17 +1510,26 @@ impl App {
             key if self.page == Page::RequestHistory
                 && self.history.key(self.rtc.snapshot_ref(), key) => {}
             KeyCode::Char('d') => self.disconnect(),
+            KeyCode::Esc if self.settings_open() => {
+                self.focus_settings();
+                self.toggle_settings();
+            }
             KeyCode::Char('s') if self.has_panel_settings() => self.toggle_settings(),
             KeyCode::Char('h') => self.workspace.toggle(),
             KeyCode::F(2) => self.workspace.toggle_focus(),
             KeyCode::Char('a') => self.show_page(Page::Transaction),
-            KeyCode::Char('S') => self.session_control(SessionControl::Start),
-            KeyCode::Char('T') => self.session_control(SessionControl::Stop),
-            KeyCode::Char('R') => self.session_control(SessionControl::Reset),
-            KeyCode::Char('s') if self.page == Page::Sessions => {
-                self.session_control(SessionControl::Refresh)
+            KeyCode::Char(key)
+                if press
+                    && self.page == Page::Sessions
+                    && let Some(control) = SessionControl::ALL
+                        .into_iter()
+                        .find(|&control| Self::session_shortcut(control).starts_with(key)) =>
+            {
+                self.session_control(control);
             }
-            KeyCode::Char('s') if self.selected.is_some() && !self.busy() => {
+            KeyCode::Char('s')
+                if self.page != Page::Sessions && self.selected.is_some() && !self.busy() =>
+            {
                 if let Err(error) = self.submit(RtcCommand::Status) {
                     self.error(error);
                 }
@@ -1419,7 +1537,7 @@ impl App {
             KeyCode::Char('e') if self.target.is_some() && self.write.is_none() && !self.busy() => {
                 if self.matches() {
                     self.status.clear();
-                    self.edit = Some(Edit::Input(String::new()));
+                    self.edit = Some(Edit::Input(TextInput::default()));
                 } else {
                     self.error(
                         "Attach to the configured RTC and wait for its status and graph.".into(),
@@ -1439,7 +1557,9 @@ impl App {
                 self.loop_row =
                     (self.loop_row + 1).min(self.correction_loops().len().saturating_sub(1));
             }
-            KeyCode::Char(key @ ('o' | 'l' | 'v' | 'x')) if self.page == Page::Sessions => {
+            KeyCode::Char(key @ ('o' | 'l' | 'v' | 'x'))
+                if self.page == Page::Sessions && plain_press =>
+            {
                 self.loop_key(key);
             }
             KeyCode::Char('u') if self.page == Page::Sessions && plain_press => {
@@ -1449,8 +1569,16 @@ impl App {
                 self.mirrors.toggle_correction_roles()
             }
             KeyCode::Char('p') if plain_press => self.toggle_panel_pin(),
-            KeyCode::Up | KeyCode::Down if self.page == Page::Mirrors => {
-                self.mirrors.select_actuator(key == KeyCode::Down);
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                if self.page == Page::Mirrors =>
+            {
+                let panel = self.mirrors.selected();
+                if let Some(sample) = self.mirrors.sample(panel)
+                    && let Some(index) =
+                        list_row(self.mirrors.actuator(panel), sample.values.len(), key)
+                {
+                    self.mirrors.set_actuator(panel, index);
+                }
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Char('v') if self.page == Page::Wfs => self.wfs.toggle_view(),
@@ -1464,30 +1592,29 @@ impl App {
             KeyCode::Left | KeyCode::Right if self.page == Page::Wfs => {
                 self.wfs.move_sensor(key == KeyCode::Right);
             }
-            KeyCode::Up | KeyCode::Down if self.page == Page::Wfs => {
-                self.wfs.move_row(key == KeyCode::Down);
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                if self.page == Page::Wfs =>
+            {
+                self.wfs.navigate_rows(key);
             }
-            KeyCode::Tab => {
-                self.show_page(match self.page {
-                    Page::Sessions => Page::Transaction,
-                    Page::Transaction => Page::Mirrors,
-                    Page::Mirrors if self.measurements.has_plots() => Page::Measurements,
-                    Page::Mirrors | Page::Measurements if self.wfs.has_sensors() => Page::Wfs,
-                    Page::Mirrors | Page::Measurements | Page::Wfs => Page::Graph,
-                    Page::Graph | Page::EventLog | Page::RequestHistory => Page::Sessions,
-                });
+            KeyCode::Home | KeyCode::End if self.page == Page::Measurements => {
+                let index = list_row(
+                    self.measurements.selected,
+                    self.measurements.views().len(),
+                    key,
+                )
+                .unwrap_or_default();
+                self.measurements.select(index);
             }
-            KeyCode::Up | KeyCode::Down if matches!(self.page, Page::Sessions | Page::Graph) => {
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                if matches!(self.page, Page::Sessions | Page::Graph) =>
+            {
                 let (row, count) = if self.page == Page::Sessions {
                     (&mut self.session_row, self.entries.len())
                 } else {
                     (&mut self.node_row, self.graph.snapshot().nodes.len())
                 };
-                *row = if key == KeyCode::Up {
-                    row.saturating_sub(1)
-                } else {
-                    (*row + 1).min(count.saturating_sub(1))
-                };
+                *row = list_row(*row, count, key).unwrap_or(*row);
             }
             _ => {}
         }

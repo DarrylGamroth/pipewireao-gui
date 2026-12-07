@@ -304,7 +304,7 @@ impl Settings {
                 _ => self.0.begin_edit(row, ()),
             },
             Some(Action::Apply(edit)) => {
-                if let Err(error) = apply(settings, edit.field, edit.text.trim()) {
+                if let Err(error) = apply(settings, edit.field, edit.text.text().trim()) {
                     self.0.reject(edit, error);
                 }
             }

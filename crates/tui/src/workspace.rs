@@ -14,7 +14,10 @@ use ratatui::{
 };
 use tui_tree_widget::{Tree, TreeItem, TreeState};
 
-use crate::app::{App, Page};
+use crate::{
+    app::{App, Page},
+    text_input::TextInput,
+};
 
 const SIDEBAR_WIDTH: u16 = 30;
 const MIN_CONTENT_WIDTH: u16 = 64;
@@ -40,6 +43,11 @@ pub enum Panel {
 
 impl Panel {
     pub fn focus(self, app: &mut App) {
+        app.focus_content();
+        self.reveal(app);
+    }
+
+    fn reveal(self, app: &mut App) {
         match self {
             Self::Session => app.show_page(Page::Sessions),
             Self::Transaction => app.show_page(Page::Transaction),
@@ -67,12 +75,13 @@ pub struct Workspace {
     compact: bool,
     pub focused: bool,
     query: String,
-    searching: Option<String>,
+    searching: Option<TextInput>,
     tree: TreeState<Item>,
     search_tree: TreeState<Item>,
     initialized: bool,
     visibility: HashMap<PanelTab, bool>,
     pins: Vec<Panel>,
+    retained_tiles: Vec<Panel>,
 }
 
 impl Default for Workspace {
@@ -88,6 +97,7 @@ impl Default for Workspace {
             initialized: false,
             visibility: HashMap::new(),
             pins: Vec::new(),
+            retained_tiles: Vec::new(),
         }
     }
 }
@@ -99,6 +109,7 @@ impl Workspace {
 
     pub fn unpin(&mut self, panel: Panel) {
         self.pins.retain(|&pin| pin != panel);
+        self.retained_tiles.retain(|&tile| tile != panel);
     }
 
     pub fn toggle_pin(&mut self, panel: Panel) {
@@ -109,12 +120,20 @@ impl Workspace {
         }
     }
 
+    pub fn clear_retained_tiles(&mut self) {
+        self.retained_tiles.clear();
+    }
+
     pub fn resize(&mut self, width: u16) {
         self.compact = width < SIDEBAR_WIDTH + MIN_CONTENT_WIDTH;
     }
 
     pub fn visible(&self) -> bool {
         self.shown && (!self.compact || self.focused)
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
     }
 
     pub fn toggle(&mut self) {
@@ -142,8 +161,12 @@ impl Workspace {
         }
     }
 
+    fn query(&self) -> &str {
+        self.searching.as_ref().map_or(&self.query, TextInput::text)
+    }
+
     fn tree(&mut self) -> &mut TreeState<Item> {
-        if self.query.trim().is_empty() {
+        if self.query().trim().is_empty() {
             &mut self.tree
         } else {
             &mut self.search_tree
@@ -162,35 +185,39 @@ impl Workspace {
     }
 
     pub fn key(&mut self, key: KeyCode) -> Option<Action<PanelTab>> {
-        if let Some(previous) = &self.searching {
+        if let Some(input) = &mut self.searching {
             match key {
-                KeyCode::Enter => self.searching = None,
+                KeyCode::Enter => {
+                    self.query = input.text().to_owned();
+                    self.searching = None;
+                }
                 KeyCode::Esc => {
-                    self.query = previous.clone();
                     self.searching = None;
                     self.search_tree = TreeState::default();
                 }
-                KeyCode::Backspace => {
-                    self.query.pop();
-                    self.search_tree = TreeState::default();
+                key => {
+                    if input.key(key, 160) {
+                        self.search_tree = TreeState::default();
+                    }
                 }
-                KeyCode::Char(character) if self.query.len() < 160 => {
-                    self.query.push(character);
-                    self.search_tree = TreeState::default();
-                }
-                _ => {}
             }
             return None;
         }
         match key {
             KeyCode::Char('h') => self.toggle(),
             KeyCode::Esc | KeyCode::Tab | KeyCode::F(2) => self.leave(),
-            KeyCode::Char('/') => self.searching = Some(self.query.clone()),
+            KeyCode::Char('/') => self.searching = Some(self.query.clone().into()),
             KeyCode::Up => {
                 self.tree().key_up();
             }
             KeyCode::Down => {
                 self.tree().key_down();
+            }
+            KeyCode::Home => {
+                self.tree().select_first();
+            }
+            KeyCode::End => {
+                self.tree().select_last();
             }
             KeyCode::Left => {
                 self.tree().key_left();
@@ -221,7 +248,7 @@ impl Workspace {
     ) -> Option<Action<PanelTab>> {
         self.focused = true;
         if search.contains(position) {
-            self.searching = Some(self.query.clone());
+            self.searching = Some(self.query.clone().into());
         } else if let Some(path) = self.tree().rendered_at(position).map(<[_]>::to_vec) {
             self.tree().select(path.clone());
             if let Some(Item::Panel(panel)) = path.last() {
@@ -265,23 +292,27 @@ impl Workspace {
         let [search, list] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
-        let prompt = if self.query.is_empty() && !self.searching() {
-            "/ Search panels and bindings".to_owned()
+        if let Some(input) = &self.searching {
+            input.draw(frame, search, "Search  ", Style::new());
         } else {
-            format!(
-                "{}{}",
-                if self.searching() { "Search  " } else { "/ " },
-                self.query
-            )
-        };
-        frame.render_widget(Line::raw(prompt), search);
+            let prompt = if self.query.is_empty() {
+                "/ Search panels and bindings".to_owned()
+            } else {
+                format!("/ {}", self.query)
+            };
+            frame.render_widget(Line::raw(prompt), search);
+        }
 
         self.visibility.clear();
+        let query = self
+            .searching
+            .as_ref()
+            .map_or(self.query.as_str(), TextInput::text);
         let mut items = Vec::new();
         for group in groups {
             if let Some(item) = tree_item(
                 group,
-                &self.query,
+                query,
                 "",
                 active,
                 can_toggle,
@@ -297,7 +328,7 @@ impl Workspace {
             frame.render_widget(Line::raw("No matching panels"), list);
             return search;
         }
-        if self.query.trim().is_empty() {
+        if self.query().trim().is_empty() {
             if !self.initialized {
                 self.initialized = true;
                 open_groups(&items, &[], &mut self.tree);
@@ -306,13 +337,13 @@ impl Workspace {
             open_groups(&items, &[], &mut self.search_tree);
             let exact = groups
                 .iter()
-                .find_map(|group| exact_title(group, self.query.trim()))
+                .find_map(|group| exact_title(group, self.query().trim()))
                 .and_then(|id| panel_path(&items, id));
             if let Some(path) = exact.or_else(|| first_panel(&items)) {
                 self.search_tree.select(path);
             }
         }
-        let follow_active = !self.focused && self.query.trim().is_empty();
+        let follow_active = !self.focused && self.query().trim().is_empty();
         let tree = self.tree();
         if follow_active || tree.selected().is_empty() {
             if let Some(path) = panel_path(&items, active).filter(|path| {
@@ -515,24 +546,45 @@ pub fn focused_panel(app: &App) -> Option<Panel> {
     }
 }
 
+pub fn focus_tile(app: &mut App, panel: Panel, tiles: impl IntoIterator<Item = Panel>) {
+    if focused_panel(app) == Some(panel) {
+        app.focus_content();
+        return;
+    }
+    let mut retained = std::mem::take(&mut app.workspace.retained_tiles);
+    for tile in tiles {
+        if !retained.contains(&tile) {
+            retained.push(tile);
+        }
+    }
+    panel.focus(app);
+    app.workspace.retained_tiles = retained;
+}
+
 pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
-    let focused = focused_panel(app);
     let charts = (0..app.measurements.views().len())
         .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
-        .map(Panel::Chart)
-        .filter(|panel| !app.workspace.pinned(*panel));
-    let pins = app.workspace.pins.iter().copied().filter(|pin| match *pin {
-        Panel::Mirror(index) => index < app.mirrors.panel_count(),
-        Panel::Wfs(index) => app.wfs.has_sensor(index),
-        Panel::Chart(index) => app.measurements.panel_open(index),
-        _ => true,
-    });
-    let mut panels: Vec<_> = focused
+        .map(Panel::Chart);
+    let candidates = focused_panel(app)
         .into_iter()
-        .chain(pins.filter(|pin| Some(*pin) != focused))
-        .chain(charts.filter(|chart| Some(*chart) != focused))
-        .take(slots)
-        .collect();
+        .chain(app.workspace.retained_tiles.iter().copied())
+        .chain(app.workspace.pins.iter().copied())
+        .chain(charts);
+    let mut panels = Vec::new();
+    for panel in candidates {
+        if panels.len() == slots {
+            break;
+        }
+        let valid = match panel {
+            Panel::Mirror(index) => index < app.mirrors.panel_count(),
+            Panel::Wfs(index) => app.wfs.has_sensor(index),
+            Panel::Chart(index) => app.measurements.panel_open(index),
+            _ => true,
+        };
+        if valid && !panels.contains(&panel) {
+            panels.push(panel);
+        }
+    }
     panels.sort_unstable();
     panels
 }
@@ -546,13 +598,16 @@ pub fn pinned_tabs(app: &App) -> HashSet<PanelTab> {
 }
 
 pub fn apply(app: &mut App, action: Action<PanelTab>) {
+    if matches!(action, Action::Reveal(_)) {
+        app.focus_content();
+    }
     let (id, visible) = match action {
         Action::Reveal(id) | Action::SetVisibility(id, true) => (id, true),
         Action::SetVisibility(id, false) => (id, false),
     };
     if let Some(index) = app.mirrors.panel_index(&id) {
         if visible {
-            Panel::Mirror(index).focus(app);
+            Panel::Mirror(index).reveal(app);
         } else {
             app.workspace.unpin(Panel::Mirror(index));
             app.mirrors.hide_panel(index);
@@ -583,12 +638,12 @@ pub fn apply(app: &mut App, action: Action<PanelTab>) {
             {
                 app.measurements.set_open(index, visible);
                 if visible {
-                    Panel::Chart(index).focus(app);
+                    Panel::Chart(index).reveal(app);
                 } else {
                     app.workspace.unpin(Panel::Chart(index));
                 }
             } else if let Some(index) = app.wfs.sensor_index(&id) {
-                Panel::Wfs(index).focus(app);
+                Panel::Wfs(index).reveal(app);
             }
         }
         _ => {}

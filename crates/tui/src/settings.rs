@@ -11,6 +11,8 @@ use ratatui::{
 };
 use tui_tree_widget::{Tree, TreeItem, TreeState};
 
+use crate::text_input::TextInput;
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Item<G, F> {
     Section(G),
@@ -108,12 +110,12 @@ pub struct Edit<F, T> {
     pub field: F,
     pub token: T,
     label: String,
-    unchanged: bool,
-    pub text: String,
+    changed: bool,
+    pub text: TextInput,
 }
 
 enum Input<F, T> {
-    Search(String),
+    Search(TextInput),
     Edit(Edit<F, T>),
 }
 
@@ -162,6 +164,8 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
                     | KeyCode::Left
                     | KeyCode::Right
                     | KeyCode::Enter
+                    | KeyCode::Home
+                    | KeyCode::End
                     | KeyCode::Char('/')
             )
     }
@@ -187,12 +191,14 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
     }
 
     pub fn begin_edit(&mut self, row: Row<F>, token: T) {
+        let mut text = TextInput::from(row.value);
+        text.select_all();
         self.input = Some(Input::Edit(Edit {
             field: row.field,
             label: row.label,
             token,
-            unchanged: true,
-            text: row.value,
+            changed: false,
+            text,
         }));
     }
 
@@ -251,37 +257,32 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
                     self.error = None;
                 }
                 KeyCode::Enter => match self.input.take().expect("settings input active") {
-                    Input::Search(text) => self.search(&text, sections()),
-                    Input::Edit(edit) if !edit.unchanged => return Some(Action::Apply(edit)),
+                    Input::Search(text) => self.search(text.text(), sections()),
+                    Input::Edit(edit) if edit.changed => return Some(Action::Apply(edit)),
                     Input::Edit(_) => {}
                 },
-                KeyCode::Backspace | KeyCode::Char(_) => {
-                    let (text, replace) = match input {
-                        Input::Search(text) => (text, false),
-                        Input::Edit(edit) => (&mut edit.text, std::mem::take(&mut edit.unchanged)),
-                    };
-                    if replace {
-                        text.clear();
-                    } else if key == KeyCode::Backspace {
-                        text.pop();
+                key => match input {
+                    Input::Search(text) => {
+                        text.key(key, 160);
                     }
-                    if let KeyCode::Char(character) = key
-                        && text.len() < 160
-                    {
-                        text.push(character);
-                    }
-                }
-                _ => {}
+                    Input::Edit(edit) => edit.changed |= edit.text.key(key, 160),
+                },
             }
             return None;
         }
         match key {
-            KeyCode::Char('/') => self.input = Some(Input::Search(self.query.clone())),
+            KeyCode::Char('/') => self.input = Some(Input::Search(self.query.clone().into())),
             KeyCode::Up => {
                 self.tree().key_up();
             }
             KeyCode::Down => {
                 self.tree().key_down();
+            }
+            KeyCode::Home => {
+                self.tree().select_first();
+            }
+            KeyCode::End => {
+                self.tree().select_last();
             }
             KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
                 if let Some(Item::Field(field)) = self.tree().selected().last().copied() {
@@ -345,20 +346,23 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
             }),
         ])
         .areas(inner);
-        let instruction = match &self.input {
-            Some(Input::Search(text)) => Line::raw(format!("Search settings  {text}")),
-            Some(Input::Edit(edit)) => Line::from(vec![
-                Span::raw(format!("{}  ", edit.label)),
-                Span::raw(edit.text.as_str()).style(if edit.unchanged {
-                    Style::new().reversed()
+        match &self.input {
+            Some(Input::Search(text)) => {
+                text.draw(frame, search, "Search settings  ", Style::new())
+            }
+            Some(Input::Edit(edit)) => {
+                edit.text
+                    .draw(frame, search, &format!("{}  ", edit.label), Style::new())
+            }
+            None => {
+                let prompt = if self.query.is_empty() {
+                    "/ Search settings".to_owned()
                 } else {
-                    Style::new()
-                }),
-            ]),
-            None if self.query.is_empty() => Line::raw("/ Search settings"),
-            None => Line::raw(format!("/ Search settings  {}", self.query)),
-        };
-        frame.render_widget(instruction, search);
+                    format!("/ Search settings  {}", self.query)
+                };
+                frame.render_widget(Line::raw(prompt), search);
+            }
+        }
         let label = Span::raw(status);
         let label = if self.error.is_some() {
             label.light_red()

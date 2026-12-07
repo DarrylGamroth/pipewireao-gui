@@ -123,3 +123,20 @@ The review used synthetic data and private test runtimes. The report is the only
 | Targeted defect checks | REV-01 reproduced twice on the reviewed code and passed twice with the isolated lookup change. Production reader, UI and encoder probes reproduced REV-08 through REV-10 and the reader-side condition for REV-07. |
 
 The review did not issue commands to an operational RTC or qualify hardware, real-time performance, or every deployment configuration. Line coverage was not remeasured for this report. The workspace test count and the CI coverage threshold measure different things.
+
+## TUI keyboard navigation review
+
+Reviewed the terminal input paths at `2900438` against the actions offered
+by the Workspace, panel toolbars, and Settings.
+
+| Finding | Confirmed behavior | Resolution and regression check |
+| --- | --- | --- |
+| TUI-KEY-01 | Tab switched between page types. It could skip visible pinned panels, and Shift+Tab had no reverse action. | Tab follows the painted tiles and Settings in both directions. The workspace focus test visits pinned and unpinned panels and checks that reversing keeps the original tile reachable. |
+| TUI-KEY-02 | Available RTC lifecycle commands had keyboard handlers but were missing from the visible shortcut hints. | F1 lists the current commands even when the footer is truncated. The RTC fixture checks Start, Stop, Reset, and Refresh through the keyboard and verifies that modified keys and keys pressed in Help do not send them. |
+| TUI-KEY-03 | Searches, proposed values, and file paths each implemented their own append-only editing. | A shared editor moves the cursor and edits text in place. Tests cover UTF-8 boundaries, correcting a Workspace search, inline transaction editing, FITS selection and import, and Event log export. |
+| TUI-KEY-04 | List navigation and choice editing varied by panel. | Home and End move to list boundaries. Arrows navigate tree rows and select adjacent choices. The existing fixtures cover WFS readouts, DM shape controls, chart Settings, request history, and log scrolling. |
+
+RTC mutations, release confirmation, scalar submissions, DM shape commands,
+and artifact registration were exercised against simulated owners. The live
+terminal check used Classic for attachment, panel navigation, Settings,
+request history and log export.

@@ -205,6 +205,54 @@ fn status_reply(peer: &TestRtcPeer, state: RtcState) {
 }
 
 #[test]
+fn keyboard_help_lists_available_rtc_commands_and_captures_keystrokes() {
+    for (state, key, command, label) in [
+        (RtcState::Ready, 'S', RtcCommand::SessionStart, "Start"),
+        (RtcState::Running, 'T', RtcCommand::SessionStop, "Stop"),
+        (RtcState::Ready, 'R', RtcCommand::Reset, "Reset"),
+        (RtcState::Running, 's', RtcCommand::Status, "Refresh"),
+    ] {
+        let (mut app, peer) = app();
+        app.target = None;
+        app.submit(RtcCommand::Status).unwrap();
+        status_reply(&peer, state);
+        app.poll();
+
+        let modifiers = if key.is_ascii_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        app.key(KeyCode::F(1));
+        let mut terminal = Terminal::new(TestBackend::new(76, 28)).unwrap();
+        let output: String = terminal
+            .draw(|frame| {
+                crate::view::draw(frame, &mut app);
+            })
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(output.contains("Keyboard shortcuts"));
+        assert!(output.contains(&format!("[{key}]  {label}")));
+        app.key_event(KeyEvent::new(KeyCode::Char(key), modifiers));
+        assert!(peer.take_request().is_none());
+        app.key(KeyCode::Esc);
+        app.key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(app.selected.is_some());
+        app.key_event(KeyEvent::new(
+            KeyCode::Char(key),
+            modifiers | KeyModifiers::ALT,
+        ));
+        assert!(peer.take_request().is_none());
+        app.key_event(KeyEvent::new(KeyCode::Char(key), modifiers));
+        assert_eq!(peer.take_request().unwrap().command, command);
+    }
+}
+
+#[test]
 fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -592,7 +640,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     assert!(matches!(app.edit, Some(Edit::TransactionTarget(0))));
     app.key(KeyCode::Enter);
     app.key(KeyCode::Enter);
-    assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text == "2"));
+    assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text.text() == "2"));
     app.key(KeyCode::Enter);
     assert!(!app.transaction_has_drafts());
     assert!(app.transaction_rows().is_empty());
@@ -1184,6 +1232,18 @@ fn correction_loop_reconcile_key_cannot_release_the_qualified_hold() {
     assert!(!app.confirming_release());
     app.key_event(press(KeyCode::Enter));
     assert!(peer.take_request().is_none(), "Esc cancels release");
+    for (key, modifiers) in [
+        (KeyCode::Esc, KeyModifiers::CONTROL),
+        (KeyCode::Left, KeyModifiers::ALT),
+        (KeyCode::F(1), KeyModifiers::NONE),
+    ] {
+        app.key_event(press(release));
+        app.key_event(KeyEvent::new(key, modifiers));
+        assert!(!app.confirming_release());
+        app.key_event(press(KeyCode::Enter));
+        assert!(peer.take_request().is_none(), "{key:?} cancels release");
+    }
+    app.key_event(press(KeyCode::Esc));
     app.key_event(press(release));
     app.key_event(press(KeyCode::Char('a')));
     app.key_event(press(KeyCode::Char('c')));
@@ -1619,6 +1679,7 @@ fn terminal_settings_require_an_explicit_offset_write_and_owner_readback() {
     assert!(screen.contains("Test mirror · Shape control"));
     assert!(screen.contains("Settings · Test mirror"));
     assert!(screen.contains("Shape contributions"));
+    app.key(KeyCode::Char('s'));
     app.key(KeyCode::Char('/'));
     for character in "piston".chars() {
         app.key(KeyCode::Char(character));
@@ -1762,7 +1823,6 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
 
 #[test]
 fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts() {
-    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use pipewireao_gui::artifact::{ArrayLayout, ParameterBinding};
     use pipewireao_gui_native::configuration_service::ConfigurationService;
     use serde_json::{Value, json};
@@ -1946,58 +2006,30 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
             })
         });
         if import {
-            let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
-            let mut click = |app: &mut App, label: &str| {
-                let mut targets = crate::mouse::MouseTargets::default();
-                let frame = terminal
-                    .draw(|frame| targets = crate::view::draw(frame, app))
-                    .unwrap();
-                let (column, row) = frame
-                    .buffer
-                    .content
-                    .chunks(120)
-                    .enumerate()
-                    .find_map(|(index, cells)| {
-                        let line = cells.iter().map(|cell| cell.symbol()).collect::<String>();
-                        line.find(label)
-                            .map(|offset| (line[..offset].chars().count() as u16, index as u16))
-                    })
-                    .unwrap_or_else(|| panic!("missing {label}"));
-                assert!(
-                    targets.handle(
-                        app,
-                        MouseEvent {
-                            kind: MouseEventKind::Down(MouseButton::Left),
-                            column,
-                            row,
-                            modifiers: KeyModifiers::empty(),
-                        }
-                    ),
-                    "{label}"
-                );
-            };
-            click(&mut app, "[Import FITS]");
-            click(&mut app, "[Catalog]");
+            app.key(KeyCode::Char('i'));
+            app.key(KeyCode::Esc);
             assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
             app.key(KeyCode::Char('i'));
-            click(&mut app, "[Enter path]");
+            app.key(KeyCode::Char('p'));
             for ch in directory.path().to_str().unwrap().chars() {
                 app.key(KeyCode::Char(ch));
             }
             app.key(KeyCode::Enter);
-            click(&mut app, "invalid.fits");
+            app.key(KeyCode::End);
+            app.key(KeyCode::Enter);
             poll_until(&mut app, |app| {
                 !app.status.is_empty()
                     && matches!(&app.edit, Some(Edit::Artifact(picker))
                     if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
             });
-            click(&mut app, "calibration.fits");
+            app.key(KeyCode::Home);
+            app.key(KeyCode::Enter);
             poll_until(&mut app, |app| {
                 matches!(&app.edit, Some(Edit::Artifact(picker))
                     if matches!(picker.import_view(), Some(ArtifactImportView::Hdu(_, datasets))
                         if datasets.len() == 1 && datasets[0].index == 1))
             });
-            click(&mut app, "2  CALIBRATION  (1)");
+            app.key(KeyCode::Enter);
         } else {
             app.key(KeyCode::Enter);
         }

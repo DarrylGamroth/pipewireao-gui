@@ -30,9 +30,15 @@ To inspect live deformable mirrors, pass the same view configuration you use
 in the GUI after `-- --view-config`. Open a mirror panel from **Workspace** or
 press `m` to open **Mirrors**.
 
+Press `F1` anywhere for the current keyboard shortcuts. Press Esc or `F1` to
+return. Tab and Shift+Tab move focus through Workspace, the visible panels,
+and the focused panel's open Settings. Use the arrow keys to move within a
+pane, Home or End to jump to either end of a list, and Enter to activate the
+selection.
+
 The **Workspace** shows the configured panels with their authored groups.
 Press `h` or click **Workspace** to show or hide it. Press `F2` to move
-keyboard focus between Workspace and the panel. Use `/` to search panel
+directly between Workspace and the panel. Use `/` to search panel
 names and bindings, Enter to accept the search, and Enter again to open
 the selected panel. Use the arrow keys to navigate and Space or the checkbox
 to show or hide a chart or mirror panel. On a narrow terminal, Workspace
@@ -80,7 +86,9 @@ Open **Metadata** for the latest observed sample. Shape control shows
 configured node and media names, including when sample data is unavailable.
 
 Enter opens a numeric editor with its current value selected. Type to replace
-it and press Enter to apply. Esc cancels text entry or closes Settings. For
+it or use Left, Right, Home, End, Backspace and Delete to edit it in place.
+These editing keys also work in searches, transaction values and file paths.
+Press Enter to apply. Esc cancels text entry or closes Settings. For
 shape edits, the pane confirms the change after both the RTC reply and the
 observed offset.
 
@@ -120,7 +128,8 @@ End returns to the latest entries. Use **Export log…** or `e` and enter a
 destination path to save the retained history as text.
 
 Open **RTC > Session** for **Start**, **Stop**, **Reset**, and **Refresh**.
-The RTC's reported state determines which actions are available.
+Use Shift+S, Shift+T, Shift+R, or `s` respectively. The RTC's reported state
+determines which actions are available. `F1` lists the available actions.
 
 Open **RTC > Transaction** to stage scalar values and artifacts. Use the
 left and right arrows to select a graph. In the last row, choose **Select target**
@@ -142,7 +151,8 @@ scalar operation first, then the selected artifacts in staging order. Each
 operation waits for the previous acknowledgement. The sequence stops on a
 failure or unknown outcome. After acknowledgement the TUI reads back scalar
 values. **Reload values** refreshes the observed column and **Discard
-transaction** clears the proposed changes.
+transaction** clears the proposed changes. Press `s` to reload values or
+Delete to discard the transaction when the table has focus.
 
 To open a single scalar edit directly with `e`, pass its graph and property
 when starting the TUI.

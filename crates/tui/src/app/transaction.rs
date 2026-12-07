@@ -32,9 +32,8 @@ enum Proposal {
 #[derive(Clone)]
 pub struct TransactionInput {
     proposal: RtcScalarProposal,
-    replace: bool,
     staged: bool,
-    pub text: String,
+    pub text: crate::text_input::TextInput,
 }
 
 impl TransactionInput {
@@ -46,7 +45,7 @@ impl TransactionInput {
         if !matches!(self.proposal.observed, RtcScalar::Bool(_)) {
             return false;
         }
-        self.text = (self.text == "false").to_string();
+        self.text = (self.text.text() == "false").to_string().into();
         true
     }
 }
@@ -296,13 +295,7 @@ impl App {
             KeyCode::Esc => {}
             KeyCode::Enter => self.select_transaction_target(row),
             key => {
-                let row = match key {
-                    KeyCode::Up => row.saturating_sub(1),
-                    KeyCode::Down => {
-                        (row + 1).min(self.transaction_targets().len().saturating_sub(1))
-                    }
-                    _ => row,
-                };
+                let row = list_row(row, self.transaction_targets().len(), key).unwrap_or(row);
                 self.edit = Some(Edit::TransactionTarget(row));
             }
         }
@@ -334,11 +327,11 @@ impl App {
             RtcScalarProposal::new(graph, row.key, controls, self.rtc.snapshot_ref()).ok()?;
         Some(TransactionInput {
             proposal,
-            replace: true,
             staged,
             text: row
                 .proposed
-                .map_or_else(|| row.observed.value_text(), value_text),
+                .map_or_else(|| row.observed.value_text(), value_text)
+                .into(),
         })
     }
 
@@ -375,7 +368,7 @@ impl App {
                 self.error(error);
             }
         } else {
-            input.replace = true;
+            input.text.select_all();
             self.edit = Some(Edit::Property(input));
         }
     }
@@ -416,9 +409,9 @@ impl App {
                     .as_ref()
                     .map_or_else(|| "Unobserved".into(), ControlRow::observed_text);
                 let proposed = if matches!(input.proposal.observed, RtcScalar::Bool(_)) {
-                    checkbox(input.text == "true").into()
+                    checkbox(input.text.text() == "true").into()
                 } else {
-                    input.text.clone()
+                    input.text.text().to_owned()
                 };
                 Some([label, observed, proposed])
             }
@@ -787,7 +780,7 @@ impl App {
         let rtc = self.rtc.snapshot_ref();
         input.proposal.validate(&graph, controls, rtc)?;
         drafts.reconcile(&graph, controls, rtc, matches);
-        drafts.stage_text(&input.proposal.key, &input.text, controls, rtc)
+        drafts.stage_text(&input.proposal.key, input.text.text(), controls, rtc)
     }
 
     pub(super) fn transaction_input(&mut self, mut input: TransactionInput, key: KeyCode) {
@@ -800,18 +793,9 @@ impl App {
                 }
                 Err(error) => self.error(error),
             },
-            KeyCode::Char(ch) if input.replace || input.text.len() < 256 => {
-                if input.replace {
-                    input.text.clear();
-                    input.replace = false;
-                }
-                input.text.push(ch);
+            key => {
+                input.text.key(key, 256);
             }
-            KeyCode::Backspace => {
-                input.replace = false;
-                input.text.pop();
-            }
-            _ => {}
         }
         self.edit = Some(Edit::Property(input));
     }
@@ -829,13 +813,13 @@ impl App {
         }
     }
 
-    pub(super) fn transaction_key(&mut self, key: KeyCode) -> bool {
+    pub(super) fn transaction_key(&mut self, key: KeyCode, plain_press: bool) -> bool {
         match key {
             KeyCode::Left | KeyCode::Right => self.switch_transaction_graph(key == KeyCode::Right),
-            KeyCode::Up => self.transaction.row = self.transaction.row.saturating_sub(1),
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+                let row = self.transaction.row;
                 self.transaction.row =
-                    (self.transaction.row + 1).min(self.transaction_rows().len());
+                    list_row(row, self.transaction_rows().len() + 1, key).unwrap_or(row);
             }
             KeyCode::Enter => self.begin_transaction_edit(),
             KeyCode::Char('t') => self.choose_transaction_target(),
@@ -843,7 +827,7 @@ impl App {
             KeyCode::Char('x') => self.remove_transaction_row(self.transaction.row),
             KeyCode::Char('k') => self.keep_transaction_proposals(),
             KeyCode::Char('s') => self.reload_transaction(),
-            KeyCode::Char('u') => self.submit_transaction(),
+            KeyCode::Char('u') if plain_press => self.submit_transaction(),
             KeyCode::Delete => self.discard_transaction(),
             _ => return false,
         }

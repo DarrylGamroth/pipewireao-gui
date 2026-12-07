@@ -5,7 +5,7 @@ use ratatui::layout::{Position, Rect};
 use crate::{
     app::{App, Edit, Page},
     mirror_view::Grid,
-    workspace::Panel,
+    workspace::{Panel, focus_tile},
 };
 
 pub enum Button {
@@ -123,6 +123,9 @@ impl MouseTargets {
     }
 
     fn handle_at(&self, app: &mut App, position: Position, step: Option<bool>) -> bool {
+        if app.shortcut_help.is_some() {
+            return false;
+        }
         if app.edit.is_some() {
             return self.handle_transaction_picker(app, position, step);
         }
@@ -139,19 +142,13 @@ impl MouseTargets {
                     .click(position, self.workspace, self.workspace_search)
             };
             if let Some(action) = action {
-                if matches!(
-                    action,
-                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
-                ) {
-                    app.workspace.leave();
-                }
                 crate::workspace::apply(app, action);
             }
             return true;
         }
         let panel = self.tiles.iter().find(|(_, area)| area.contains(position));
         if let Some(&(panel, _)) = panel {
-            panel.focus(app);
+            focus_tile(app, panel, self.tiles.iter().map(|&(panel, _)| panel));
         }
         if step.is_none()
             && let Some((_, button)) = self
@@ -212,6 +209,7 @@ impl MouseTargets {
             }
         }
         if self.settings.contains(position) {
+            app.focus_settings();
             if let Some(forward) = step {
                 app.key(if forward { KeyCode::Down } else { KeyCode::Up });
                 return true;
