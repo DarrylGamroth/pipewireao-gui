@@ -357,27 +357,28 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
     }
     Panel::Chart(0).focus(&mut app);
     let mut terminal = Terminal::new(TestBackend::new(156, 30)).unwrap();
+    let row_sizes = |mouse: &MouseTargets| {
+        mouse
+            .tiles
+            .chunk_by(|(_, left), (_, right)| left.y == right.y)
+            .map(<[_]>::len)
+            .collect::<Vec<_>>()
+    };
 
-    for (width, height, count, columns) in [
-        (156, 30, 6, 3),
-        (155, 30, 4, 2),
-        (155, 42, 6, 2),
-        (78, 23, 1, 1),
-        (198, 42, 8, 4),
+    for (width, height, rows) in [
+        (156, 30, &[3, 3][..]),
+        (155, 30, &[2, 2]),
+        (155, 42, &[2, 2, 2]),
+        (78, 23, &[1]),
+        (198, 42, &[4, 4]),
+        (424, 125, &[4, 4]),
+        (198, 120, &[3, 3, 2]),
+        (424, 24, &[8]),
     ] {
         terminal.backend_mut().resize(width, height);
         let (_, mouse) = draw(&mut app, &mut terminal);
         let shown: Vec<_> = mouse.tiles.iter().map(|(panel, _)| *panel).collect();
-        assert_eq!(shown.len(), count, "terminal {width} × {height}");
-        assert_eq!(
-            mouse
-                .tiles
-                .iter()
-                .take_while(|(_, cell)| cell.y == mouse.tiles[0].1.y)
-                .count(),
-            columns,
-            "terminal {width} × {height}"
-        );
+        assert_eq!(row_sizes(&mouse), rows, "terminal {width} × {height}");
         assert!(shown.contains(&Panel::Chart(0)));
         assert_eq!(
             shown,
@@ -385,6 +386,11 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
         );
         assert!(pins.iter().all(|&panel| app.workspace.pinned(panel)));
     }
+
+    app.workspace.unpin(Panel::Graph);
+    terminal.backend_mut().resize(198, 120);
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(row_sizes(&mouse), [3, 2, 2]);
 }
 
 #[test]

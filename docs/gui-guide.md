@@ -64,7 +64,8 @@ Press `p` or click **Pin** on any panel to keep it visible as you open other
 panels. A yellow diamond marks a pinned panel in its title and in
 **Workspace**. Click a panel or open it from **Workspace** to give it keyboard
 focus. Press `p` again or click **Unpin** to remove its priority. Hiding a
-panel also clears its pin. The grid adds rows and columns as space allows.
+panel also clears its pin. The grid balances panels across rows and columns
+using the terminal's width and height.
 Pinned panels outside the grid show `[ ] ◆` and return as room opens up.
 
 Select **Shape control** to open its map and settings, then pin it if you want

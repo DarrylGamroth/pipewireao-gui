@@ -36,11 +36,25 @@ pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
     panel_grid(content, app).0
 }
 
-fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize) {
+fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize, usize) {
     let columns = usize::from((area.width / MIN_PANEL_COLUMNS).max(1));
     let rows = usize::from((area.height / MIN_PANEL_ROWS).max(1));
     let slots = if area.is_empty() { 0 } else { columns * rows };
-    (visible_panels(app, slots), columns)
+    (visible_panels(app, slots), columns, rows)
+}
+
+fn panel_rows(area: Rect, panels: usize, max_columns: usize, max_rows: usize) -> usize {
+    let min_rows = panels.div_ceil(max_columns);
+    // A terminal cell is roughly twice as tall as it is wide.
+    let cell_aspect = 2.0;
+    let distortion = |rows: usize| {
+        let width = f64::from(area.width) * rows as f64 / panels as f64;
+        let height = cell_aspect * f64::from(area.height) / rows as f64;
+        width.max(height) / width.min(height)
+    };
+    (min_rows..=max_rows.min(panels))
+        .min_by(|&left, &right| distortion(left).total_cmp(&distortion(right)))
+        .expect("visible panels fit within grid limits")
 }
 
 fn data_regions(area: Rect, app: &App) -> [Rect; 2] {
@@ -166,7 +180,7 @@ impl PanelStyle {
 
 fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
     let [content, sidebar] = data_regions(area, app);
-    let (panels, columns) = panel_grid(content, app);
+    let (panels, max_columns, max_rows) = panel_grid(content, app);
     if app.settings_open() {
         let focused = app.settings_focused();
         mouse.settings = match app.page {
@@ -208,9 +222,15 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
         return;
     }
     let focused = focused_panel(app);
-    let rows =
-        Layout::vertical(vec![Constraint::Fill(1); panels.len().div_ceil(columns)]).split(content);
-    for (panels, row) in panels.chunks(columns).zip(rows.iter().copied()) {
+    let row_count = panel_rows(content, panels.len(), max_columns, max_rows);
+    let rows = Layout::vertical(vec![Constraint::Fill(1); row_count]).split(content);
+    let columns_per_row = panels.len() / row_count;
+    let extra_panels = panels.len() % row_count;
+    let mut remaining = panels.as_slice();
+    for (index, row) in rows.iter().copied().enumerate() {
+        let columns = columns_per_row + usize::from(index < extra_panels);
+        let (panels, rest) = remaining.split_at(columns);
+        remaining = rest;
         let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(row);
         for (&panel, cell) in panels.iter().zip(cells.iter().copied()) {
             mouse.tiles.push((panel, cell));
