@@ -512,7 +512,7 @@ off even in a feature-enabled build. The MCP server is a separate development
 tool; it is not a GUI dependency or an RTC API. Input follows the same visible
 controls and operator opt-in checks as a human operator. Screenshot capture
 requires a visible rendered window. See the upstream
-[inspection guide](https://github.com/emilk/egui/tree/0.37.0/crates/egui_inspection).
+[inspection guide](https://github.com/emilk/egui/tree/0.38.0/crates/egui_inspection).
 
 ## Launch against installed PipeWireAO
 

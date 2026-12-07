@@ -1161,9 +1161,9 @@ fn contrast_levels_clip_and_scale_raw_values() {
     )
     .unwrap();
 
-    assert_eq!(image.pixels[0], egui::Color32::BLACK);
-    assert_eq!(image.pixels[1], egui::Color32::from_gray(128));
-    assert_eq!(image.pixels[2], egui::Color32::WHITE);
+    assert_eq!(image.pixels()[0], egui::Color32::BLACK);
+    assert_eq!(image.pixels()[1], egui::Color32::from_gray(128));
+    assert_eq!(image.pixels()[2], egui::Color32::WHITE);
 }
 
 #[test]
@@ -1202,7 +1202,7 @@ fn wide_f64_images_keep_their_contrast_and_saved_levels() {
             );
             let image = scalar_image(&frame, &display.colormap, Some(normalization)).unwrap();
             assert_eq!(
-                image.pixels,
+                image.pixels(),
                 [
                     egui::Color32::BLACK,
                     egui::Color32::from_gray(midpoint),
@@ -1229,7 +1229,7 @@ fn palette_lookup_matches_direct_sampling_at_every_level() {
             .iter()
             .map(|&level| crate::colormap::sample(level, &colormap))
             .collect();
-        assert_eq!(image.pixels, expected);
+        assert_eq!(image.pixels(), expected);
     }
 }
 
@@ -1653,9 +1653,9 @@ fn gray16_little_endian_values_use_the_selected_contrast_levels() {
     )
     .unwrap();
 
-    assert_eq!(image.size, [2, 1]);
-    assert_eq!(image.pixels[0], egui::Color32::BLACK);
-    assert_eq!(image.pixels[1], egui::Color32::WHITE);
+    assert_eq!(image.resolution(), [2, 1]);
+    assert_eq!(image.pixels()[0], egui::Color32::BLACK);
+    assert_eq!(image.pixels()[1], egui::Color32::WHITE);
 }
 
 #[test]
@@ -1747,7 +1747,7 @@ fn logarithmic_rendering_keeps_pixels_and_levels_in_source_units() {
     let normalization = Normalization::new(display.scale, display.black, display.white, None, 0.5);
     let image = scalar_image(&frame, &display.colormap, normalization).unwrap();
     let expected = [0, 0, 0, 85, 170, 255].map(egui::Color32::from_gray);
-    assert_eq!(image.pixels, expected);
+    assert_eq!(image.pixels(), expected);
     assert!(std::sync::Arc::ptr_eq(&frame.bytes, &bytes));
     assert_eq!(frame.value(0), -10.0);
     assert_eq!(
@@ -1822,7 +1822,7 @@ fn ordinary_log_handles_a_frame_without_positive_values() {
     let image = scalar_image(&frame, &display.colormap, normalization).unwrap();
     assert!(
         image
-            .pixels
+            .pixels()
             .iter()
             .all(|pixel| *pixel == egui::Color32::BLACK)
     );

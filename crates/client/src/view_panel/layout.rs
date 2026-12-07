@@ -1062,6 +1062,11 @@ mod tests {
             .enumerate()
         {
             let context = egui::Context::default();
+            context.global_style_mut(|style| {
+                // Inspect the completed hover highlight in a single test frame.
+                style.hover_highlight.delay = 0.0;
+                style.animation_time = 0.0;
+            });
             let mut layout = ShelfLayout::new(260.0);
             let id = egui::Id::unique(("resize-cursor-test", index));
             let options = || shelf_options(id, "cursor test", side, ShelfOrientation::Vertical);

@@ -1,9 +1,9 @@
 //! Browser-origin storage for the existing presentation-only workspace schema.
 //!
-//! eframe 0.37 WebRunner supplies Storage and calls App::save independently of
-//! its persistence feature (web/app_runner.rs:120,135,201–215,454–470). Using
-//! Storage directly avoids enabling automatic serialization of all egui memory,
-//! including unrelated text-editor state. No connection or mutation state is saved.
+//! eframe's WebRunner supplies Storage and calls App::save independently of
+//! its persistence feature. Using Storage directly avoids serializing all egui
+//! memory, including unrelated text-editor state. No connection or mutation state
+//! is saved.
 
 use eframe::{Storage, egui};
 use pipewireao_gui::view_panel::ShelfLayout;

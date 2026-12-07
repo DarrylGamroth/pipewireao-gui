@@ -6,6 +6,22 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 use crate::{PipeWireAoApp, panel_lifecycle, workspace};
 
+const VISIBILITY_CHANGE: &str = "visibilitychange";
+
+pub(super) struct VisibilityListener {
+    document: web_sys::Document,
+    callback: Closure<dyn FnMut(web_sys::Event)>,
+}
+
+impl Drop for VisibilityListener {
+    fn drop(&mut self) {
+        let _ = self.document.remove_event_listener_with_callback(
+            VISIBILITY_CHANGE,
+            self.callback.as_ref().unchecked_ref(),
+        );
+    }
+}
+
 pub(super) fn page_visible() -> bool {
     web_sys::window()
         .and_then(|window| window.document())
@@ -50,20 +66,24 @@ pub(super) fn install(
     runner: &eframe::WebRunner,
     document: &web_sys::Document,
 ) -> Result<(), JsValue> {
-    runner.add_event_listener_ex::<web_sys::Event>(
-        document.as_ref(),
-        "visibilitychange",
-        &web_sys::AddEventListenerOptions::default(),
-        |_, app_runner, runner| {
-            let app = app_runner.app_mut::<PipeWireAoApp>();
+    let callback_runner = runner.clone();
+    let callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        if let Some(mut app) = callback_runner.app_mut::<PipeWireAoApp>() {
             app.visibility_changed();
-            schedule_background_tick(runner, app);
-        },
-    )?;
-    if let Some(mut app) = runner.app_mut::<PipeWireAoApp>() {
-        app.visibility_changed();
-        schedule_background_tick(runner, &mut app);
-    }
+            schedule_background_tick(&callback_runner, &mut app);
+        }
+    });
+    let mut app = runner
+        .app_mut::<PipeWireAoApp>()
+        .ok_or_else(|| JsValue::from_str("Browser application is unavailable"))?;
+    document
+        .add_event_listener_with_callback(VISIBILITY_CHANGE, callback.as_ref().unchecked_ref())?;
+    app.visibility_listener = Some(VisibilityListener {
+        document: document.clone(),
+        callback,
+    });
+    app.visibility_changed();
+    schedule_background_tick(runner, &mut app);
     Ok(())
 }
 

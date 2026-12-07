@@ -136,6 +136,7 @@ struct PipeWireAoApp {
     workspace_initialized: bool,
     page_visible: bool,
     background_tick_scheduled: bool,
+    visibility_listener: Option<visibility::VisibilityListener>,
 }
 
 impl PipeWireAoApp {
@@ -211,6 +212,7 @@ impl PipeWireAoApp {
             workspace_initialized: false,
             page_visible: visibility::page_visible(),
             background_tick_scheduled: false,
+            visibility_listener: None,
         };
         app.rtc_panel
             .set_lifecycle_controls(RtcCapabilities::BRIDGE.lifecycle);

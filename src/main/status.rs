@@ -178,7 +178,7 @@ mod tests {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 600.0),
+                egui::vec2(1000.0, 720.0),
             )),
             time: Some(2.0),
             ..Default::default()
@@ -189,7 +189,13 @@ mod tests {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == "Event log" => {
-                    Some(text.pos + text.galley.rect.center().to_vec2())
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    assert!(
+                        shape.clip_rect.contains(center),
+                        "Event log row at {center:?} must be inside the Workspace clip {:?}",
+                        shape.clip_rect
+                    );
+                    Some(center)
                 }
                 _ => None,
             })

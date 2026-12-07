@@ -1266,7 +1266,7 @@ fn hiding_and_pausing_release_live_image_texture_without_resetting_settings() {
             .find_map(|(id, updates)| {
                 updates
                     .iter()
-                    .any(|update| update.image.size() == [16, 12])
+                    .any(|update| update.image.resolution() == [16, 12])
                     .then_some(*id)
             })
             .expect("fresh live image texture");

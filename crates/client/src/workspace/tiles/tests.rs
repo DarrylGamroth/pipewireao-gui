@@ -559,7 +559,7 @@ fn pre_upgrade_tiles_015_layout_restores_exact_ids_geometry_and_detached_state()
     assert_ne!(detached, SAVED);
     for input in [SAVED, detached.as_str()] {
         let saved: SavedTileWorkspace =
-            ron::from_str(input).expect("egui_tiles 0.15 RON decodes with 0.18");
+            ron::from_str(input).expect("egui_tiles 0.15 RON still decodes");
         let mut expected = saved.clone();
         expected
             .panels

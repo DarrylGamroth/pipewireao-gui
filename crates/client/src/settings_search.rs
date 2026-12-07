@@ -90,7 +90,7 @@ pub(crate) struct Section<'a> {
     label: &'a str,
     keywords: &'a str,
     matching_child: bool,
-    header: egui::CollapsingHeader,
+    header: egui::CollapsingHeader<'a>,
 }
 
 impl<'a> Section<'a> {

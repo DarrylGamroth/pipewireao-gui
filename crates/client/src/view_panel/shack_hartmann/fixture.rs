@@ -20,7 +20,7 @@ impl ShackHartmannFixture {
         let subapertures = fixture_subapertures();
         let detector_image = fixture_detector_image(&subapertures);
         let raw_values: Vec<f64> = detector_image
-            .pixels
+            .pixels()
             .iter()
             .map(|pixel| f64::from(pixel.r()))
             .collect();
@@ -30,7 +30,7 @@ impl ShackHartmannFixture {
             .iter()
             .map(|value| ((value / 255.0 - 0.026) / (1.0 - 0.026)).max(0.0))
             .collect();
-        let dimensions = detector_image.size.map(|value| value as u32);
+        let dimensions = detector_image.resolution().map(|value| value as u32);
         Self {
             subapertures,
             raw: DetectorFrame::new(dimensions, raw_values, false),
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(calibrated.node_identity(), None);
         assert_ne!(raw.sample_revision(), calibrated.sample_revision());
         let detector_image = fixture_detector_image(&fixture.subapertures);
-        for (index, pixel) in detector_image.pixels.iter().enumerate() {
+        for (index, pixel) in detector_image.pixels().iter().enumerate() {
             assert_eq!(raw.value(index), f64::from(pixel.r()));
             assert!((0.0..=1.0).contains(&calibrated.value(index)));
             assert!(calibrated.value(index) <= raw.value(index) / 255.0);
