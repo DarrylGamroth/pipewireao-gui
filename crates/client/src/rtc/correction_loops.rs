@@ -214,7 +214,8 @@ impl CorrectionLoops {
     }
 }
 
-pub(crate) fn background_read(snapshot: &RtcSnapshot) -> bool {
+/// Whether the in-flight request is a client-initiated read-only observation.
+pub fn background_read(snapshot: &RtcSnapshot) -> bool {
     snapshot.pending_observation
         && snapshot
             .pending

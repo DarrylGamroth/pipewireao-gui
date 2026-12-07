@@ -543,5 +543,5 @@ mod updates;
 pub use updates::{UpdateBatch, UpdateProgress, transaction_graph};
 
 mod correction_loops;
-pub use correction_loops::{CorrectionLoops, LoopAction, LoopIntent};
-pub(crate) use correction_loops::{background_read, observed_loop, request_matches};
+pub use correction_loops::{CorrectionLoops, LoopAction, LoopIntent, background_read};
+pub(crate) use correction_loops::{observed_loop, request_matches};

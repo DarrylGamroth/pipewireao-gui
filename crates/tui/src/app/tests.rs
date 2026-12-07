@@ -762,6 +762,107 @@ fn queued_write_ack_is_preserved_when_readback_cannot_start() {
 }
 
 #[test]
+fn session_controls_stay_available_during_automatic_observations() {
+    use crate::mouse::Button;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let open = RtcCommand::PropertiesSet {
+        graph: GRAPH.into(),
+        values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false))].into(),
+    };
+    for (key, closed_after_read, expected) in [
+        ('T', true, Some(RtcCommand::SessionStop)),
+        ('s', true, Some(RtcCommand::Status)),
+        ('o', true, Some(open)),
+        ('o', false, None),
+    ] {
+        let (mut app, peer) = app();
+        app.target = None;
+        app.binding
+            .as_mut()
+            .unwrap()
+            .correction_loops
+            .push(CorrectionLoopBinding {
+                id: "correction".into(),
+                title: "Correction".into(),
+                graph: GRAPH.into(),
+                property: BOOLEAN_PROPERTY.into(),
+            });
+        let properties = |closed| RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(closed))].into(),
+        };
+        app.submit(RtcCommand::Properties {
+            graph: GRAPH.into(),
+        })
+        .unwrap();
+        app.poll();
+        assert!(!app.session_control_available(SessionControl::Stop));
+        assert!(!app.session_control_available(SessionControl::Refresh));
+        reply(&peer, peer.take_request().unwrap(), properties(true));
+        app.poll();
+
+        app.loop_graphs = vec![GRAPH.into()];
+        app.poll();
+        let observation = peer.take_request().expect("automatic read");
+        assert!(background_read(app.rtc.snapshot_ref()));
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        let mut targets = crate::mouse::MouseTargets::default();
+        let frame = terminal
+            .draw(|frame| targets = crate::view::draw(frame, &mut app))
+            .unwrap();
+        let footer: String = frame.buffer.content[120 * 23..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(footer.contains("[o] Open"), "{footer}");
+        for control in [SessionControl::Stop, SessionControl::Refresh] {
+            assert!(
+                targets.buttons.iter().any(|(_, button)| {
+                    matches!(button, Button::Session(available) if *available == control)
+                }),
+                "{control:?}"
+            );
+        }
+        if key == 'o' && expected.is_some() {
+            let (open, _) = targets
+                .buttons
+                .iter()
+                .find(|(_, button)| matches!(button, Button::Loop(0, LoopIntent::Set(false))))
+                .expect("Open is clickable during the read");
+            assert!(targets.handle(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: open.x,
+                    row: open.y,
+                    modifiers: KeyModifiers::empty(),
+                }
+            ));
+        } else {
+            app.key(KeyCode::Char(key));
+        }
+        app.key(KeyCode::Char('s'));
+        app.poll();
+        assert!(peer.take_request().is_none());
+
+        reply(&peer, observation, properties(closed_after_read));
+        app.poll();
+        assert_eq!(peer.take_request().map(|request| request.command), expected);
+        if expected.is_none() {
+            assert_eq!(
+                app.status,
+                "Session controls changed. Select the action again."
+            );
+        }
+        assert!(app.pending_session_action.is_none());
+        app.poll();
+        assert!(peer.take_request().is_none());
+    }
+}
+
+#[test]
 fn correction_loop_close_is_disabled_until_recovery_evidence_arrives() {
     let (mut app, peer) = app();
     app.binding

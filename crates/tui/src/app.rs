@@ -22,8 +22,8 @@ use pipewireao_gui::{
     rtc::{
         CorrectionLoops, LoopAction, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh,
         RtcRequest, RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcSessionRecord,
-        RtcSessionVerification, RtcState, SessionControl, clear_session_verification,
-        record_session_verification,
+        RtcSessionVerification, RtcState, SessionControl, background_read,
+        clear_session_verification, record_session_verification,
     },
     view_panel::RtcPanelAction,
     workspace::reduce_observation_event,
@@ -63,6 +63,11 @@ pub struct Submission {
     pub drafts: RtcPropertyDrafts,
     pub artifacts: Vec<StagedArtifact>,
     from_transaction: bool,
+}
+
+enum SessionAction {
+    Control(SessionControl),
+    Loop { row: usize, intent: LoopIntent },
 }
 
 struct Write {
@@ -113,6 +118,7 @@ pub struct App {
     discovery: Option<RtcDiscovery>,
     session: NativeRtcSession,
     last_session: Option<RtcSessionRecord>,
+    pending_session_action: Option<(u64, Option<String>, SessionAction)>,
     pub verifying_session: Option<RtcSessionRecord>,
     observation: Option<NativeAdapter>,
     observed_remote: Option<String>,
@@ -158,6 +164,7 @@ impl App {
             discovery: None,
             session: NativeRtcSession::default(),
             last_session: None,
+            pending_session_action: None,
             verifying_session: None,
             observation: None,
             observed_remote: None,
@@ -170,10 +177,14 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
+        self.session_work_pending() || self.rtc.snapshot_ref().pending.is_some()
+    }
+
+    fn session_work_pending(&self) -> bool {
         self.transaction_batch.is_some()
             || self.discovery.is_some()
             || self.session.selecting()
-            || self.rtc.snapshot_ref().pending.is_some()
+            || self.pending_session_action.is_some()
     }
 
     pub fn show_page(&mut self, page: Page) {
@@ -233,6 +244,7 @@ impl App {
 
     fn verify_session(&mut self, record: RtcSessionRecord) {
         if self.session.selecting()
+            || self.pending_session_action.is_some()
             || self.write.is_some()
             || self.transaction_batch.is_some()
             || self.edit.is_some()
@@ -319,6 +331,7 @@ impl App {
             self.page = Page::Sessions;
         }
         self.refresh = RtcRefresh::default();
+        self.pending_session_action = None;
         self.loops.update_session(self.rtc.snapshot_ref());
         self.observation = None;
         self.observed_remote = None;
@@ -540,6 +553,7 @@ impl App {
         }
         changed |= self.submit_mirror_edit(now);
         self.update_loops();
+        changed |= self.dispatch_pending_session_action();
         let rtc = self.rtc.snapshot_ref();
         let refresh_status = !rtc.fresh_status && self.selected_owner_matches();
         let refresh_loops = (refresh_status || self.page == Page::Sessions && self.graph_matches())
@@ -729,14 +743,20 @@ impl App {
             })
     }
 
-    pub fn session_control_available(&self, control: SessionControl) -> bool {
+    fn session_controls_available(&self) -> bool {
         let rtc = self.rtc.snapshot_ref();
         self.page == Page::Sessions
             && rtc.connected
             && self.session.active.is_some()
-            && !self.busy()
+            && !self.session_work_pending()
+            && (rtc.pending.is_none() || background_read(rtc))
             && self.edit.is_none()
             && self.write.is_none()
+    }
+
+    pub fn session_control_available(&self, control: SessionControl) -> bool {
+        let rtc = self.rtc.snapshot_ref();
+        self.session_controls_available()
             && (control == SessionControl::Refresh
                 || (self.selected_owner_matches()
                     && rtc.fresh_status
@@ -744,18 +764,11 @@ impl App {
     }
 
     pub fn session_control(&mut self, control: SessionControl) {
-        if self.session_control_available(control) {
-            self.status.clear();
-            if let Err(error) = self.submit(control.command()) {
-                self.error(error);
-            }
-        }
+        self.request_session_action(SessionAction::Control(control));
     }
 
     pub fn loop_controls_available(&self) -> bool {
-        !self.busy()
-            && self.write.is_none()
-            && self.edit.is_none()
+        self.session_controls_available()
             && self.rtc.snapshot_ref().state == Some(RtcState::Running)
     }
 
@@ -772,15 +785,69 @@ impl App {
     }
 
     pub fn act_on_loop(&mut self, row: usize, intent: &LoopIntent) {
-        if self.page != Page::Sessions
-            || !self.loop_controls_available()
-            || !self.graph_matches()
-            || !self
-                .loop_actions(row)
-                .any(|action| action.intent.as_ref() == Ok(intent))
-        {
+        self.request_session_action(SessionAction::Loop {
+            row,
+            intent: intent.clone(),
+        });
+    }
+
+    fn session_action_available(&self, action: &SessionAction) -> bool {
+        match action {
+            SessionAction::Control(control) => self.session_control_available(*control),
+            SessionAction::Loop { row, intent } => {
+                self.loop_controls_available()
+                    && self.graph_matches()
+                    && self
+                        .loop_actions(*row)
+                        .any(|action| action.intent.as_ref() == Ok(intent))
+            }
+        }
+    }
+
+    fn request_session_action(&mut self, action: SessionAction) {
+        if !self.session_action_available(&action) {
             return;
         }
+        let rtc = self.rtc.snapshot_ref();
+        if background_read(rtc) {
+            self.pending_session_action = Some((rtc.generation, rtc.session_id.clone(), action));
+        } else {
+            self.dispatch_session_action(action);
+        }
+    }
+
+    fn dispatch_pending_session_action(&mut self) -> bool {
+        let rtc = self.rtc.snapshot_ref();
+        if rtc.pending.is_some() {
+            return false;
+        }
+        let Some((generation, session_id, action)) = self.pending_session_action.take() else {
+            return false;
+        };
+        if generation == rtc.generation
+            && session_id == rtc.session_id
+            && self.session_action_available(&action)
+        {
+            self.dispatch_session_action(action);
+        } else {
+            self.error("Session controls changed. Select the action again.".into());
+        }
+        true
+    }
+
+    fn dispatch_session_action(&mut self, action: SessionAction) {
+        match action {
+            SessionAction::Control(control) => {
+                self.status.clear();
+                if let Err(error) = self.submit(control.command()) {
+                    self.error(error);
+                }
+            }
+            SessionAction::Loop { row, intent } => self.submit_loop_action(row, &intent),
+        }
+    }
+
+    fn submit_loop_action(&mut self, row: usize, intent: &LoopIntent) {
         let binding = &self.correction_loops()[row];
         let (id, title) = (binding.id.clone(), binding.title.clone());
         self.loop_row = row;
