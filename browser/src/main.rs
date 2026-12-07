@@ -597,10 +597,6 @@ impl PipeWireAoApp {
             .apply_rtc(&mut self.rtc_model, event, self.rtc_selected.as_ref());
     }
 
-    fn panel_choices(&self) -> Vec<(PanelTab, String)> {
-        workspace::panel_choices(&self.views)
-    }
-
     fn process_intents(&mut self, intents: Vec<ClientIntent>) {
         if let Some(enabled) = self.graph_panel.take_engineering_access_request() {
             self.engineering_requested = enabled;

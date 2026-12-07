@@ -10,7 +10,7 @@ use pipewireao_gui::workspace_navigation::matches_search;
 use pipewireao_gui::{
     client::ConnectionStatus,
     view_panel::DeformableMirrorValues,
-    workspace_navigation::{Action, Group, Panel, ViewGroups},
+    workspace_navigation::{Action, Group, ViewGroups},
 };
 
 impl PipeWireAoApp {
@@ -76,135 +76,20 @@ impl PipeWireAoApp {
 
     /// Group only declared GUI views, never guessed RTC graphs or device roles.
     pub(super) fn navigation_groups(&self) -> Vec<Group<PanelTab>> {
-        let choices = self.panel_choices();
-        let panel = |tab: PanelTab| {
-            let title = choices
-                .iter()
-                .find(|(id, _)| id == &tab)
-                .expect("workspace hierarchy uses registered panel identities")
-                .1
-                .clone();
-            Panel {
-                visible: self.panel_visible(&tab),
-                label: match &tab {
-                    PanelTab::RtcSession => "Session".into(),
-                    PanelTab::RtcTransaction => "Transaction".into(),
-                    PanelTab::Graph => "Graph".into(),
-                    _ => title.clone(),
-                },
-                title,
-                status: self.panel_status(&tab).into(),
-                details: self.panel_details(&tab),
-                id: tab,
-            }
-        };
-        let mut groups = vec![Group::new(
-            "rtc",
-            "RTC",
-            vec![panel(PanelTab::RtcSession), panel(PanelTab::RtcTransaction)],
-        )];
-        let mut views = ViewGroups::new(&self.view_groups);
+        let mut groups = ViewGroups::new(&self.view_groups);
         for view in &self.views {
-            let parent = views.parent(
+            groups.add_view(
+                view,
                 self.view_group_ids.get(view.id()).map(String::as_str),
-                view.kind(),
+                |tab| Some(self.panel_visible(tab)),
+                |tab| self.panel_status(tab),
             );
-            let tabs = super::workspace::view_tabs(view);
-            if view.has_dm_panels() {
-                let products = tabs
-                    .map(|tab| {
-                        let PanelRoute::View(_, role) = tab.route() else {
-                            unreachable!("configured mirror tabs route to a view");
-                        };
-                        let mut product = panel(tab);
-                        product.label = role.label().into();
-                        product
-                    })
-                    .collect();
-                parent.groups.push(Group::new(
-                    format!("view.{}", view.id()),
-                    view.title(),
-                    products,
-                ));
-            } else {
-                parent.panels.extend(tabs.map(&panel));
-            }
         }
-        groups.extend(views.finish());
-        groups.push(Group::new(
-            "graph",
-            "PipeWire",
-            vec![panel(PanelTab::Graph)],
-        ));
-        groups.push(Group::new(
-            "diagnostics",
-            "Diagnostics",
-            vec![panel(PanelTab::EventLog)],
-        ));
-        groups.push(Group::new(
-            "local-files",
-            "Local files",
-            vec![panel(PanelTab::FitsInspection)],
-        ));
-        groups
-    }
-
-    fn panel_details(&self, tab: &PanelTab) -> String {
-        match tab {
-            PanelTab::FitsInspection => {
-                "Read-only local array inspection; currently supports FITS.".into()
-            }
-            PanelTab::RtcSession => {
-                "Connection, observed session state, execution-group requests and RTC controls in Settings.".into()
-            }
-            PanelTab::View(id)
-            | PanelTab::DmControl(id)
-            | PanelTab::DmApplied(id)
-            | PanelTab::DmOffset(id)
-            | PanelTab::DmResidual(id) => {
-                self.views.iter().find(|view| view.id() == id).map_or_else(
-                    || format!("Unavailable configured view: {id}"),
-                    |view| {
-                        let binding = match tab.route() {
-                            PanelRoute::View(_, ViewRole::Values(values)) => {
-                                view.dm_product_source_binding(values)
-                            }
-                            PanelRoute::View(_, ViewRole::ShapeControl) => view
-                                .dm_product_source_binding(
-                                    DeformableMirrorValues::EngineeringOffset,
-                                ),
-                            _ => view.source_binding(),
-                        };
-                        let source = binding.map_or_else(String::new, |source| {
-                            format!(
-                                "Node name: {}\nMedia name: {}",
-                                source.node_name, source.media_name
-                            )
-                        });
-                        let declarations = view
-                            .preview_bindings()
-                            .into_iter()
-                            .map(|(role, binding)| {
-                                format!(
-                                    "Preview {}: {} / {}",
-                                    role.label(),
-                                    binding.component,
-                                    binding.product
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let component = view.target_component().unwrap_or("");
-                        format!(
-                            "{} · {}\n{source}\n{declarations}\n{component}",
-                            view.id(),
-                            view.kind()
-                        )
-                    },
-                )
-            }
-            _ => String::new(),
-        }
+        groups.finish_catalog(
+            true,
+            |tab| self.panel_visible(tab),
+            |tab| self.panel_status(tab),
+        )
     }
 
     fn panel_status(&self, tab: &PanelTab) -> &'static str {
@@ -241,20 +126,19 @@ impl PipeWireAoApp {
             PanelTab::View(id)
             | PanelTab::DmControl(id)
             | PanelTab::DmApplied(id)
-            | PanelTab::DmOffset(id) => self
-                .views
-                .iter()
-                .find(|view| view.id() == id)
-                .map_or("unavailable configured view", |view| {
-                    view.status(self.client_model.snapshot())
-                }),
-            PanelTab::DmResidual(id) => self.views.iter().find(|view| view.id() == id).map_or(
+            | PanelTab::DmOffset(id)
+            | PanelTab::DmResidual(id) => self.views.iter().find(|view| view.id() == id).map_or(
                 "unavailable configured view",
                 |view| {
-                    view.dm_product_status(
-                        DeformableMirrorValues::Residual,
-                        self.client_model.snapshot(),
-                    )
+                    let snapshot = self.client_model.snapshot();
+                    match tab.route() {
+                        PanelRoute::View(_, ViewRole::Values(product)) => {
+                            view.dm_product_status(product, snapshot)
+                        }
+                        PanelRoute::View(_, ViewRole::ShapeControl) => view
+                            .dm_product_status(DeformableMirrorValues::EngineeringOffset, snapshot),
+                        _ => view.status(snapshot),
+                    }
                 },
             ),
             PanelTab::RtcGraphControls

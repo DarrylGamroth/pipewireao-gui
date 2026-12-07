@@ -387,6 +387,7 @@ impl PipeWireAoApp {
         );
     }
 
+    #[cfg(test)]
     fn panel_choices(&self) -> Vec<(PanelTab, String)> {
         workspace::panel_choices(&self.views)
     }

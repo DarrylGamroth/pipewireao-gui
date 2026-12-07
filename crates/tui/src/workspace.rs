@@ -2,14 +2,8 @@ use std::collections::HashMap;
 
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    operator_view::SourceBinding,
-    view_panel::DeformableMirrorValues,
-    workspace::{
-        PanelTab,
-        panel_routing::{PanelRoute, ViewRole},
-        view_tabs,
-    },
-    workspace_navigation::{Action, Group, Panel, ViewGroups},
+    workspace::{PanelTab, view_tabs},
+    workspace_navigation::{Action, Group, ViewGroups},
 };
 use ratatui::{
     Frame,
@@ -380,24 +374,6 @@ fn panel_path(items: &[TreeItem<'_, Item>], id: &PanelTab) -> Option<Vec<Item>> 
     )
 }
 
-fn panel(id: PanelTab, label: &str, details: String, visible: bool) -> Panel<PanelTab> {
-    Panel {
-        id,
-        label: label.into(),
-        title: label.into(),
-        status: String::new(),
-        details,
-        visible,
-    }
-}
-
-fn source_details(id: &str, source: Option<&SourceBinding>) -> String {
-    source.map_or_else(
-        || id.to_owned(),
-        |source| format!("{id} {} {}", source.node_name, source.media_name),
-    )
-}
-
 pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
     let document = app.mirrors.document();
     let mut views = ViewGroups::new(document.map_or(&[], |doc| doc.groups()));
@@ -407,84 +383,27 @@ pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
             .and_then(|spec| spec.group())
     };
     for (index, view) in app.measurements.views().iter().enumerate() {
-        views
-            .parent(authored_group(view.id()), view.kind())
-            .panels
-            .push(panel(
-                PanelTab::View(view.id().into()),
-                view.title(),
-                source_details(view.id(), view.source_binding()),
-                app.measurements.panel_open(index),
-            ));
+        views.add_view(
+            view,
+            authored_group(view.id()),
+            |_| Some(app.measurements.panel_open(index)),
+            |_| view.measurement_status(),
+        );
     }
-    for (kind, panel) in app.wfs.workspace_panels() {
-        if let PanelTab::View(id) = &panel.id {
-            views.parent(authored_group(id), kind).panels.push(panel);
-        }
-    }
+    app.wfs.add_to_workspace(&mut views, authored_group);
     for view in &app.mirrors.views {
-        let products: Vec<_> = view_tabs(view)
-            .filter_map(|id| {
-                let index = app.mirrors.panel_index(&id)?;
-                let PanelRoute::View(_, role) = id.route() else {
-                    return None;
-                };
-                let source = view.dm_product_source_binding(match role {
-                    ViewRole::Primary => DeformableMirrorValues::Demanded,
-                    ViewRole::Values(product) => product,
-                    ViewRole::ShapeControl => DeformableMirrorValues::EngineeringOffset,
-                });
-                Some(panel(
-                    id,
-                    role.label(),
-                    source_details(view.id(), source),
-                    app.mirrors.panel_open(index),
-                ))
-            })
-            .collect();
-        if !products.is_empty() {
-            views
-                .parent(authored_group(view.id()), view.kind())
-                .groups
-                .push(Group::new(
-                    format!("view.{}", view.id()),
-                    view.title(),
-                    products,
-                ));
-        }
+        views.add_view(
+            view,
+            authored_group(view.id()),
+            |id| {
+                app.mirrors
+                    .panel_index(id)
+                    .map(|index| app.mirrors.panel_open(index))
+            },
+            |_| "",
+        );
     }
-    let mut groups = vec![Group::new(
-        "rtc",
-        "RTC",
-        vec![
-            panel(PanelTab::RtcSession, "Session", "RTC session".into(), false),
-            panel(
-                PanelTab::RtcTransaction,
-                "Transaction",
-                "RTC transaction".into(),
-                false,
-            ),
-        ],
-    )];
-    groups.extend(views.finish());
-    groups.extend([
-        Group::new(
-            "graph",
-            "PipeWire",
-            vec![panel(
-                PanelTab::Graph,
-                "Graph",
-                "PipeWire graph".into(),
-                false,
-            )],
-        ),
-        Group::new(
-            "diagnostics",
-            "Diagnostics",
-            vec![panel(PanelTab::EventLog, "Event log", String::new(), false)],
-        ),
-    ]);
-    groups
+    views.finish_catalog(false, |_| false, |_| "")
 }
 
 pub fn active(app: &App) -> PanelTab {
@@ -502,9 +421,8 @@ pub fn active(app: &App) -> PanelTab {
             }),
         Page::Wfs => app
             .wfs
-            .workspace_panels()
-            .find(|(_, panel)| panel.visible)
-            .map_or(PanelTab::RtcSession, |(_, panel)| panel.id),
+            .selected_view()
+            .map_or(PanelTab::RtcSession, |id| PanelTab::View(id.into())),
         Page::Mirrors => app
             .mirrors
             .views

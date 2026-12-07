@@ -1,8 +1,10 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
-    operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec},
+    operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec, SourceBinding},
     view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples},
+    workspace::PanelTab,
+    workspace_navigation::ViewGroups,
 };
 use ratatui::{
     Frame,
@@ -22,8 +24,7 @@ mod map;
 struct Sensor {
     id: String,
     title: String,
-    detector: String,
-    media: String,
+    source: SourceBinding,
     kind: &'static str,
     readout: Option<WfsReadout>,
     scale: MapScale,
@@ -76,8 +77,7 @@ impl Wfs {
                     Some(Sensor {
                         id: view.id().to_owned(),
                         title: title.clone(),
-                        detector: source.node_name.clone(),
-                        media: source.media_name.clone(),
+                        source: source.clone(),
                         kind,
                         readout: WfsReadout::new(overlay),
                         scale: MapScale::default(),
@@ -91,27 +91,25 @@ impl Wfs {
         self.select_row(self.rows.selected().unwrap_or_default());
     }
 
-    pub fn workspace_panels(
+    pub fn add_to_workspace<'a>(
         &self,
-    ) -> impl Iterator<
-        Item = (
-            &'static str,
-            pipewireao_gui::workspace_navigation::Panel<pipewireao_gui::workspace::PanelTab>,
-        ),
-    > + '_ {
-        self.sensors.iter().enumerate().map(|(index, sensor)| {
-            (
+        groups: &mut ViewGroups<'_, PanelTab>,
+        authored_group: impl Fn(&str) -> Option<&'a str>,
+    ) {
+        for (index, sensor) in self.sensors.iter().enumerate() {
+            groups.add_source_view(
+                &sensor.id,
+                &sensor.title,
                 sensor.kind,
-                pipewireao_gui::workspace_navigation::Panel {
-                    id: pipewireao_gui::workspace::PanelTab::View(sensor.id.clone()),
-                    label: sensor.title.clone(),
-                    title: sensor.title.clone(),
-                    status: String::new(),
-                    details: format!("{} {} {}", sensor.id, sensor.detector, sensor.media),
-                    visible: index == self.selected,
-                },
-            )
-        })
+                &sensor.source,
+                authored_group(&sensor.id),
+                index == self.selected,
+            );
+        }
+    }
+
+    pub fn selected_view(&self) -> Option<&str> {
+        Some(&self.sensors.get(self.selected)?.id)
     }
 
     pub fn sensor_index(&self, id: &str) -> Option<usize> {
@@ -241,7 +239,7 @@ impl Wfs {
             Section::new(
                 "Source",
                 "Source",
-                vec![read_only("Detector", sensor.detector.clone())],
+                vec![read_only("Detector", sensor.source.node_name.clone())],
             ),
             Section::new("Display", "Display", display),
             Section::new("Metadata", "Metadata", metadata),

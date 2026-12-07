@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_ui::HeadlessContext as _;
+use pipewireao_gui::workspace_navigation::Panel;
 
 fn app() -> PipeWireAoApp {
     PipeWireAoApp::new(crate::tests::example_config(), None, false)
@@ -333,9 +334,10 @@ fn search_matches_title_identity_and_declared_bindings() {
         .find(|(id, _)| id == &tab)
         .unwrap()
         .1;
-    let details = app.panel_details(&tab);
-    assert!(matches_search("", &title, &details));
-    assert!(matches_search(view_id, &title, &details));
+    let groups = app.navigation_groups();
+    let details = &panel_row(&groups, &tab).unwrap().details;
+    assert!(matches_search("", &title, details));
+    assert!(matches_search(view_id, &title, details));
     let binding = app
         .views
         .iter()
@@ -346,9 +348,9 @@ fn search_matches_title_identity_and_declared_bindings() {
     assert!(matches_search(
         &format!("{} {}", binding.node_name, binding.media_name).to_lowercase(),
         &title,
-        &details
+        details
     ));
-    assert!(!matches_search("no-such-binding", &title, &details));
+    assert!(!matches_search("no-such-binding", &title, details));
 }
 
 #[test]
@@ -366,10 +368,11 @@ fn component_status_search_includes_its_declared_target_component() {
         .find(|(id, _)| id == &tab)
         .unwrap()
         .1;
-    let details = app.panel_details(&tab);
+    let groups = app.navigation_groups();
+    let details = &panel_row(&groups, &tab).unwrap().details;
 
     assert_eq!(view.target_component(), Some("correction-controller"));
-    assert!(matches_search("correction-controller", &title, &details));
+    assert!(matches_search("correction-controller", &title, details));
 }
 
 #[test]

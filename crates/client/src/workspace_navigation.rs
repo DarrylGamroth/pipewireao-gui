@@ -3,8 +3,14 @@
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    operator_view::GroupSpec,
+    operator_view::{GroupSpec, SourceBinding},
     panel_actions::{self, Icon},
+    view_panel::{DeformableMirrorValues, ViewPanel},
+    workspace::{
+        PanelTab,
+        panel_routing::{PanelRoute, ViewRole},
+        view_tabs,
+    },
 };
 
 /// An existing panel identity and its current presentation metadata.
@@ -115,6 +121,165 @@ impl<'a, K> ViewGroups<'a, K> {
         groups.extend(self.defaults);
         groups
     }
+}
+
+impl ViewGroups<'_, PanelTab> {
+    /// Add a configured view with only the products admitted by the host.
+    pub fn add_view(
+        &mut self,
+        view: &ViewPanel,
+        group: Option<&str>,
+        visibility: impl Fn(&PanelTab) -> Option<bool>,
+        status: impl Fn(&PanelTab) -> &'static str,
+    ) {
+        let mirror = view.has_dm_panels();
+        let panels: Vec<_> = view_tabs(view)
+            .filter_map(|id| {
+                let visible = visibility(&id)?;
+                let PanelRoute::View(_, role) = id.route() else {
+                    unreachable!("configured view tab");
+                };
+                let source = match role {
+                    ViewRole::Primary if mirror => {
+                        view.dm_product_source_binding(DeformableMirrorValues::Demanded)
+                    }
+                    ViewRole::Primary => view.source_binding(),
+                    ViewRole::Values(values) => view.dm_product_source_binding(values),
+                    ViewRole::ShapeControl => {
+                        view.dm_product_source_binding(DeformableMirrorValues::EngineeringOffset)
+                    }
+                };
+                let title = id.title(std::slice::from_ref(view));
+                let mut details = view_details(view.id(), view.kind(), source);
+                for (role, binding) in view.preview_bindings() {
+                    details.push_str(&format!(
+                        "
+Preview {}: {} / {}",
+                        role.label(),
+                        binding.component,
+                        binding.product
+                    ));
+                }
+                if let Some(component) = view.target_component() {
+                    details.push_str(&format!(
+                        "
+{component}"
+                    ));
+                }
+                Some(Panel {
+                    label: if mirror {
+                        role.label().into()
+                    } else {
+                        title.clone()
+                    },
+                    title,
+                    status: status(&id).into(),
+                    details,
+                    visible,
+                    id,
+                })
+            })
+            .collect();
+        if !panels.is_empty() {
+            let parent = self.parent(group, view.kind());
+            if mirror {
+                parent.groups.push(Group::new(
+                    format!("view.{}", view.id()),
+                    view.title(),
+                    panels,
+                ));
+            } else {
+                parent.panels.extend(panels);
+            }
+        }
+    }
+
+    /// Add a source view represented by its metadata and a terminal readout.
+    pub fn add_source_view(
+        &mut self,
+        id: &str,
+        title: &str,
+        kind: &str,
+        source: &SourceBinding,
+        group: Option<&str>,
+        visible: bool,
+    ) {
+        self.parent(group, kind).panels.push(Panel {
+            id: PanelTab::View(id.into()),
+            label: title.into(),
+            title: title.into(),
+            status: String::new(),
+            details: view_details(id, kind, Some(source)),
+            visible,
+        });
+    }
+
+    /// Include the shared built-in groups around the configured view hierarchy.
+    pub fn finish_catalog(
+        self,
+        local_files: bool,
+        visible: impl Fn(&PanelTab) -> bool,
+        status: impl Fn(&PanelTab) -> &'static str,
+    ) -> Vec<Group<PanelTab>> {
+        let panel = |id: PanelTab, label: &str, details: &str| Panel {
+            title: id.title(&[]),
+            label: label.into(),
+            status: status(&id).into(),
+            details: details.into(),
+            visible: visible(&id),
+            id,
+        };
+        let mut groups = vec![Group::new(
+            "rtc",
+            "RTC",
+            vec![
+                panel(
+                    PanelTab::RtcSession,
+                    "Session",
+                    "Connection, observed session state, and RTC controls.",
+                ),
+                panel(PanelTab::RtcTransaction, "Transaction", ""),
+            ],
+        )];
+        groups.extend(self.finish());
+        groups.extend([
+            Group::new(
+                "graph",
+                "PipeWire",
+                vec![panel(PanelTab::Graph, "Graph", "")],
+            ),
+            Group::new(
+                "diagnostics",
+                "Diagnostics",
+                vec![panel(PanelTab::EventLog, "Event log", "")],
+            ),
+        ]);
+        if local_files {
+            groups.push(Group::new(
+                "local-files",
+                "Local files",
+                vec![panel(
+                    PanelTab::FitsInspection,
+                    "File inspection",
+                    "Read-only local array inspection; currently supports FITS.",
+                )],
+            ));
+        }
+        groups
+    }
+}
+
+fn view_details(id: &str, kind: &str, source: Option<&SourceBinding>) -> String {
+    let mut details = format!("{id} · {kind}");
+    if let Some(source) = source {
+        details.push_str(&format!(
+            "
+Node name: {}
+Media name: {}",
+            source.node_name, source.media_name
+        ));
+    }
+    details
 }
 
 /// The validated YAML hierarchy is finite and acyclic. Declaration order is presentation order.
