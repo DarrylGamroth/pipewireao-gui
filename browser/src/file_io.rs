@@ -182,10 +182,20 @@ enum PendingKind {
         offset: u64,
         count: usize,
     },
+    ReleaseDataset {
+        file_id: FileId,
+    },
     Close {
         file_id: FileId,
     },
 }
+
+impl PendingKind {
+    fn is_cleanup(&self) -> bool {
+        matches!(self, Self::Close { .. } | Self::ReleaseDataset { .. })
+    }
+}
+
 struct Pending {
     id: u64,
     kind: PendingKind,
@@ -200,6 +210,7 @@ pub struct BrowserFiles {
     task: Option<Task>,
     pending: Option<Pending>,
     inspection_file: Option<FileId>,
+    release_dataset: Option<FileId>,
     close: VecDeque<FileId>,
     event: Option<BrowserFileEvent>,
 }
@@ -225,12 +236,16 @@ impl BrowserFiles {
         self.task = None;
         self.pending = None;
         self.inspection_file = None;
+        self.release_dataset = None;
         self.close.clear();
         self.event = None;
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some() || self.pending.is_some() || self.event.is_some()
+        self.task.is_some()
+            || self.pending.is_some()
+            || self.release_dataset.is_some()
+            || self.event.is_some()
     }
 
     pub fn process_inspection_actions(
@@ -280,10 +295,8 @@ impl BrowserFiles {
                 upload.file_id
             }
             Some(Task::Read(read)) => {
-                let file_id = read.file_id;
-                self.inspection_file = None;
-                panel.begin_open();
-                Some(file_id)
+                self.release_dataset = Some(read.file_id);
+                None
             }
             _ => return,
         };
@@ -353,7 +366,7 @@ impl BrowserFiles {
         {
             self.fail(error, panel);
         }
-        if self.task.is_some() || self.pending.is_some() || !self.close.is_empty() {
+        if self.busy() || !self.close.is_empty() {
             context.request_repaint_after(Duration::from_millis(50));
         }
         if let Some(Task::Upload(upload)) = &mut self.task
@@ -481,6 +494,12 @@ impl BrowserFiles {
     }
 
     fn next_request(&mut self) -> Option<(FileRequest, PendingKind)> {
+        if let Some(file_id) = self.release_dataset.take() {
+            return Some((
+                FileRequest::ReleaseDataset { file_id },
+                PendingKind::ReleaseDataset { file_id },
+            ));
+        }
         if let Some(file_id) = self.close.pop_front() {
             return Some((
                 FileRequest::Close { file_id },
@@ -569,8 +588,8 @@ impl BrowserFiles {
         }
         let pending = self.pending.take().unwrap();
         // Cancellation stops local work immediately. Drain the exact outstanding
-        // reply before Close, including a Begin that only now exposes its identity.
-        if self.task.is_none() && !matches!(pending.kind, PendingKind::Close { .. }) {
+        // reply before cleanup, including a Begin that only now exposes its identity.
+        if self.task.is_none() && !pending.kind.is_cleanup() {
             if let (
                 PendingKind::Begin,
                 Event::File {
@@ -743,6 +762,21 @@ impl BrowserFiles {
             }
             (PendingKind::Close { file_id }, FileResponse::Closed { file_id: actual })
                 if file_id == *actual => {}
+            (
+                PendingKind::ReleaseDataset { file_id },
+                FileResponse::ReleasedDataset {
+                    file_id: actual,
+                    file_available,
+                },
+            ) if file_id == *actual => {
+                if !file_available && self.inspection_file == Some(file_id) {
+                    self.inspection_file = None;
+                    panel.begin_open();
+                    panel.set_error(
+                        "FITS upload is no longer available; choose the file again".into(),
+                    );
+                }
+            }
             _ => return Err("File response does not match its outstanding request".into()),
         }
         Ok(())
@@ -767,9 +801,7 @@ impl BrowserFiles {
             }
             Some(Task::Read(read)) => {
                 // An interrupted download may still own a decoded cube on the bridge.
-                self.inspection_file = None;
-                let _ = self.close(read.file_id);
-                panel.begin_open();
+                self.release_dataset = Some(read.file_id);
                 panel.set_error(error);
             }
             _ => panel.set_error(error),

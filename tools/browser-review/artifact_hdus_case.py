@@ -173,10 +173,13 @@ def artifact_hdus(page, url, attach):
     text_at(page, valid_label)
     text_at(page, 'Register image')
     click(page, valid_label, settled=True)
-    visible_choices = [row['text'] for row in painted(page)
-                       if row['clip_left'] <= row['x'] <= row['clip_right']
-                       and row['clip_top'] <= row['y'] <= row['clip_bottom']]
-    assert visible_choices.count(valid_label) == 2, visible_choices
+    # Wait for the popup to paint before inspecting its choices.
+    visible_choices = page.wait_for_function("""label => {
+        const entries = JSON.parse(document.getElementById('paint-evidence').textContent || '[]');
+        const visible = entries.filter(e => e.clip_left <= e.x && e.x <= e.clip_right
+            && e.clip_top <= e.y && e.y <= e.clip_bottom).map(e => e.text);
+        return visible.filter(text => text === label).length === 2 && visible;
+    }""", arg=valid_label, timeout=5000).json_value()
     assert not any(choice.startswith(('Wrong shape ·', 'Wrong units ·'))
                    for choice in visible_choices), visible_choices
     click(page, valid_label, settled=True)

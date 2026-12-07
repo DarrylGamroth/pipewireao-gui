@@ -41,9 +41,12 @@ Observed DM products, GUI engineering-offset drafts and previews have distinct
 `origin` labels. Drafts place any observed source metadata under
 `observed_reference`; it is not presented as a publication of the draft.
 File inspection exports the selected **decoded F64 plane**, with original HDU
-metadata and higher-axis coordinates. It does not copy the original FITS file
-or promise its original storage datatype. Named ndarray planes preserve their
-source scalar bytes and record the source shape, storage layout and selected plane index.
+metadata in `properties.dataset`. This includes the ordered source header cards
+collected by the reader, including repeated keywords. The `axis_order` list
+contains one-based physical FITS axis numbers in display order.
+`selected_coordinates` gives the zero-based indices on the axes after the first
+two. Named ndarray planes preserve their source scalar bytes and record the
+source shape, storage layout, selected plane index and available plane units.
 
 FITS `NAXIS1` corresponds to the last logical ndarray axis. Column-major input
 is reordered without changing scalar representations. Unsigned integer images

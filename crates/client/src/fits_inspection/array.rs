@@ -169,15 +169,10 @@ impl ScalarFrame for InspectionArray {
             properties: serde_json::json!({
                 "origin": "local_fits_inspection",
                 "representation": "decoded inspection values",
-                "dataset": {
-                    "index": self.dataset.index,
-                    "name": self.dataset.name,
-                    "shape": self.dataset.shape,
-                    "units": self.dataset.units,
-                    "source_type": self.dataset.source_type,
-                    "attributes": self.dataset.attributes,
-                },
-                "axis_order": self.axes.map(|axis| axis + 1),
+                "dataset": self.dataset,
+                "axis_order": (0..self.dataset.shape.len())
+                    .map(|position| self.physical_axis(position) + 1)
+                    .collect::<Vec<_>>(),
                 "selected_coordinates": self.coordinates,
                 "units": self.dataset.units,
             }),

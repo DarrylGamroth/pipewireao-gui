@@ -281,11 +281,26 @@ impl FileService {
             }
             FileRequest::Close { file_id } => {
                 self.files.remove(&file_id);
-                if self.decoded.as_ref().is_some_and(|d| d.file_id == file_id) {
-                    self.decoded = None;
-                }
+                self.release_dataset(file_id);
                 Ok(FileResponse::Closed { file_id })
             }
+            FileRequest::ReleaseDataset { file_id } => {
+                self.release_dataset(file_id);
+                let file_available = self.completed_path(file_id).is_ok();
+                if !file_available {
+                    self.files.remove(&file_id);
+                }
+                Ok(FileResponse::ReleasedDataset {
+                    file_id,
+                    file_available,
+                })
+            }
+        }
+    }
+
+    fn release_dataset(&mut self, file_id: FileId) {
+        if self.decoded.as_ref().is_some_and(|d| d.file_id == file_id) {
+            self.decoded = None;
         }
     }
 

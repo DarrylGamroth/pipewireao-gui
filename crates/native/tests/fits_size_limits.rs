@@ -1,12 +1,15 @@
 //! Exercise the inspection and export bounds with padded FITS files.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{Seek, SeekFrom, Write},
     path::Path,
 };
 
-use fitsio::FitsFile;
+use fitsio::{
+    FitsFile,
+    images::{ImageDescription, ImageType},
+};
 use pipewireao_gui::{
     export,
     fits_export::{MAX_ARRAY_BYTES, encode_fits, write_fits},
@@ -132,6 +135,186 @@ fn click_export(array: InspectionArray) -> (Option<export::PendingExport>, egui:
     let button = position(frame(None), "Export FITS…");
     let output = frame(Some(button));
     (export::take(&context), output)
+}
+
+#[test]
+fn catalog_skips_unsupported_image_hdus_and_rejects_a_malformed_sibling() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("mixed.fits");
+    let image = ImageDescription {
+        data_type: ImageType::UnsignedByte,
+        dimensions: &[1],
+    };
+    let unsupported = ImageDescription {
+        data_type: ImageType::UnsignedByte,
+        dimensions: &[1; 9],
+    };
+    let mut file = FitsFile::create(&source)
+        .with_custom_primary(&image)
+        .open()
+        .unwrap();
+    file.primary_hdu()
+        .unwrap()
+        .write_image(&mut file, &[17u8])
+        .unwrap();
+    file.create_image("RANK9", &unsupported)
+        .unwrap()
+        .write_image(&mut file, &[0u8])
+        .unwrap();
+    file.create_image("USABLE", &image)
+        .unwrap()
+        .write_image(&mut file, &[42u8])
+        .unwrap();
+    drop(file);
+
+    let reader = reader_for(&source).unwrap();
+    let catalog = reader.inspect(&source).unwrap();
+    assert_eq!(
+        catalog
+            .iter()
+            .map(|dataset| dataset.index)
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+    assert_eq!(
+        reader.read_for_inspection(&source, 0).unwrap().values,
+        [17.]
+    );
+    assert_eq!(
+        reader.read_for_inspection(&source, 2).unwrap().values,
+        [42.]
+    );
+    assert!(
+        reader
+            .read_for_inspection(&source, 1)
+            .unwrap_err()
+            .contains("supported rank of 1–8")
+    );
+
+    // A malformed trailing HDU must not turn into an apparently valid prefix.
+    let mut file = OpenOptions::new().append(true).open(&source).unwrap();
+    write_header(
+        &mut file,
+        &["XTENSION= 'IMAGE   '", "BITPIX  =                   12"],
+    );
+    assert!(
+        reader
+            .inspect(&source)
+            .unwrap_err()
+            .contains("Cannot inspect FITS HDU 3")
+    );
+
+    let source = directory.path().join("unsupported.fits");
+    let mut file = FitsFile::create(&source)
+        .with_custom_primary(&unsupported)
+        .open()
+        .unwrap();
+    file.primary_hdu()
+        .unwrap()
+        .write_image(&mut file, &[0u8])
+        .unwrap();
+    drop(file);
+    let error = reader.inspect(&source).unwrap_err();
+    assert!(error.contains("no supported nonempty image HDUs"));
+    assert!(error.contains("HDU 0 exceeds the supported rank of 1–8"));
+}
+
+#[test]
+fn inspection_exports_physical_axes_coordinates_pixels_and_ordered_source_cards() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.fits");
+    let exported = directory.path().join("exported.fits");
+    let reader = reader_for(&source).unwrap();
+    for (shape, axes, coordinates, expected) in [
+        (&[3][..], &[1][..], &[][..], &[0., 1., 2.][..]),
+        (
+            &[2, 3][..],
+            &[1, 2][..],
+            &[][..],
+            &[0., 1., 2., 3., 4., 5.][..],
+        ),
+        (
+            &[2, 3, 4][..],
+            &[3, 2, 1][..],
+            &[1][..],
+            &[1., 7., 13., 19., 3., 9., 15., 21., 5., 11., 17., 23.][..],
+        ),
+        (
+            &[2, 3, 2, 2][..],
+            &[1, 2, 3, 4][..],
+            &[1, 1][..],
+            &[18., 19., 20., 21., 22., 23.][..],
+        ),
+    ] {
+        let dimensions: Vec<_> = shape.iter().rev().copied().collect();
+        let mut file = FitsFile::create(&source)
+            .overwrite()
+            .with_custom_primary(&ImageDescription {
+                data_type: ImageType::Double,
+                dimensions: &dimensions,
+            })
+            .open()
+            .unwrap();
+        let hdu = file.primary_hdu().unwrap();
+        hdu.write_key(&mut file, "OBJECT", "Fixture target")
+            .unwrap();
+        hdu.write_key(&mut file, "CRVAL1", 123.0).unwrap();
+        for card in [c"HISTORY First entry", c"HISTORY Second entry"] {
+            let mut status = 0;
+            // SAFETY: The primary HDU is open and the card is NUL-terminated.
+            unsafe { fitsio::sys::ffprec(file.as_raw(), card.as_ptr(), &mut status) };
+            fitsio::errors::check_status(status).unwrap();
+        }
+        hdu.write_image(
+            &mut file,
+            &(0..shape.iter().product::<usize>())
+                .map(|value| value as f64)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        drop(file);
+
+        let decoded = reader.read_for_inspection(&source, 0).unwrap();
+        let header = decoded.header.clone();
+        assert!(header.iter().any(|card| card.starts_with("OBJECT ")));
+        assert!(header.iter().any(|card| card.starts_with("CRVAL1 ")));
+        assert_eq!(
+            header
+                .iter()
+                .filter(|card| card.starts_with("HISTORY "))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["HISTORY First entry", "HISTORY Second entry"]
+        );
+        let mut array = InspectionArray::new(
+            decoded.dataset.into_inspection(decoded.header),
+            decoded.values,
+        )
+        .unwrap();
+        if shape.len() == 3 {
+            array.set_axes([2, 1, 0]).unwrap();
+        }
+        for (position, &coordinate) in coordinates.iter().enumerate() {
+            array.set_coordinate(position + 2, coordinate).unwrap();
+        }
+        let request = click_export(array).0.unwrap().request;
+        fs::write(&exported, encode_fits(&request).unwrap()).unwrap();
+        let mut file = FitsFile::open(&exported).unwrap();
+        let primary = file.primary_hdu().unwrap();
+        assert_eq!(primary.read_image::<Vec<f64>>(&mut file).unwrap(), expected);
+        assert!(primary.read_key::<String>(&mut file, "CRVAL1").is_err());
+        let table = file.hdu("PROPERTIES").unwrap();
+        let json: Vec<u8> = table.read_col(&mut file, "JSON_UTF8").unwrap();
+        let document: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let properties = &document["properties"];
+        assert_eq!(properties["dataset"]["shape"], serde_json::json!(shape));
+        assert_eq!(properties["dataset"]["header"], serde_json::json!(header));
+        assert_eq!(properties["axis_order"], serde_json::json!(axes));
+        assert_eq!(
+            properties["selected_coordinates"],
+            serde_json::json!(coordinates)
+        );
+    }
 }
 
 #[test]

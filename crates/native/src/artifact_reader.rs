@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use fitsio::FitsFile;
@@ -131,14 +131,24 @@ impl ArtifactReader for FitsArtifactReader {
     fn inspect(&self, path: &Path) -> Result<Vec<ArtifactDataset>, String> {
         let mut source = FitsSource::open(path)?;
         let mut datasets = Vec::new();
+        let mut unsupported = None;
         for index in 0..source.hdu_count {
-            if let Some(dataset) = inspect_image(&mut source.fits, index, source.metadata.len())? {
-                datasets.push(dataset);
+            match inspect_image(&mut source.fits, index, source.metadata.len())? {
+                ImageHdu::Supported(dataset) => datasets.push(dataset),
+                ImageHdu::Unsupported(reason) => {
+                    unsupported.get_or_insert(reason);
+                }
+                ImageHdu::NonImage => {}
             }
         }
         source.check_unchanged()?;
         if datasets.is_empty() {
-            return Err("FITS file contains no supported nonempty image HDUs".to_owned());
+            let mut error = "FITS file contains no supported nonempty image HDUs".to_owned();
+            if let Some(reason) = unsupported {
+                error.push_str("; ");
+                error.push_str(&reason);
+            }
+            return Err(error);
         }
         Ok(datasets)
     }
@@ -180,8 +190,13 @@ impl FitsArtifactReader {
         if dataset_index >= source.hdu_count {
             return Err(format!("FITS HDU {dataset_index} is unavailable"));
         }
-        let dataset = inspect_image(&mut source.fits, dataset_index, source.metadata.len())?
-            .ok_or_else(|| format!("FITS HDU {dataset_index} is not a nonempty image"))?;
+        let dataset = match inspect_image(&mut source.fits, dataset_index, source.metadata.len())? {
+            ImageHdu::Supported(dataset) => dataset,
+            ImageHdu::Unsupported(reason) => return Err(reason),
+            ImageHdu::NonImage => {
+                return Err(format!("FITS HDU {dataset_index} is not a nonempty image"));
+            }
+        };
 
         if inspection
             && dataset.element_count
@@ -297,12 +312,7 @@ impl FitsSource {
         let descriptor_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
         let mut fits = FitsFile::open(descriptor_path)
             .map_err(|error| format!("Cannot open FITS data: {error}"))?;
-        let hdu_count = fits
-            .num_hdus()
-            .map_err(|error| format!("Cannot inspect FITS HDUs: {error}"))?;
-        if hdu_count == 0 || hdu_count > MAX_HDUS {
-            return Err("FITS file must contain between 1 and 1024 HDUs".to_owned());
-        }
+        let hdu_count = count_hdus(&mut fits, &file, metadata.len())?;
         let source = Self {
             fits,
             file,
@@ -334,11 +344,55 @@ impl FitsSource {
     }
 }
 
-fn inspect_image(
-    fits: &mut FitsFile,
-    index: usize,
-    file_bytes: u64,
-) -> Result<Option<ArtifactDataset>, String> {
+fn count_hdus(fits: &mut FitsFile, file: &File, file_bytes: u64) -> Result<usize, String> {
+    use fitsio::sys::{ffghadll, ffmahd};
+    use std::ptr::null_mut;
+
+    // CFITSIO's fits_get_num_hdus stops scanning on any error, including a
+    // malformed extension. Check each HDU and its padded extent explicitly.
+    let mut previous_end = 0;
+    for hdu_count in 1..=MAX_HDUS {
+        let mut end = 0;
+        let mut status = 0;
+        // SAFETY: The FITS handle and output pointers are valid. The unused
+        // type and address outputs are optional and can be null.
+        unsafe {
+            let raw = fits.as_raw();
+            ffmahd(raw, hdu_count as i32, null_mut(), &mut status);
+            ffghadll(raw, null_mut(), null_mut(), &mut end, &mut status);
+        }
+        fitsio::errors::check_status(status)
+            .map_err(|error| format!("Cannot inspect FITS HDU {}: {error}", hdu_count - 1))?;
+        let end = end as u64;
+        if end <= previous_end || end > file_bytes {
+            return Err(format!(
+                "FITS HDU {} has an invalid data extent",
+                hdu_count - 1
+            ));
+        }
+        if end == file_bytes {
+            return Ok(hdu_count);
+        }
+        let mut extension = [0; 8];
+        file.read_exact_at(&mut extension, end)
+            .map_err(|error| format!("Cannot read FITS HDU {hdu_count} signature: {error}"))?;
+        // FITS 4.0 allows special records after the last HDU. They have no
+        // XTENSION signature and are outside the image catalog.
+        if extension != *b"XTENSION" {
+            return Ok(hdu_count);
+        }
+        previous_end = end;
+    }
+    Err("FITS file must contain between 1 and 1024 HDUs".to_owned())
+}
+
+enum ImageHdu {
+    Supported(ArtifactDataset),
+    Unsupported(String),
+    NonImage,
+}
+
+fn inspect_image(fits: &mut FitsFile, index: usize, file_bytes: u64) -> Result<ImageHdu, String> {
     let hdu = FitsHdu {
         info: HduInfo::AnyInfo,
         number: index,
@@ -346,12 +400,14 @@ fn inspect_image(
     if optional_key::<bool>(&hdu, fits, "ZIMAGE")?.unwrap_or(false)
         || optional_key::<bool>(&hdu, fits, "ZTABLE")?.unwrap_or(false)
     {
-        return Err(format!("Compressed FITS HDU {index} is unsupported"));
+        return Ok(ImageHdu::Unsupported(format!(
+            "Compressed FITS HDU {index} is unsupported"
+        )));
     }
     let extension = optional_key::<String>(&hdu, fits, "XTENSION")?;
     if index > 0 && extension.as_deref().map(str::trim) != Some("IMAGE") {
         // Tables are not array datasets; do not allocate their column metadata.
-        return Ok(None);
+        return Ok(ImageHdu::NonImage);
     }
     if index == 0 && !required_key::<bool>(&hdu, fits, "SIMPLE")? {
         return Err("FITS primary header does not declare SIMPLE = T".to_owned());
@@ -360,16 +416,28 @@ fn inspect_image(
         || optional_key::<i64>(&hdu, fits, "PCOUNT")?.unwrap_or(0) != 0
         || optional_key::<i64>(&hdu, fits, "GCOUNT")?.unwrap_or(1) != 1
     {
-        return Err(format!("FITS HDU {index} uses unsupported image groups"));
+        return Ok(ImageHdu::Unsupported(format!(
+            "FITS HDU {index} uses unsupported image groups"
+        )));
     }
     let rank = required_key::<i64>(&hdu, fits, "NAXIS")?;
     if rank == 0 {
-        return Ok(None);
+        return Ok(ImageHdu::NonImage);
     }
-    if !(1..=MAX_RANK as i64).contains(&rank) {
-        return Err(format!(
+    let mut header = BTreeMap::new();
+    for key in ["BSCALE", "BZERO"] {
+        if let Some(value) = optional_key::<f64>(&hdu, fits, key)? {
+            if !value.is_finite() {
+                return Err(format!("FITS HDU {index} has non-finite {key}"));
+            }
+            header.insert(key.to_owned(), value.to_string());
+        }
+    }
+    let has_blank = optional_key::<i64>(&hdu, fits, "BLANK")?.is_some();
+    if rank > MAX_RANK as i64 {
+        return Ok(ImageHdu::Unsupported(format!(
             "FITS HDU {index} exceeds the supported rank of 1–8"
-        ));
+        )));
     }
     let bitpix = required_key::<i64>(&hdu, fits, "BITPIX")?;
     let source_type = match image_type(bitpix)? {
@@ -383,12 +451,11 @@ fn inspect_image(
     };
     // fitsio does not expose a null mask and CFITSIO can otherwise return an
     // integer BLANK sentinel as an ordinary number. Reject the entire image.
-    if optional_key::<String>(&hdu, fits, "BLANK")?.is_some() {
-        return Err(format!(
+    if has_blank {
+        return Ok(ImageHdu::Unsupported(format!(
             "FITS HDU {index} declares BLANK; undefined integer pixels are unsupported"
-        ));
+        )));
     }
-    let mut header = BTreeMap::new();
     header.insert("BITPIX".to_owned(), bitpix.to_string());
     header.insert("NAXIS".to_owned(), rank.to_string());
     let mut shape = Vec::with_capacity(rank as usize);
@@ -396,14 +463,14 @@ fn inspect_image(
     for axis in 1..=rank {
         let key = format!("NAXIS{axis}");
         let length = required_key::<i64>(&hdu, fits, &key)?;
-        let length = usize::try_from(length)
-            .ok()
-            .filter(|length| *length > 0)
-            .ok_or_else(|| format!("FITS HDU {index} has invalid {key}"))?;
+        let length =
+            usize::try_from(length).map_err(|_| format!("FITS HDU {index} has invalid {key}"))?;
+        if length == 0 {
+            return Ok(ImageHdu::NonImage);
+        }
         element_count = element_count
             .checked_mul(length)
-            .filter(|count| *count <= MAX_ELEMENTS)
-            .ok_or_else(|| format!("FITS HDU {index} exceeds the 128 Mi element limit"))?;
+            .ok_or_else(|| format!("FITS HDU {index} element count overflows"))?;
         header.insert(key, length.to_string());
         for prefix in ["CTYPE", "CUNIT"] {
             let key = format!("{prefix}{axis}");
@@ -421,6 +488,11 @@ fn inspect_image(
             "FITS HDU {index} declares more image data than the source file contains"
         ));
     }
+    if element_count > MAX_ELEMENTS {
+        return Ok(ImageHdu::Unsupported(format!(
+            "FITS HDU {index} exceeds the 128 Mi element limit"
+        )));
+    }
     let name = optional_key::<String>(&hdu, fits, "EXTNAME")?;
     let units = optional_key::<String>(&hdu, fits, "BUNIT")?;
     for (key, value) in [
@@ -432,15 +504,7 @@ fn inspect_image(
             header.insert(key.to_owned(), value.clone());
         }
     }
-    for key in ["BSCALE", "BZERO"] {
-        if let Some(value) = optional_key::<f64>(&hdu, fits, key)? {
-            if !value.is_finite() {
-                return Err(format!("FITS HDU {index} has non-finite {key}"));
-            }
-            header.insert(key.to_owned(), value.to_string());
-        }
-    }
-    Ok(Some(ArtifactDataset {
+    Ok(ImageHdu::Supported(ArtifactDataset {
         index,
         name: name
             .filter(|name| !name.trim().is_empty())

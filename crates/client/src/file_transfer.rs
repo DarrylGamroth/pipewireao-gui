@@ -57,6 +57,10 @@ pub enum FileRequest {
         offset: u64,
         count: usize,
     },
+    /// Release a decoded array while keeping its completed upload available.
+    ReleaseDataset {
+        file_id: FileId,
+    },
     /// Release an identity on this connection. Already released files are harmless.
     Close {
         file_id: FileId,
@@ -91,6 +95,10 @@ pub enum FileResponse {
         offset: u64,
         #[serde(skip)]
         payload: Vec<u8>,
+    },
+    ReleasedDataset {
+        file_id: FileId,
+        file_available: bool,
     },
     Closed {
         file_id: FileId,
@@ -338,6 +346,7 @@ mod tests {
                 offset: 9,
                 count: MAX_VALUE_COUNT,
             },
+            FileRequest::ReleaseDataset { file_id: 5 },
             FileRequest::Close { file_id: 5 },
         ] {
             assert_eq!(
@@ -354,15 +363,22 @@ mod tests {
             attributes: Default::default(),
             header: Vec::new(),
         };
-        let response = FileResponse::Inspected {
-            file_id: 5,
-            display_name: "α.fits".into(),
-            datasets: vec![dataset],
-        };
-        assert_eq!(
-            decode_response(&encode_response(&response).unwrap()).unwrap(),
-            response
-        );
+        for response in [
+            FileResponse::Inspected {
+                file_id: 5,
+                display_name: "α.fits".into(),
+                datasets: vec![dataset],
+            },
+            FileResponse::ReleasedDataset {
+                file_id: 5,
+                file_available: true,
+            },
+        ] {
+            assert_eq!(
+                decode_response(&encode_response(&response).unwrap()).unwrap(),
+                response
+            );
+        }
     }
 
     #[test]

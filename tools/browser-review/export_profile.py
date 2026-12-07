@@ -91,17 +91,28 @@ def memory_summary(samples, release, revoke):
                 sample_interval_median_ms=statistics.median(intervals), sample_interval_max_ms=max(intervals))
 
 
-def summary(timing, samples, rss):
+def summary(timing, samples, rss, *, idle_canvas=False):
     release, click, revoke = (timing[key] for key in ('release', 'clicked', 'revoked'))
     assert release <= timing['blob'] <= click < revoke
     record = {}
     for key in ('frames', 'paints'):
         ticks = timing[key]
+        if idle_canvas and key == 'paints':
+            # A static inspection pane may have no paints between clicks. Only
+            # count the part of each paint gap inside the measured export.
+            during = [release, *(tick for tick in ticks if release < tick < click), click]
+            record[key] = dict(paints_during_export=len(during) - 2,
+                               export_max=max(b - a for a, b in zip(during, during[1:])))
+            continue
         control = [b - a for a, b in zip(ticks, ticks[1:]) if release - 1200 <= a < b <= release]
         active = gaps(ticks, release, click)
         assert control and active and ticks[-1] >= revoke
         record[key] = dict(baseline_median=statistics.median(control), baseline_max=max(control),
                            export_max=max(active))
+    if timing.get('firstWorkerRequest') is not None:
+        assert release <= timing['workerCreated'] <= timing['firstWorkerRequest'] <= click
+        record['click_to_worker_creation_ms'] = timing['workerCreated'] - release
+        record['click_to_first_worker_request_ms'] = timing['firstWorkerRequest'] - release
     record['click_to_download_ms'] = click - release
     record['longest_main_task_ms'] = max((duration for start, duration in timing['longTasks']
                                           if start < click and start + duration > release), default=0)

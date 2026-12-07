@@ -146,7 +146,7 @@ class InspectionFixture(Fixture):
         return reply, output
 
 
-def validate_download(path):
+def validate_download(path, cards):
     """Check every pixel, both HDUs, and the typed provenance independently of the encoder."""
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -183,7 +183,8 @@ def validate_download(path):
                                 black=black, white=white, query_region=None,
                                 viewport=dict(min_x=0, min_y=0, max_x=1, max_y=1)), presentation
     assert properties == dict(origin='local_fits_inspection', representation='decoded inspection values',
-                              dataset=DATASET, axis_order=[1, 2, 3], selected_coordinates=[], units='adu',
+                              dataset=dict(DATASET, header=cards), axis_order=[1, 2],
+                              selected_coordinates=[], units='adu',
                               exported_at_unix_nanoseconds=str(EXPORT_MS * 1_000_000),
                               presentation=presentation), properties
     return dict(file_bytes=path.stat().st_size, primary_bytes=DECODED_BYTES, primary_sha256=digest.hexdigest(),
@@ -261,9 +262,9 @@ def run(page, browser, url, source, cards, report, controls):
         timing = page.evaluate('window.exportTiming')
     assert process_tree(pid) == pids, 'Chromium process set changed in the sampling window'
     report.update(chromium=browser.version, kernel=platform.release(), process_count=len(pids),
-                  summary=summary(timing, samples, rss), timing=timing, pss=samples, renderer_rss=rss)
+                  summary=summary(timing, samples, rss, idle_canvas=True), timing=timing, pss=samples, renderer_rss=rss)
     assert download.suggested_filename == 'image.fits' and download.failure() is None
-    report['fits'] = validate_download(download.path())
+    report['fits'] = validate_download(download.path(), cards)
     download.delete()
 
 

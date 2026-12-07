@@ -2,8 +2,21 @@
 (() => {
     const clock = () => performance.timeOrigin + performance.now();
     const timing = { frames: [], paints: [], longTasks: [], release: null, blob: null,
-                     clicked: null, revoked: null };
+                     clicked: null, revoked: null, workerCreated: null, firstWorkerRequest: null };
     window.exportTiming = timing;
+    window.Worker = class extends Worker {
+        constructor(url, options) {
+            super(url, options);
+            if (new URL(url, document.baseURI).pathname.endsWith('/fits-export-worker.js')) {
+                timing.workerCreated = clock();
+                this.addEventListener('message', ({data}) => {
+                    if (data === 'next' && timing.firstWorkerRequest === null) {
+                        timing.firstWorkerRequest = clock();
+                    }
+                });
+            }
+        }
+    };
     function frame() {
         timing.frames.push(clock());
         requestAnimationFrame(frame);

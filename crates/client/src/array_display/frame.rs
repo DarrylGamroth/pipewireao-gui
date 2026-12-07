@@ -314,13 +314,18 @@ fn raw_video_value(frame: &VideoFrameSnapshot, index: usize) -> u16 {
 pub(crate) struct NdArrayPlane<'a> {
     frame: &'a NdArrayFrameSnapshot,
     index: usize,
+    units: Option<&'a str>,
     rows: u32,
     columns: u32,
     count: usize,
 }
 
 impl<'a> NdArrayPlane<'a> {
-    pub(crate) fn new(frame: &'a NdArrayFrameSnapshot, index: usize) -> Result<Self, String> {
+    pub(crate) fn new(
+        frame: &'a NdArrayFrameSnapshot,
+        index: usize,
+        units: Option<&'a str>,
+    ) -> Result<Self, String> {
         let [planes, rows, columns] = frame.native_shape.as_slice() else {
             return Err("named plane requires a rank-three ndarray".into());
         };
@@ -353,6 +358,7 @@ impl<'a> NdArrayPlane<'a> {
         Ok(Self {
             frame,
             index,
+            units,
             rows: *rows,
             columns: *columns,
             count,
@@ -394,6 +400,9 @@ impl ScalarFrame for NdArrayPlane<'_> {
             &crate::client::SampleSnapshot::NdArray(self.frame.clone()),
         );
         request.properties["selected_plane"] = serde_json::json!({"axis":0,"index":self.index,"source_shape":self.frame.native_shape,"source_layout":format!("{:?}",self.frame.layout)});
+        if let Some(units) = self.units {
+            request.properties["units"] = serde_json::json!(units);
+        }
         request.array.shape = vec![self.rows as usize, self.columns as usize];
         request.array.layout = NdArrayLayout::RowMajor;
         request.array.bytes = std::sync::Arc::new(crate::client::SampleBytes::new(bytes));
@@ -494,7 +503,7 @@ mod plane_tests {
     fn plane_export_copies_exact_source_values_in_display_order() {
         for layout in [NdArrayLayout::RowMajor, NdArrayLayout::ColumnMajor] {
             let mut source = frame(layout);
-            let request = NdArrayPlane::new(&source, 1)
+            let request = NdArrayPlane::new(&source, 1, None)
                 .unwrap()
                 .fits_export()
                 .unwrap();
@@ -521,12 +530,55 @@ mod plane_tests {
     }
 
     #[test]
+    fn plane_export_freezes_the_selected_unit_for_the_fits_image() {
+        let mut source = frame(NdArrayLayout::RowMajor);
+        source.native_shape[0] = 3;
+        let mut bytes = source.bytes.to_vec();
+        bytes.extend((200..206).flat_map(|value| (value as f32).to_le_bytes()));
+        source.bytes = Arc::new(SampleBytes::new(bytes));
+        let directory = tempfile::tempdir().unwrap();
+
+        let mut units = [Some("m".to_owned()), Some("V".to_owned()), None];
+        let requests: Vec<_> = units
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| {
+                NdArrayPlane::new(&source, index, unit.as_deref())
+                    .unwrap()
+                    .fits_export()
+                    .unwrap()
+            })
+            .collect();
+        units.fill(None);
+        for (index, (request, unit)) in requests
+            .iter()
+            .zip([Some("m"), Some("V"), None])
+            .enumerate()
+        {
+            assert_eq!(request.properties["selected_plane"]["index"], index);
+            assert_eq!(request.properties["units"].as_str(), unit);
+            let path = directory.path().join(format!("plane-{index}.fits"));
+            std::fs::write(&path, crate::fits_export::encode_fits(request).unwrap()).unwrap();
+            let mut file = fitsio::FitsFile::open(path).unwrap();
+            let image = file.primary_hdu().unwrap();
+            assert_eq!(
+                image.read_key::<String>(&mut file, "BUNIT").ok().as_deref(),
+                unit
+            );
+            assert_eq!(
+                image.read_section::<Vec<f32>>(&mut file, 0, 1).unwrap(),
+                [(100 * index) as f32]
+            );
+        }
+    }
+
+    #[test]
     fn rectangular_named_planes_preserve_layout_values_and_native_identity() {
         for layout in [NdArrayLayout::RowMajor, NdArrayLayout::ColumnMajor] {
             let frame = frame(layout);
             assert!(ScalarFrame::validate(&frame).is_err());
             for q in 0..2 {
-                let plane = NdArrayPlane::new(&frame, q).unwrap();
+                let plane = NdArrayPlane::new(&frame, q, None).unwrap();
                 assert_eq!(plane.validate().unwrap(), 6);
                 assert_eq!((plane.rows(), plane.columns()), (2, 3));
                 assert_eq!(plane.ndarray_rank(), Some(3));
@@ -554,7 +606,7 @@ mod plane_tests {
     #[test]
     fn named_plane_rejects_invalid_shape_layout_payload_and_selection() {
         let original = frame(NdArrayLayout::RowMajor);
-        assert!(NdArrayPlane::new(&original, 2).is_err());
+        assert!(NdArrayPlane::new(&original, 2, None).is_err());
         for mutation in 0..7 {
             let mut frame = original.clone();
             match mutation {
@@ -566,7 +618,10 @@ mod plane_tests {
                 5 => frame.element_type = NdArrayElementType::Unsupported(0),
                 _ => frame.native_shape = vec![u32::MAX; 3],
             }
-            assert!(NdArrayPlane::new(&frame, 0).is_err(), "case {mutation}");
+            assert!(
+                NdArrayPlane::new(&frame, 0, None).is_err(),
+                "case {mutation}"
+            );
         }
     }
 }

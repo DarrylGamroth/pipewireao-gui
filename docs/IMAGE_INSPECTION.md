@@ -63,7 +63,11 @@ read the original card.
 Inspection preserves NaN and infinities so finite
 sample counts remain meaningful. RTC parameter import continues to reject
 nonfinite values. The native viewer opens files while disconnected. The
-browser uses the bridge file service. Saved display settings do not
+browser uses the bridge file service. The HDU picker lists supported images
+by their original HDU indices. If one image exceeds the decode limit or its
+transfer is interrupted, select another image from the same uploaded file.
+If the bridge loses the upload, the viewer asks you to open the file again.
+Saved display settings do not
 automatically reopen a filesystem path.
 
 ## Vocabulary and equations

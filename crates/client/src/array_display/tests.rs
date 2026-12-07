@@ -48,6 +48,9 @@ fn source(object: u64) -> NodeIdentity {
 fn gray8(width: u32, height: u32, pixels: Vec<u8>) -> VideoFrameSnapshot {
     VideoFrameSnapshot {
         metadata_records: Vec::new(),
+        trigger_classification: None,
+        optical_classification: None,
+        acquisition: None,
         source: source(10),
         sample_revision: 1,
         header: None,
@@ -61,6 +64,9 @@ fn gray8(width: u32, height: u32, pixels: Vec<u8>) -> VideoFrameSnapshot {
 fn gray16(width: u32, height: u32, pixels: Vec<u16>) -> VideoFrameSnapshot {
     VideoFrameSnapshot {
         metadata_records: Vec::new(),
+        trigger_classification: None,
+        optical_classification: None,
+        acquisition: None,
         source: source(10),
         sample_revision: 1,
         header: None,
@@ -279,8 +285,8 @@ fn changing_levels_or_plane_keeps_other_tiles_pixels_unchanged() {
     );
     frame.native_rank = 3;
     frame.native_shape = vec![2, 2, 2];
-    let a = NdArrayPlane::new(&frame, 0).unwrap();
-    let b = NdArrayPlane::new(&frame, 1).unwrap();
+    let a = NdArrayPlane::new(&frame, 0, None).unwrap();
+    let b = NdArrayPlane::new(&frame, 1, None).unwrap();
     let mut left = ArrayDisplay::new(ScalarColormap::Viridis);
     let mut right = ArrayDisplay::new(ScalarColormap::Viridis);
     image_frame(&context, &mut left, &a, vec![]);

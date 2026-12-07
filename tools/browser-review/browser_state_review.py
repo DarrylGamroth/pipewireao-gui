@@ -186,7 +186,7 @@ def main():
     parser.add_argument('--chromium', required=True)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--case', choices=('all', 'rate', 'persistence', 'clock', 'deadlines',
-                                           'dm-deadline', 'selection', 'workspace', 'artifact-hdus',
+                                           'dm-deadline', 'selection', 'workspace', 'artifact-hdus', 'inspection-hdus',
                                            'rtc-deadline', 'http-deadlines', 'management-receipts',
                                            'batch-disconnect', 'connection'), default='all')
     args = parser.parse_args()
@@ -223,6 +223,11 @@ def main():
             from artifact_hdus_case import artifact_hdus
             context, page = new()
             report['artifact_hdus'] = artifact_hdus(page, args.url, attach)
+            context.close()
+        if args.case in ('all', 'inspection-hdus'):
+            from inspection_hdus_case import inspection_hdus
+            context, page = new()
+            report['inspection_hdus'] = inspection_hdus(page, args.url, attach)
             context.close()
         if args.case in ('all', 'dm-deadline'):
             report['dm_deadline'] = []

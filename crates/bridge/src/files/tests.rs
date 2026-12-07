@@ -620,3 +620,67 @@ fn completed_file_rebinding_symlinks_and_modification_are_rejected() {
         );
     }
 }
+
+#[test]
+fn releasing_a_partial_read_keeps_only_a_valid_completed_upload() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let mut service = FileService::new();
+    let file_id = upload(&mut service, &fits(false));
+    let other_id = upload(&mut service, &fits(false));
+    let read = FileRequest::ReadDataset {
+        file_id,
+        dataset: 0,
+    };
+    service.process(read.clone()).unwrap();
+    service
+        .process(FileRequest::ReadValues {
+            file_id,
+            offset: 0,
+            count: 1,
+        })
+        .unwrap();
+    let reserved = RESERVED_DECODED.load(Ordering::Acquire);
+    assert!(reserved > 0);
+    assert_eq!(
+        service
+            .process(FileRequest::ReleaseDataset { file_id: other_id })
+            .unwrap(),
+        FileResponse::ReleasedDataset {
+            file_id: other_id,
+            file_available: true
+        }
+    );
+    assert_eq!(RESERVED_DECODED.load(Ordering::Acquire), reserved);
+
+    let release = FileRequest::ReleaseDataset { file_id };
+    for _ in 0..2 {
+        assert_eq!(
+            service.process(release.clone()).unwrap(),
+            FileResponse::ReleasedDataset {
+                file_id,
+                file_available: true
+            }
+        );
+        assert_eq!(RESERVED_DECODED.load(Ordering::Acquire), 0);
+    }
+    assert!(service.process(FileRequest::Inspect { file_id }).is_ok());
+    service.process(read).unwrap();
+
+    let path = service.completed_path(file_id).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(1)
+        .unwrap();
+    assert_eq!(
+        service.process(release).unwrap(),
+        FileResponse::ReleasedDataset {
+            file_id,
+            file_available: false
+        }
+    );
+    assert_eq!(RESERVED_DECODED.load(Ordering::Acquire), 0);
+    assert!(!path.exists());
+    assert!(service.completed_path(other_id).is_ok());
+}

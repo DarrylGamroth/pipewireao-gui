@@ -516,7 +516,7 @@ impl Panel for NdArrayPanel {
         let native_frame = retained_frame.as_deref().or(latest_native_frame);
         let projected = native_frame
             .zip(selected_plane)
-            .map(|(frame, plane)| NdArrayPlane::new(frame, plane.index))
+            .map(|(frame, plane)| NdArrayPlane::new(frame, plane.index, plane.units.as_deref()))
             .transpose();
         if let Err(error) = &projected {
             plane_error = Some(error.clone());
@@ -1279,7 +1279,7 @@ view:
         let frame = snapshot
             .ndarray_frame(panel.selected_source.unwrap())
             .unwrap();
-        let plane = NdArrayPlane::new(frame, selected.index).unwrap();
+        let plane = NdArrayPlane::new(frame, selected.index, selected.units.as_deref()).unwrap();
         let mut output = context.run_ui(Default::default(), |ui| {
             panel.display.show(ui, &plane, true).unwrap();
         });
