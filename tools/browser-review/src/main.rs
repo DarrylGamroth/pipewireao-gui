@@ -38,6 +38,7 @@ struct PipeWireAoApp {
     view_group_ids: BTreeMap<String, String>,
     tiles_workspace: Option<tiles::TileWorkspace>,
     navigation: Navigation<PanelTab>,
+    arrange_ui: workspace::arrange_ui::ArrangeUi,
     workspace_layout: ShelfLayout,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
@@ -64,6 +65,7 @@ impl PipeWireAoApp {
             view_group_ids: BTreeMap::new(),
             tiles_workspace: None,
             navigation: Navigation::default(),
+            arrange_ui: workspace::arrange_ui::ArrangeUi::default(),
             workspace_layout: ShelfLayout::new(220.0),
             settings_layout: SettingsLayout::default(),
             settings_popup: None,
@@ -291,6 +293,7 @@ impl eframe::App for PipeWireAoApp {
                 },
             );
             self.workspace_layout = workspace_layout;
+            self.show_arrange_layout(ui.ctx());
             self.show_panel_settings_popup(ui.ctx());
             if let Some(tiles) = &mut self.tiles_workspace {
                 tiles.finish_frame();
