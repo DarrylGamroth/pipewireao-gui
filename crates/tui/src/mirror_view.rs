@@ -4,10 +4,13 @@ use ratatui::{
     layout::{Position, Rect},
     style::{Color, Stylize},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 
-use crate::{mirrors::Mirrors, view::MapScale};
+use crate::{
+    mirrors::Mirrors,
+    view::{MapScale, PanelStyle},
+};
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
 const SELECTED: [u8; 3] = [255, 255, 0];
@@ -17,11 +20,9 @@ pub fn draw_panel(
     panel: Rect,
     mirrors: &Mirrors,
     index: usize,
-    focused: bool,
+    style: PanelStyle,
 ) -> Option<Grid> {
-    let title = Span::raw(mirrors.title(index));
-    let title = if focused { title.reversed() } else { title };
-    let block = Block::bordered().title(title);
+    let block = style.block(mirrors.title(index));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 

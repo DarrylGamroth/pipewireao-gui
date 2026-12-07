@@ -128,7 +128,7 @@ fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
                 wfs.selected(),
                 snapshot,
                 &mut MouseTargets::default(),
-                true,
+                Default::default(),
             )
         })
         .unwrap()
@@ -228,7 +228,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
                 wfs.selected(),
                 model.snapshot(),
                 &mut mouse,
-                true,
+                Default::default(),
             );
         })
         .unwrap();
@@ -302,7 +302,7 @@ fn settings_search_edits_selection_and_switches_the_map_scale() {
                 wfs.selected(),
                 &ClientSnapshot::default(),
                 &mut mouse,
-                true,
+                Default::default(),
             );
         })
         .unwrap();

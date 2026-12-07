@@ -5,7 +5,7 @@ use ratatui::layout::{Position, Rect};
 use crate::{
     app::{App, Edit, Page},
     mirror_view::Grid,
-    workspace::DataPanel,
+    workspace::Panel,
 };
 
 pub enum Button {
@@ -51,7 +51,7 @@ pub struct MouseTargets {
     pub buttons: Vec<(Rect, Button)>,
     lists: Vec<(Rect, List, usize, usize)>,
     pub panels: Vec<(usize, Rect, Option<Grid>)>,
-    pub data_panels: Vec<(DataPanel, Rect)>,
+    pub tiles: Vec<(Panel, Rect)>,
     pub settings: Rect,
     pub workspace: Rect,
     pub workspace_search: Rect,
@@ -81,11 +81,15 @@ impl MouseTargets {
             app.key(*key);
             return true;
         }
-        let Some((area, list, offset, count)) = self
-            .lists
-            .iter()
-            .copied()
-            .find(|(area, _, _, _)| area.contains(position))
+        let Some((area, list, offset, count)) =
+            self.lists.iter().copied().find(|(area, list, _, _)| {
+                area.contains(position)
+                    && matches!(
+                        (&app.edit, list),
+                        (Some(Edit::TransactionTarget(_)), List::TransactionTargets)
+                            | (Some(Edit::Artifact(_)), List::TransactionArtifacts)
+                    )
+            })
         else {
             return false;
         };
@@ -124,6 +128,30 @@ impl MouseTargets {
         }
         if app.editing_settings() {
             return false;
+        }
+        if self.workspace.contains(position) {
+            let action = if let Some(forward) = step {
+                app.workspace.focused = true;
+                app.workspace
+                    .key(if forward { KeyCode::Down } else { KeyCode::Up })
+            } else {
+                app.workspace
+                    .click(position, self.workspace, self.workspace_search)
+            };
+            if let Some(action) = action {
+                if matches!(
+                    action,
+                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
+                ) {
+                    app.workspace.leave();
+                }
+                crate::workspace::apply(app, action);
+            }
+            return true;
+        }
+        let panel = self.tiles.iter().find(|(_, area)| area.contains(position));
+        if let Some(&(panel, _)) = panel {
+            panel.focus(app);
         }
         if step.is_none()
             && let Some((_, button)) = self
@@ -165,26 +193,6 @@ impl MouseTargets {
             }
             return true;
         }
-        if self.workspace.contains(position) {
-            let action = if let Some(forward) = step {
-                app.workspace.focused = true;
-                app.workspace
-                    .key(if forward { KeyCode::Down } else { KeyCode::Up })
-            } else {
-                app.workspace
-                    .click(position, self.workspace, self.workspace_search)
-            };
-            if let Some(action) = action {
-                if matches!(
-                    action,
-                    pipewireao_gui::workspace_navigation::Action::Reveal(_)
-                ) {
-                    app.workspace.leave();
-                }
-                crate::workspace::apply(app, action);
-            }
-            return true;
-        }
         app.workspace.leave();
         if let Some(forward) = step {
             if self.event_log.contains(position) {
@@ -222,13 +230,6 @@ impl MouseTargets {
                 Page::Wfs => app.wfs.click_settings(position),
                 _ => false,
             };
-        }
-        let panel = self
-            .data_panels
-            .iter()
-            .find(|(_, area)| area.contains(position));
-        if let Some(&(panel, _)) = panel {
-            panel.focus(app);
         }
         if let Some(&area) = self.wfs_maps.iter().find(|area| area.contains(position)) {
             if let Some(forward) = step {

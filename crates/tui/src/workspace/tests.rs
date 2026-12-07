@@ -161,14 +161,14 @@ fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row(
     app.key(KeyCode::Char('h'));
     assert!(!app.workspace.visible());
     assert_ne!(app.mirrors.selected(), 0);
-    assert!(app.workspace.pinned(DataPanel::Mirror(0)));
+    assert!(app.workspace.pinned(Panel::Mirror(0)));
 
     apply(&mut app, Action::SetVisibility(selected.clone(), false));
     assert_eq!(active(&app), demanded);
     apply(&mut app, Action::SetVisibility(demanded.clone(), false));
-    assert!(visible_data_panels(&app, 4).is_empty());
+    assert!(visible_panels(&app, 4).is_empty());
     apply(&mut app, Action::Reveal(selected));
-    assert!(!visible_data_panels(&app, 4).is_empty());
+    assert!(!visible_panels(&app, 4).is_empty());
 }
 
 #[test]
@@ -195,21 +195,21 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
     let (_, mouse) = draw(&mut app, &mut terminal);
     let panel_area = |panel| {
         mouse
-            .data_panels
+            .tiles
             .iter()
             .find(|(item, _)| *item == panel)
             .unwrap()
             .1
     };
-    let mirror = panel_area(DataPanel::Mirror(0));
-    let wfs = panel_area(DataPanel::Wfs(0));
-    let chart = panel_area(DataPanel::Chart(0));
+    let mirror = panel_area(Panel::Mirror(0));
+    let wfs = panel_area(Panel::Wfs(0));
+    let chart = panel_area(Panel::Chart(0));
     assert_eq!(mirror.right(), wfs.x);
     assert!(wfs.bottom() <= chart.y);
     app.key(KeyCode::Char('p'));
 
     assert!(mouse.handle(&mut app, click(wfs)));
-    assert_eq!(focused_data_panel(&app), Some(DataPanel::Wfs(0)));
+    assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
     app.key(KeyCode::Char('s'));
     let (rows, _) = draw(&mut app, &mut terminal);
     assert!(rows.iter().any(|row| row.contains("Settings · SHWFS")));
@@ -219,27 +219,111 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
     assert_eq!(
         draw(&mut app, &mut narrow)
             .1
-            .data_panels
+            .tiles
             .iter()
             .map(|(panel, _)| *panel)
             .collect::<Vec<_>>(),
-        [DataPanel::Wfs(0)]
+        [Panel::Wfs(0)]
     );
     app.key(KeyCode::Char('p'));
     app.key(KeyCode::Char('c'));
-    assert!(draw(&mut app, &mut terminal).1.data_panels.is_empty());
+    assert_eq!(
+        draw(&mut app, &mut terminal)
+            .1
+            .tiles
+            .iter()
+            .map(|(panel, _)| *panel)
+            .collect::<Vec<_>>(),
+        [Panel::Session, Panel::Mirror(0), Panel::Chart(0)]
+    );
     app.key(KeyCode::Char('m'));
     let (_, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(
         mouse
-            .data_panels
+            .tiles
             .iter()
             .map(|(panel, _)| *panel)
             .collect::<Vec<_>>(),
-        [DataPanel::Mirror(0), DataPanel::Chart(0)]
+        [Panel::Mirror(0), Panel::Chart(0)]
     );
-    assert!(mouse.handle(&mut app, click(mouse.data_panels[1].1)));
-    assert_eq!(focused_data_panel(&app), Some(DataPanel::Chart(0)));
+    assert!(mouse.handle(&mut app, click(mouse.tiles[1].1)));
+    assert_eq!(focused_panel(&app), Some(Panel::Chart(0)));
     app.key(KeyCode::Enter);
-    assert!(!app.workspace.pinned(DataPanel::Chart(0)));
+    assert!(!app.workspace.pinned(Panel::Chart(0)));
+}
+
+#[test]
+fn session_transaction_and_diagnostics_use_the_same_pins_as_data_panels() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(180, 48)).unwrap();
+    let click = |area: Rect| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: area.x,
+        row: area.y,
+        modifiers: KeyModifiers::empty(),
+    };
+    let panels = [
+        (Panel::Session, "RTC session", "Session"),
+        (Panel::Transaction, "RTC transaction", "Transaction"),
+        (Panel::EventLog, "Event log", "Event log"),
+        (Panel::Graph, "PipeWire graph", "Graph"),
+    ];
+    for (panel, title, entry) in panels {
+        panel.focus(&mut app);
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        let (pin, _) = mouse
+            .buttons
+            .iter()
+            .find(|(_, button)| matches!(button, Button::PinPanel))
+            .unwrap();
+        assert!(rows[usize::from(pin.y)].contains("[Pin]"));
+        assert!(rows.last().unwrap().contains("[p] Pin"));
+        assert!(mouse.handle(&mut app, click(*pin)));
+
+        let (rows, _) = draw(&mut app, &mut terminal);
+        assert!(rows.iter().any(|row| row.contains(&format!("┌◆ {title}"))));
+        assert!(rows.iter().any(|row| {
+            row.starts_with('│')
+                && row
+                    .chars()
+                    .take(30)
+                    .collect::<String>()
+                    .contains(&format!("◆ {entry}"))
+        }));
+        assert!(rows.last().unwrap().contains("[p] Unpin"));
+    }
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let tile = |panel| {
+        mouse
+            .tiles
+            .iter()
+            .find(|(item, _)| *item == panel)
+            .unwrap()
+            .1
+    };
+    assert_eq!(mouse.tiles.len(), 4);
+    assert!(mouse.handle(&mut app, click(tile(Panel::Transaction))));
+    assert_eq!(focused_panel(&app), Some(Panel::Transaction));
+    app.key(KeyCode::Char('p'));
+    assert!(!app.workspace.pinned(Panel::Transaction));
+
+    Panel::Mirror(0).focus(&mut app);
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(
+        mouse
+            .tiles
+            .iter()
+            .map(|(panel, _)| *panel)
+            .collect::<Vec<_>>(),
+        [
+            Panel::Session,
+            Panel::Graph,
+            Panel::EventLog,
+            Panel::Mirror(0)
+        ]
+    );
+
+    let mut narrow = Terminal::new(TestBackend::new(78, 23)).unwrap();
+    assert_eq!(draw(&mut app, &mut narrow).1.tiles.len(), 1);
+    assert!(app.workspace.pinned(Panel::Session));
 }

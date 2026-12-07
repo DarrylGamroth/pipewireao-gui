@@ -258,7 +258,7 @@ fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
     ] {
         assert!(text.contains(label), "missing {label}");
     }
-    let (_, second) = mouse.data_panels[1];
+    let (_, second) = mouse.tiles[1];
     assert!(mouse.handle(
         &mut app,
         crossterm::event::MouseEvent {
@@ -317,12 +317,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
             let panels =
                 Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(frame.area());
             for index in visible(&measurements) {
-                measurements.draw_panel(
-                    frame,
-                    panels[index],
-                    index,
-                    index == measurements.selected,
-                );
+                measurements.draw_panel(frame, panels[index], index, Default::default());
             }
         })
         .unwrap();
@@ -362,12 +357,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
             let panels =
                 Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(frame.area());
             for index in visible(&measurements) {
-                measurements.draw_panel(
-                    frame,
-                    panels[index],
-                    index,
-                    index == measurements.selected,
-                );
+                measurements.draw_panel(frame, panels[index], index, Default::default());
             }
         })
         .unwrap();
@@ -442,8 +432,8 @@ fn workspace_moves_out_of_the_way_without_retiring_visible_plots() {
     assert_eq!(
         crate::view::displayed_panels(area, &app),
         [
-            crate::workspace::DataPanel::Chart(0),
-            crate::workspace::DataPanel::Chart(1)
+            crate::workspace::Panel::Chart(0),
+            crate::workspace::Panel::Chart(1)
         ]
     );
 
@@ -470,8 +460,8 @@ fn workspace_moves_out_of_the_way_without_retiring_visible_plots() {
     assert_eq!(
         crate::view::displayed_panels(area, &app),
         [
-            crate::workspace::DataPanel::Chart(0),
-            crate::workspace::DataPanel::Chart(1)
+            crate::workspace::Panel::Chart(0),
+            crate::workspace::Panel::Chart(1)
         ]
     );
 }

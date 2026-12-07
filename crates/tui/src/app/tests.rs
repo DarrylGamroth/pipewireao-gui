@@ -1347,7 +1347,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
         .expect("Close was shown for the observed open loop");
     assert_eq!(
         close.right(),
-        99,
+        98,
         "align the action with the inside of the right border"
     );
     let loop_y = close.y;
@@ -1381,7 +1381,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     assert_eq!(app.loop_closed(0), Some(false));
     let (row, mouse) = draw_loop_row(&mut terminal, &mut app);
     assert!(
-        row.contains("Closing…") && row.ends_with("[Close]│"),
+        row.contains("Closing…") && row.ends_with("[Close]││"),
         "{row}"
     );
     assert!(!row.contains("Requires") && app.status.is_empty());
@@ -1406,7 +1406,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     assert_eq!(app.loop_closed(0), None);
     let (row, _) = draw_loop_row(&mut terminal, &mut app);
     assert!(
-        row.contains("Closing…") && row.ends_with("[Close]│"),
+        row.contains("Closing…") && row.ends_with("[Close]││"),
         "{row}"
     );
     assert!(!row.contains("Requires") && app.status.is_empty());
@@ -1424,17 +1424,17 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     for width in [48, 100] {
         let mut resized = Terminal::new(TestBackend::new(width, 28)).unwrap();
         let (row, mouse) = draw_loop_row(&mut resized, &mut app);
-        assert!(row.contains("Closed") && row.ends_with("[Open]│"), "{row}");
+        assert!(row.contains("Closed") && row.ends_with("[Open]││"), "{row}");
         assert!(mouse.buttons.iter().any(|(bounds, action)| matches!(
             action,
             Button::Loop(0, LoopIntent::Set(false))
-        ) && bounds.right() == width - 1));
+        ) && bounds.right() == width - 2));
     }
 
     app.key(KeyCode::Char('o'));
     let (row, _) = draw_loop_row(&mut terminal, &mut app);
     assert!(
-        row.contains("Opening…") && row.ends_with("[Open]│"),
+        row.contains("Opening…") && row.ends_with("[Open]││"),
         "{row}"
     );
     let request = peer.take_request().unwrap();

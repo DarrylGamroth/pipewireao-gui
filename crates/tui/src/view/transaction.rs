@@ -13,8 +13,13 @@ use crate::{
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
-pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
-    let block = Block::bordered().title("RTC transaction");
+pub(super) fn draw(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    mouse: &mut MouseTargets,
+    block: Block<'_>,
+) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {

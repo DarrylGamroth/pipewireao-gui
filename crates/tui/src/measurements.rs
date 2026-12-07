@@ -9,7 +9,7 @@ use pipewireao_gui::{
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
+    style::{Color, Style},
     symbols::Marker,
     text::{Line, Span},
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph},
@@ -180,11 +180,15 @@ impl Measurements {
         Rect::default()
     }
 
-    pub fn draw_panel(&self, frame: &mut Frame<'_>, area: Rect, index: usize, focused: bool) {
+    pub fn draw_panel(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        index: usize,
+        style: crate::view::PanelStyle,
+    ) {
         let view = &self.views[index];
-        let title = Span::raw(view.title());
-        let title = if focused { title.reversed() } else { title };
-        let block = Block::bordered().title(title);
+        let block = style.block(view.title());
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if let Some(plot) = view.measurement_plot() {

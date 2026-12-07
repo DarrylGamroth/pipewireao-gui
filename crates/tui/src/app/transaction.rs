@@ -244,9 +244,6 @@ impl App {
     }
 
     pub(super) fn poll_transaction(&mut self) -> bool {
-        if self.page != Page::Transaction {
-            return false;
-        }
         if matches!(self.edit, Some(Edit::Artifact(_))) {
             return self.poll_artifact_picker();
         }
@@ -279,7 +276,8 @@ impl App {
             && self.write.is_none()
         {
             self.transaction.reload = false;
-            if let Err(error) = self.submit(RtcCommand::Properties { graph }) {
+            let background = self.page != Page::Transaction;
+            if let Err(error) = self.submit_request(RtcCommand::Properties { graph }, background) {
                 self.error(error);
             }
             return true;

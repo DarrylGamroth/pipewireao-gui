@@ -259,7 +259,7 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
                         frame.area(),
                         mirrors,
                         mirrors.selected(),
-                        true,
+                        Default::default(),
                     );
                 })
                 .unwrap()
@@ -399,7 +399,13 @@ fn terminal_draws_command_order_units_and_measurements() {
     let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
     let frame = terminal
         .draw(|frame| {
-            crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, mirrors.selected(), true);
+            crate::mirror_view::draw_panel(
+                frame,
+                frame.area(),
+                &mirrors,
+                mirrors.selected(),
+                Default::default(),
+            );
         })
         .unwrap();
     let rows: Vec<String> = frame
@@ -637,7 +643,13 @@ fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
         let mut grid = None;
         let frame = terminal
             .draw(|frame| {
-                grid = crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, 0, true)
+                grid = crate::mirror_view::draw_panel(
+                    frame,
+                    frame.area(),
+                    &mirrors,
+                    0,
+                    Default::default(),
+                )
             })
             .unwrap();
         let grid = grid.unwrap().area;
@@ -733,10 +745,10 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
     app.mirrors = mirrors();
     app.show_page(crate::app::Page::Mirrors);
     let visible = |app: &crate::app::App, slots| {
-        crate::workspace::visible_data_panels(app, slots)
+        crate::workspace::visible_panels(app, slots)
             .into_iter()
             .map(|panel| {
-                let crate::workspace::DataPanel::Mirror(index) = panel else {
+                let crate::workspace::Panel::Mirror(index) = panel else {
                     unreachable!()
                 };
                 index
@@ -796,7 +808,7 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
     );
     assert!(app.mirrors.sample(0).is_none());
     assert_eq!(app.mirrors.sample(1).unwrap().values, [2.0; 3]);
-    assert!(app.workspace.pinned(crate::workspace::DataPanel::Mirror(0)));
+    assert!(app.workspace.pinned(crate::workspace::Panel::Mirror(0)));
     assert_eq!(app.mirrors.actuator(0), 1);
     assert!(matches!(
         { let panels = visible(&app, 2); observe_panels(&mut app.mirrors, &mut model, panels) }.as_slice(),

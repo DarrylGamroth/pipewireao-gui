@@ -1,5 +1,7 @@
 mod transaction;
 
+use std::borrow::Cow;
+
 use pipewireao_gui::rtc::{LoopIntent, RtcResult, SessionControl};
 use ratatui::{
     Frame,
@@ -12,7 +14,7 @@ use ratatui::{
 use crate::{
     app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
-    workspace::{DataPanel, focused_data_panel, visible_data_panels},
+    workspace::{PIN_MARKER, Panel, focused_panel, pinned_tabs, visible_panels},
 };
 
 fn areas(area: Rect, app: &App) -> [Rect; 4] {
@@ -25,15 +27,12 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
     .areas(area)
 }
 
-pub fn displayed_panels(area: Rect, app: &App) -> Vec<DataPanel> {
-    if !matches!(app.page, Page::Mirrors | Page::Measurements | Page::Wfs) {
-        return Vec::new();
-    }
+pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
     let browser = app.workspace.regions(areas(area, app)[2])[1];
     let [content, _] = data_regions(browser, app);
     let rows = if content.height >= 24 { 2 } else { 1 };
     let columns = data_columns(content);
-    visible_data_panels(
+    visible_panels(
         app,
         if content.is_empty() {
             0
@@ -128,43 +127,50 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     );
 
     draw_toolbar(frame, toolbar, app, &mut mouse);
-    match app.page {
-        Page::Sessions => draw_sessions(frame, browser, app, &mut mouse),
-        Page::Transaction => transaction::draw(frame, browser, app, &mut mouse),
-        Page::Mirrors | Page::Measurements | Page::Wfs => {
-            draw_data_panels(frame, browser, app, &mut mouse);
-        }
-        Page::Graph => draw_graph(frame, browser, app, &mut mouse),
-        Page::EventLog => crate::diagnostics::draw_event_log(
-            frame,
-            browser,
-            &app.log,
-            &mut app.log_scroll,
-            match app.edit.as_ref() {
-                Some(Edit::ExportLog(path)) => Some(path),
-                _ => None,
-            },
-            &mut mouse,
-        ),
-        Page::RequestHistory => app.history.draw(frame, browser, rtc, &mut mouse),
-    }
+    draw_tiles(frame, browser, app, &mut mouse);
     if !workspace.is_empty() {
         let groups = crate::workspace::groups(app);
         let active = crate::workspace::active(app);
         let mirrors = &app.mirrors;
         let charts = app.measurements.views();
-        mouse.workspace = workspace;
-        mouse.workspace_search = app.workspace.draw(frame, workspace, &groups, &active, &|id| {
+        let can_toggle = |id: &pipewireao_gui::workspace::PanelTab| {
             mirrors.panel_index(id).is_some()
                 || matches!(id, pipewireao_gui::workspace::PanelTab::View(id) if charts.iter().any(|view| view.id() == id))
-        });
+        };
+        let pinned = pinned_tabs(app);
+        mouse.workspace = workspace;
+        mouse.workspace_search =
+            app.workspace
+                .draw(frame, workspace, &groups, &active, &can_toggle, &|id| {
+                    pinned.contains(id)
+                });
     }
 
     draw_footer(frame, footer, app);
     mouse
 }
 
-fn draw_data_panels(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
+#[derive(Clone, Copy, Default)]
+pub struct PanelStyle {
+    focused: bool,
+    pinned: bool,
+}
+
+impl PanelStyle {
+    pub fn block<'a>(self, title: impl Into<Cow<'a, str>>) -> Block<'a> {
+        let mut title = Span::raw(title.into());
+        if self.focused {
+            title = title.reversed();
+        }
+        let mut line = Line::from(title);
+        if self.pinned {
+            line.spans.insert(0, PIN_MARKER.yellow());
+        }
+        Block::bordered().title(line)
+    }
+}
+
+fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
     let panels = displayed_panels(frame.area(), app);
     let [content, sidebar] = data_regions(area, app);
     if app.settings_open() {
@@ -196,25 +202,54 @@ fn draw_data_panels(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mu
         frame.render_widget(Line::raw(message), content);
         return;
     }
-    let focused = focused_data_panel(app);
+    let focused = focused_panel(app);
     let columns = data_columns(content);
     let rows =
         Layout::vertical(vec![Constraint::Fill(1); panels.len().div_ceil(columns)]).split(content);
     for (panels, row) in panels.chunks(columns).zip(rows.iter().copied()) {
         let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(row);
         for (&panel, cell) in panels.iter().zip(cells.iter().copied()) {
-            mouse.data_panels.push((panel, cell));
-            let focused = Some(panel) == focused;
+            mouse.tiles.push((panel, cell));
+            let style = PanelStyle {
+                focused: Some(panel) == focused,
+                pinned: app.workspace.pinned(panel),
+            };
             match panel {
-                DataPanel::Mirror(index) => {
+                Panel::Session => {
+                    draw_sessions(frame, cell, app, mouse, style.block("RTC session"))
+                }
+                Panel::Transaction => {
+                    transaction::draw(frame, cell, app, mouse, style.block("RTC transaction"))
+                }
+                Panel::Graph => draw_graph(frame, cell, app, mouse, style.block("PipeWire graph")),
+                Panel::EventLog => crate::diagnostics::draw_event_log(
+                    frame,
+                    cell,
+                    &app.log,
+                    &mut app.log_scroll,
+                    match app.edit.as_ref() {
+                        Some(Edit::ExportLog(path)) => Some(path),
+                        _ => None,
+                    },
+                    mouse,
+                    style.block("Event log"),
+                ),
+                Panel::RequestHistory => app.history.draw(
+                    frame,
+                    cell,
+                    app.rtc.snapshot_ref(),
+                    mouse,
+                    style.block("Local request history"),
+                ),
+                Panel::Mirror(index) => {
                     let grid =
-                        crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, focused);
+                        crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, style);
                     mouse.panels.push((index, cell, grid));
                 }
-                DataPanel::Chart(index) => app.measurements.draw_panel(frame, cell, index, focused),
-                DataPanel::Wfs(index) => {
+                Panel::Chart(index) => app.measurements.draw_panel(frame, cell, index, style),
+                Panel::Wfs(index) => {
                     app.wfs
-                        .draw_panel(frame, cell, index, app.graph.snapshot(), mouse, focused)
+                        .draw_panel(frame, cell, index, app.graph.snapshot(), mouse, style)
                 }
             }
         }
@@ -242,11 +277,6 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     let mut loop_hints;
-    let pin = if focused_data_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
-        "Unpin"
-    } else {
-        "Pin"
-    };
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
         (Some(Edit::Property(_)), _) => &[("Enter", "Apply"), ("Esc", "Cancel")],
@@ -334,13 +364,11 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("Enter", "Edit"),
             ("/", "Search"),
             ("Brackets", "Panel"),
-            ("p", pin),
             ("Esc", "Close"),
         ],
         (_, Page::Mirrors) => &[
             ("←→", "Panel"),
             ("↑↓", "Actuator"),
-            ("p", pin),
             ("s", "Settings"),
             ("v", "Correction roles"),
             ("c", "Sessions"),
@@ -356,7 +384,6 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         (_, Page::Measurements) => &[
             ("←→", "Plot"),
             ("Enter", "Show/Hide"),
-            ("p", pin),
             ("s", "Settings"),
             ("h", "Workspace"),
             ("q", "Quit"),
@@ -365,7 +392,6 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("v", "Table"),
             ("←→", "Sensor"),
             ("↑↓", "Subaperture"),
-            ("p", pin),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
@@ -373,14 +399,12 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("v", "Map"),
             ("←→", "Sensor"),
             ("↑↓", "Row"),
-            ("p", pin),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
         (_, Page::Wfs) => &[
             ("←→", "Sensor"),
             ("↑↓", "Row"),
-            ("p", pin),
             ("s", "Settings"),
             ("t", "Measurements"),
             ("q", "Quit"),
@@ -437,7 +461,25 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             row
         }),
     };
-    let lines: Vec<_> = std::iter::once(shortcut_line(hints, footer.width))
+    let pin_hint = focused_panel(app)
+        .filter(|_| {
+            app.edit.is_none()
+                && !app.workspace.focused
+                && !app.editing_settings()
+                && !app.confirming_release()
+        })
+        .map(|panel| {
+            (
+                "p",
+                if app.workspace.pinned(panel) {
+                    "Unpin"
+                } else {
+                    "Pin"
+                },
+            )
+        });
+    let hints: Vec<_> = pin_hint.into_iter().chain(hints.iter().copied()).collect();
+    let lines: Vec<_> = std::iter::once(shortcut_line(&hints, footer.width))
         .chain(detail)
         .collect();
     frame.render_widget(Paragraph::new(lines), footer);
@@ -453,6 +495,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::Workspace,
             app.workspace.visible(),
             true,
+        ),
+        (
+            if focused_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
+                "[Unpin]"
+            } else {
+                "[Pin]"
+            },
+            Button::PinPanel,
+            false,
+            focused_panel(app).is_some() && app.edit.is_none() && !app.editing_settings(),
         ),
         (
             "[Settings]",
@@ -524,16 +576,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
                 && app.measurements.has_plots()
                 && app.measurements.settings.is_none(),
         ),
-        (
-            if focused_data_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
-                "[Unpin]"
-            } else {
-                "[Pin]"
-            },
-            Button::PinPanel,
-            false,
-            focused_data_panel(app).is_some(),
-        ),
     ] {
         if !visible {
             continue;
@@ -556,7 +598,16 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     }
 }
 
-fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+fn draw_sessions(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    mouse: &mut MouseTargets,
+    block: Block<'_>,
+) {
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let area = inner;
     let loop_rows = app.correction_loops().len();
     let [controls, sessions, loops] = Layout::vertical([
         Constraint::Length(1),
@@ -744,7 +795,16 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
     }
 }
 
-fn draw_graph(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
+fn draw_graph(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    mouse: &mut MouseTargets,
+    block: Block<'_>,
+) {
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let area = inner;
     let [nodes, ports] =
         Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)]).areas(area);
 

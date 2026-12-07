@@ -38,7 +38,7 @@ use pipewireao_gui_native::{
 use crate::{
     diagnostics::{LogScroll, RequestHistory},
     mirrors::Mirrors,
-    workspace::{DataPanel, focused_data_panel},
+    workspace::{Panel, focused_panel},
 };
 
 pub struct Target {
@@ -209,7 +209,7 @@ impl App {
     }
 
     pub fn toggle_panel_pin(&mut self) {
-        if let Some(panel) = focused_data_panel(self) {
+        if let Some(panel) = focused_panel(self) {
             self.workspace.toggle_pin(panel);
         }
     }
@@ -217,7 +217,7 @@ impl App {
     pub fn toggle_measurement(&mut self) {
         let index = self.measurements.selected;
         if self.measurements.selected_is_open() {
-            self.workspace.unpin(DataPanel::Chart(index));
+            self.workspace.unpin(Panel::Chart(index));
         }
         self.measurements.toggle_selected();
     }
@@ -412,7 +412,7 @@ impl App {
         self.poll_visible(&[])
     }
 
-    pub fn poll_visible(&mut self, panels: &[DataPanel]) -> bool {
+    pub fn poll_visible(&mut self, panels: &[Panel]) -> bool {
         let mut changed = false;
         if let Some(result) = self.discovery.as_ref().and_then(RtcDiscovery::poll) {
             self.discovery = None;
@@ -439,6 +439,7 @@ impl App {
                 Ok((adapter, selected)) => {
                     self.disconnect();
                     self.rtc.connect();
+                    self.transaction.reload = true;
                     self.session.active = Some(adapter);
                     self.last_session = Some(selected.record.clone());
                     record_session_verification(
@@ -518,9 +519,10 @@ impl App {
             if session_matches {
                 for &panel in panels {
                     match panel {
-                        DataPanel::Mirror(index) => mirrors.push(index),
-                        DataPanel::Wfs(index) => wfs.push(index),
-                        DataPanel::Chart(index) => charts.push(index),
+                        Panel::Mirror(index) => mirrors.push(index),
+                        Panel::Wfs(index) => wfs.push(index),
+                        Panel::Chart(index) => charts.push(index),
+                        _ => {}
                     }
                 }
                 charts = self.measurements.observed_plots(charts);
@@ -576,7 +578,9 @@ impl App {
         }
         changed |= self.finish_check() | self.finish_write();
         changed |= self.advance_transaction_batch();
-        changed |= self.poll_transaction();
+        if self.page == Page::Transaction || panels.contains(&Panel::Transaction) {
+            changed |= self.poll_transaction();
+        }
         let now = self.started.elapsed().as_secs_f64();
         for view in &mut self.mirrors.views {
             view.update_dm_control_at(self.rtc.snapshot_ref(), now);
@@ -586,7 +590,8 @@ impl App {
         changed |= self.dispatch_pending_session_action();
         let rtc = self.rtc.snapshot_ref();
         let refresh_status = !rtc.fresh_status && self.selected_owner_matches();
-        let refresh_loops = (refresh_status || self.page == Page::Sessions && self.graph_matches())
+        let session_visible = self.page == Page::Sessions || panels.contains(&Panel::Session);
+        let refresh_loops = (refresh_status || session_visible && self.graph_matches())
             && !self.busy()
             && self.edit.is_none()
             && self.write.is_none();

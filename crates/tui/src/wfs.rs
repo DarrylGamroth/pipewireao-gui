@@ -10,14 +10,14 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
-    text::{Line, Span},
-    widgets::{Block, Paragraph, Row, Table, TableState},
+    text::Line,
+    widgets::{Paragraph, Row, Table, TableState},
 };
 
 use crate::{
     mouse::{List as MouseList, MouseTargets},
     settings::{Action, Row as Setting, Section, Settings},
-    view::MapScale,
+    view::{MapScale, PanelStyle},
 };
 mod map;
 
@@ -126,8 +126,8 @@ impl Wfs {
         self.selected
     }
 
-    pub fn selected_view(&self) -> Option<&str> {
-        Some(&self.sensors.get(self.selected)?.id)
+    pub fn view_id(&self, index: usize) -> Option<&str> {
+        Some(&self.sensors.get(index)?.id)
     }
 
     pub fn sensor_index(&self, id: &str) -> Option<usize> {
@@ -372,11 +372,10 @@ impl Wfs {
         index: usize,
         snapshot: &ClientSnapshot,
         mouse: &mut MouseTargets,
-        focused: bool,
+        style: PanelStyle,
     ) {
         let sensor = &mut self.sensors[index];
-        let title = Span::raw(&sensor.title);
-        let block = Block::bordered().title(if focused { title.reversed() } else { title });
+        let block = style.block(&sensor.title);
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;

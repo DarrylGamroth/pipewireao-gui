@@ -61,6 +61,7 @@ pub fn draw_event_log(
     scroll: &mut LogScroll,
     export_path: Option<&str>,
     mouse: &mut MouseTargets,
+    block: Block<'_>,
 ) {
     let [table, input] = Layout::vertical([
         Constraint::Fill(1),
@@ -81,7 +82,7 @@ pub fn draw_event_log(
         log.total_entries(),
     );
     mouse.event_log = table;
-    render_event_log(frame, table, log.entries(), scroll.offset);
+    render_event_log(frame, table, log.entries(), scroll.offset, block);
 }
 
 fn render_event_log<'a>(
@@ -89,8 +90,8 @@ fn render_event_log<'a>(
     area: Rect,
     entries: impl DoubleEndedIterator<Item = &'a EventLogEntry> + ExactSizeIterator,
     offset: usize,
+    block: Block<'_>,
 ) {
-    let block = Block::bordered().title("Event log");
     let inner = block.inner(area);
     if entries.len() == 0 {
         frame.render_widget(Paragraph::new("No events recorded").block(block), area);
@@ -183,8 +184,8 @@ impl RequestHistory {
         area: Rect,
         snapshot: &RtcSnapshot,
         mouse: &mut MouseTargets,
+        block: Block<'_>,
     ) {
-        let block = Block::bordered().title("Local request history");
         if snapshot.history.is_empty() {
             frame.render_widget(
                 Paragraph::new("No local requests recorded.").block(block),

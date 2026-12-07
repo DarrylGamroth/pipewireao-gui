@@ -20,7 +20,15 @@ fn event_log_aligns_variable_timestamps_and_source_names() {
     for width in [100, 42] {
         let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
         let frame = terminal
-            .draw(|frame| render_event_log(frame, frame.area(), entries.iter(), 0))
+            .draw(|frame| {
+                render_event_log(
+                    frame,
+                    frame.area(),
+                    entries.iter(),
+                    0,
+                    Block::bordered().title("Event log"),
+                )
+            })
             .unwrap();
         let row = |y| {
             (0..width)
