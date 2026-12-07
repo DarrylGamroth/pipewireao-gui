@@ -107,6 +107,7 @@ pub enum Page {
     Graph,
     EventLog,
     RequestHistory,
+    Empty,
 }
 
 pub struct App {
@@ -234,7 +235,7 @@ impl App {
     pub fn toggle_measurement(&mut self) {
         let index = self.measurements.selected;
         if self.measurements.selected_is_open() {
-            self.workspace.unpin(Panel::Chart(index));
+            self.workspace.forget_panel(Panel::Chart(index));
         }
         self.measurements.toggle_selected();
     }
@@ -693,7 +694,7 @@ impl App {
 
     pub fn has_panel_settings(&self) -> bool {
         match self.page {
-            Page::Mirrors => self.mirrors.panel_open(self.mirrors.selected()),
+            Page::Mirrors => self.mirrors.has_panels(),
             Page::Measurements => self.measurements.has_plots(),
             Page::Wfs => self.wfs.has_sensors(),
             _ => false,

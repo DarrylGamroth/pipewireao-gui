@@ -40,11 +40,11 @@ The **Workspace** shows the configured panels with their authored groups.
 Press `h` or click **Workspace** to show or hide it. Press `F2` to move
 directly between Workspace and the panel. Use `/` to search panel
 names and bindings, Enter to accept the search, and Enter again to open
-the selected panel. Use the arrow keys to navigate and Space or the checkbox
-to show or hide a chart or mirror panel. On a narrow terminal, Workspace
-opens over the current panel and closes when you open a panel. The command
-bar shows Workspace and actions for the current panel. Use **RTC → Session**
-for **Attach** and **Disconnect**.
+the selected panel. Press Space on any panel row or click its checkbox to
+show or hide it. `[x]` means the panel is in the current grid. `[ ]` means
+it is outside the grid, and choosing it brings it into view. On a narrow
+terminal, Workspace overlays the grid, and Esc returns to the panels.
+Use **RTC → Session** for **Attach** and **Disconnect**.
 
 Open a mirror product in Workspace, then click an actuator to see its value. Products for the
 same mirror share the selected actuator, including Shape control. Repeated clicks
@@ -63,9 +63,9 @@ Click **Correction roles** or press `v` to colour the map by role.
 Press `p` or click **Pin** on any panel to keep it visible as you open other
 panels. A yellow diamond marks a pinned panel in its title and in
 **Workspace**. Click a panel or open it from **Workspace** to give it keyboard
-focus. Press `p` again or click **Unpin** to release it. The grid adds rows and
-columns as space allows. The focused panel has priority, and pinned panels
-return as room opens up.
+focus. Press `p` again or click **Unpin** to remove its priority. Hiding a
+panel also clears its pin. The grid adds rows and columns as space allows.
+Pinned panels outside the grid show `[ ] ◆` and return as room opens up.
 
 Select **Shape control** to open its map and settings, then pin it if you want
 to keep it visible alongside other mirror panels. Press `s` or click

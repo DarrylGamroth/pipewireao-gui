@@ -14,7 +14,7 @@ use ratatui::{
 use crate::{
     app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
-    workspace::{PIN_MARKER, Panel, focused_panel, pinned_tabs, visible_panels},
+    workspace::{PIN_MARKER, Panel, focused_panel, visible_panels},
 };
 
 const MIN_PANEL_COLUMNS: u16 = 42;
@@ -128,21 +128,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         draw_tiles(frame, browser, app, &mut mouse);
     }
     if app.shortcut_help.is_none() && !workspace.is_empty() {
-        let groups = crate::workspace::groups(app);
-        let active = crate::workspace::active(app);
-        let mirrors = &app.mirrors;
-        let charts = app.measurements.views();
-        let can_toggle = |id: &pipewireao_gui::workspace::PanelTab| {
-            mirrors.panel_index(id).is_some()
-                || matches!(id, pipewireao_gui::workspace::PanelTab::View(id) if charts.iter().any(|view| view.id() == id))
-        };
-        let pinned = pinned_tabs(app);
+        let displayed: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
+        let groups = crate::workspace::groups(app, &displayed);
+        let active = focused_panel(app);
         mouse.workspace = workspace;
-        mouse.workspace_search =
-            app.workspace
-                .draw(frame, workspace, &groups, &active, &can_toggle, &|id| {
-                    pinned.contains(id)
-                });
+        mouse.workspace_search = app
+            .workspace
+            .draw(frame, workspace, &groups, active, displayed);
     }
 
     if app.shortcut_help.is_some() {
@@ -209,6 +201,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
                 "Open Workspace to show a measurement plot."
             }
             Page::Measurements => "No measurement plots configured.",
+            Page::Empty => "Open Workspace to show a panel.",
             _ => "No WFS measurements configured.",
         };
         frame.render_widget(Line::raw(message), content);
@@ -446,6 +439,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("e", "Export log"),
             ("q", "Quit"),
         ],
+        (_, Page::Empty) => &[("F2", "Workspace"), ("q", "Quit")],
         (_, Page::RequestHistory) => &[
             ("↑↓", "Request"),
             ("PgUp/PgDn", "Scroll details"),
@@ -668,7 +662,7 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             "[Correction roles]",
             Button::CorrectionRoles,
             app.mirrors.show_correction_roles(),
-            app.page == Page::Mirrors && app.mirrors.panel_open(app.mirrors.selected()),
+            app.page == Page::Mirrors && app.mirrors.has_panels(),
         ),
         (
             if app.measurements.selected_is_open() {

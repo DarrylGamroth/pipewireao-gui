@@ -18,7 +18,6 @@ pub struct Mirrors {
     observed: Vec<(usize, DeformableMirrorValues)>,
     active: Vec<usize>,
     selected: usize,
-    selected_hidden: bool,
     pub settings: Option<Settings>,
     displays: Vec<MapSettings>,
     clipping_animating: bool,
@@ -130,17 +129,6 @@ impl Mirrors {
             .position(|&(view, product)| self.views[view].id() == id && product == role)
     }
 
-    pub fn panel_open(&self, index: usize) -> bool {
-        index < self.panels.len() && index == self.selected && !self.selected_hidden
-    }
-
-    pub fn hide_panel(&mut self, index: usize) {
-        if index == self.selected {
-            self.close_settings();
-            self.selected_hidden = true;
-        }
-    }
-
     pub fn switch_panel(&mut self, forward: bool) {
         let count = self.panels.len();
         if count > 1 {
@@ -157,8 +145,7 @@ impl Mirrors {
         if index >= self.panels.len() {
             return;
         }
-        let was_hidden = std::mem::take(&mut self.selected_hidden);
-        if index == self.selected && !was_hidden {
+        if index == self.selected {
             return;
         }
         let (previous, previous_role) = self.panels[self.selected];
@@ -276,7 +263,7 @@ impl Mirrors {
     pub fn toggle_settings(&mut self) {
         if self.settings.is_some() {
             self.close_settings();
-        } else if self.panel_open(self.selected) {
+        } else if self.has_panels() {
             self.settings = Some(self.settings_for_panel());
         }
     }

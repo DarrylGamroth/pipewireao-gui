@@ -612,9 +612,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     app.target = None;
     crate::workspace::apply(
         &mut app,
-        pipewireao_gui::workspace_navigation::Action::Reveal(
-            pipewireao_gui::workspace::PanelTab::RtcTransaction,
-        ),
+        pipewireao_gui::workspace_navigation::Action::Reveal(Panel::Transaction),
     );
     assert!(app.page == Page::Transaction);
     app.poll();
@@ -1614,9 +1612,7 @@ fn terminal_opens_graph_and_event_log_separately_from_the_rtc_session() {
     }
     crate::workspace::apply(
         &mut app,
-        pipewireao_gui::workspace_navigation::Action::Reveal(
-            pipewireao_gui::workspace::PanelTab::EventLog,
-        ),
+        pipewireao_gui::workspace_navigation::Action::Reveal(Panel::EventLog),
     );
     let log = render(&mut app);
     assert!(log.contains("Time (UTC)") && log.contains("fixture message"));
@@ -2212,4 +2208,26 @@ fn observing_an_attached_session_keeps_the_session_panel_open() {
 
     app.key(KeyCode::Char('m'));
     assert!(app.page == Page::Mirrors);
+}
+
+#[test]
+fn hiding_the_session_panel_leaves_the_verified_rtc_attached() {
+    let (mut app, peer) = app();
+    app.target = None;
+    let session = app.selected.as_ref().unwrap().record.session_id.clone();
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::SetVisibility(Panel::Session, false),
+    );
+    assert!(app.page == Page::Empty);
+    assert_eq!(app.selected.as_ref().unwrap().record.session_id, session);
+    assert!(app.rtc.snapshot_ref().connected);
+    app.key(KeyCode::Char('T'));
+    assert!(peer.take_request().is_none());
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::SetVisibility(Panel::Session, true),
+    );
+    assert!(app.page == Page::Sessions);
+    assert_eq!(app.selected.as_ref().unwrap().record.session_id, session);
 }

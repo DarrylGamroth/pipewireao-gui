@@ -123,8 +123,16 @@ fn compact_workspace_can_open_wfs_without_moving_the_content() {
     }
     app.key(KeyCode::Enter);
     let (rows, mouse) = draw(&mut app, &mut terminal);
-    let row = rows.iter().position(|row| row.contains("  SHWFS")).unwrap() as u16;
-    assert!(mouse.handle(&mut app, click(Position::new(7, row))));
+    let (row, column) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let column = line.find("[ ] SHWFS")? + "[ ] ".len();
+            line.starts_with('│')
+                .then(|| (row as u16, line[..column].chars().count() as u16))
+        })
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(Position::new(column, row))));
     assert!(app.page == Page::Wfs);
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert!(mouse.workspace.is_empty());
@@ -158,18 +166,18 @@ fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row(
     let mut app = app();
     app.show_page(Page::Mirrors);
     app.toggle_panel_pin();
-    let demanded = active(&app);
+    let demanded = focused_panel(&app).unwrap();
     app.mirrors.switch_panel(true);
-    let selected = active(&app);
+    let selected = focused_panel(&app).unwrap();
     assert_ne!(selected, demanded);
     app.key(KeyCode::Char('h'));
     assert!(!app.workspace.visible());
     assert_ne!(app.mirrors.selected(), 0);
     assert!(app.workspace.pinned(Panel::Mirror(0)));
 
-    apply(&mut app, Action::SetVisibility(selected.clone(), false));
-    assert_eq!(active(&app), demanded);
-    apply(&mut app, Action::SetVisibility(demanded.clone(), false));
+    apply(&mut app, Action::SetVisibility(selected, false));
+    assert_eq!(focused_panel(&app), Some(demanded));
+    apply(&mut app, Action::SetVisibility(demanded, false));
     assert!(visible_panels(&app, 4).is_empty());
     apply(&mut app, Action::Reveal(selected));
     assert!(!visible_panels(&app, 4).is_empty());
@@ -440,4 +448,82 @@ fn workspace_search_can_be_corrected_in_place_with_only_keys() {
     app.key(KeyCode::Enter);
     assert_eq!(focused_panel(&app), Some(Panel::EventLog));
     assert!(!app.workspace.focused);
+}
+
+#[test]
+fn workspace_checkboxes_show_and_hide_every_panel_and_clear_its_pin() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(170, 50)).unwrap();
+    let panels = [
+        (Panel::Session, "Session"),
+        (Panel::Transaction, "Transaction"),
+        (Panel::RequestHistory, "Request history"),
+        (Panel::Graph, "Graph"),
+        (Panel::EventLog, "Event log"),
+        (Panel::Wfs(0), "SHWFS"),
+        (Panel::Mirror(0), "Demanded"),
+        (Panel::Chart(0), "Wavefront RMS"),
+    ];
+    let checkbox = |rows: &[String], marker: &str, label: &str| {
+        let text = format!("{marker} {label}");
+        rows.iter().enumerate().find_map(|(y, row)| {
+            let x = row.chars().take(30).collect::<String>().find(&text)?;
+            Some(Position::new(row[..x].chars().count() as u16, y as u16))
+        })
+    };
+    app.key(KeyCode::F(2));
+    search(&mut app, "Session");
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::Char(' '));
+    assert!(draw(&mut app, &mut terminal).1.tiles.is_empty());
+    for (panel, label) in panels {
+        search(&mut app, label);
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        let position = checkbox(&rows, "[ ]", label).expect("hidden panel checkbox");
+        let click = |position: Position| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: position.x,
+            row: position.y,
+            modifiers: KeyModifiers::empty(),
+        };
+        assert!(mouse.handle(&mut app, click(position)));
+        assert!(app.workspace.focused);
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        assert!(mouse.tiles.iter().any(|&(tile, _)| tile == panel));
+        assert!(checkbox(&rows, "[x]", label).is_some());
+        app.key(KeyCode::F(2));
+        app.key(KeyCode::Char('p'));
+        app.key(KeyCode::F(2));
+        let (rows, _) = draw(&mut app, &mut terminal);
+        assert!(checkbox(&rows, "[x] ◆", label).is_some());
+        app.key(KeyCode::Char(' '));
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        assert!(!mouse.tiles.iter().any(|&(tile, _)| tile == panel));
+        assert!(checkbox(&rows, "[ ]", label).is_some());
+        assert!(!app.workspace.pinned(panel));
+    }
+}
+
+#[test]
+fn workspace_marks_only_drawn_tiles_and_checkbox_can_restore_an_offscreen_pin() {
+    let mut app = app();
+    app.show_page(Page::Sessions);
+    app.toggle_panel_pin();
+    app.show_page(Page::Wfs);
+    app.key(KeyCode::F(2));
+    let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    search(&mut app, "Session");
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(mouse.tiles.len(), 2);
+    assert!(rows.iter().any(|row| row.contains("[x] ◆ Session")));
+
+    terminal.backend_mut().resize(78, 23);
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(mouse.tiles.len(), 1);
+    assert!(rows.iter().any(|row| row.contains("[ ] ◆ Session")));
+    app.key(KeyCode::Char(' '));
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(mouse.tiles[0].0, Panel::Session);
+    assert!(rows.iter().any(|row| row.contains("[x] ◆ Session")));
+    assert!(app.workspace.focused);
 }

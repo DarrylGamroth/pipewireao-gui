@@ -111,24 +111,20 @@ impl Wfs {
         groups: &mut ViewGroups<'_, PanelTab>,
         authored_group: impl Fn(&str) -> Option<&'a str>,
     ) {
-        for (index, sensor) in self.sensors.iter().enumerate() {
+        for sensor in &self.sensors {
             groups.add_source_view(
                 &sensor.id,
                 &sensor.title,
                 sensor.kind,
                 &sensor.source,
                 authored_group(&sensor.id),
-                index == self.selected,
+                false,
             );
         }
     }
 
     pub fn selected(&self) -> usize {
         self.selected
-    }
-
-    pub fn view_id(&self, index: usize) -> Option<&str> {
-        Some(&self.sensors.get(index)?.id)
     }
 
     pub fn sensor_index(&self, id: &str) -> Option<usize> {
