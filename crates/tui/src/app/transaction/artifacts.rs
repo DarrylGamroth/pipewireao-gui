@@ -1,7 +1,7 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
     artifact::{ParameterBinding, catalog_matches_parameter, catalog_registration_arguments},
-    configuration::{CatalogArtifact, CatalogPage},
+    configuration::{CatalogArtifact, CatalogPage, catalog_list_arguments},
     rtc::RtcSnapshot,
 };
 use pipewireao_gui_native::{
@@ -82,7 +82,7 @@ impl ArtifactPicker {
 
     fn list(&mut self, after: Option<u64>) -> Result<(), String> {
         self.service
-            .request("list", json!({"limit": 50, "after_sequence": after}))?;
+            .request("list", catalog_list_arguments(after))?;
         self.phase = Phase::Listing(after);
         self.row = 0;
         Ok(())

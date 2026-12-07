@@ -1290,7 +1290,7 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
         let owner = thread::spawn(move || {
             let artifact = json!({
                 "id": "fixture-artifact", "content_oid": "fixture-content",
-                "commit_oid": "fixture-commit", "object_format": "sha256", "sequence": 1,
+                "commit_oid": "fixture-commit", "object_format": "sha256", "sequence": 2,
                 "manifest": {
                     "label": "Stored calibration", "schema": "",
                     "scope": {"session_label":"fixture","graph":GRAPH,"parameter":"filter:calibration"},
@@ -1299,11 +1299,18 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
             });
             let mut foreign = artifact.clone();
             foreign["manifest"]["scope"]["session_label"] = "different-owner".into();
+            foreign["sequence"] = 1.into();
             let responses = [
-                ("list", json!({"items":[foreign,artifact.clone()]})),
-                ("register", artifact.clone()),
+                (
+                    "list",
+                    Some(0),
+                    json!({"items":[foreign], "next_after_sequence": 1}),
+                ),
+                ("list", Some(1), json!({"items":[artifact.clone()]})),
+                ("register", None, artifact.clone()),
                 (
                     "get",
+                    None,
                     json!({
                         "target_type":"Float32","shape":[1],"schema":"",
                         "storage_order":"row-major","prepared_path":mock_payload,
@@ -1313,9 +1320,9 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
                     }),
                 ),
             ];
-            for (op, result) in responses
+            for (op, cursor, result) in responses
                 .into_iter()
-                .filter(|(op, _)| import || *op != "register")
+                .filter(|(op, _, _)| import || *op != "register")
             {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -1325,6 +1332,14 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["request"]["op"], op);
+                if let Some(cursor) = cursor {
+                    assert_eq!(
+                        request["request"]["arguments"],
+                        json!({
+                            "limit": 50, "after_sequence": cursor
+                        })
+                    );
+                }
                 if op == "register" {
                     assert_eq!(request["request"]["arguments"]["hdu"], 1);
                     assert_eq!(
@@ -1368,6 +1383,11 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
                 thread::sleep(Duration::from_millis(5));
             }
         }
+        poll_until(&mut app, |app| {
+            matches!(&app.edit, Some(Edit::Artifact(picker))
+                if picker.message() == "No compatible artifacts on this page.")
+        });
+        app.key(KeyCode::PageDown);
         poll_until(&mut app, |app| {
             matches!(&app.edit, Some(Edit::Artifact(picker)) if {
                 picker.items().len() == 1 && picker.items()[0].id == "fixture-artifact"

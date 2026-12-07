@@ -7,7 +7,7 @@ use crate::{
 };
 use pipewireao_gui::{
     artifact::{CatalogSelection, ParameterBinding, catalog_registration_arguments},
-    configuration::{CatalogArtifact, CatalogPage, ConfigurationSnapshot},
+    configuration::{CatalogArtifact, CatalogPage, ConfigurationSnapshot, catalog_list_arguments},
     rtc::RtcSnapshot,
 };
 use serde_json::{Value, json};
@@ -142,11 +142,7 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn refresh_catalog(&mut self, after: Option<u64>) {
-        self.configuration_request(
-            "list",
-            json!({"limit":50,"after_sequence":after.unwrap_or(0)}),
-            Pending::List,
-        );
+        self.configuration_request("list", catalog_list_arguments(after), Pending::List);
     }
     fn configuration_request(&mut self, op: &str, arguments: Value, pending: Pending) {
         let result = self

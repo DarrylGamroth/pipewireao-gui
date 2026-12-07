@@ -31,6 +31,11 @@ pub struct CatalogPage {
     pub next_after_sequence: Option<u64>,
 }
 
+/// Request the first catalog page after sequence zero, or continue at the given cursor.
+pub fn catalog_list_arguments(after: Option<u64>) -> Value {
+    serde_json::json!({"limit": 50, "after_sequence": after.unwrap_or(0)})
+}
+
 /// Catalog availability is independent of RTC attachment.
 #[derive(Clone, Debug)]
 pub struct ConfigurationSnapshot {

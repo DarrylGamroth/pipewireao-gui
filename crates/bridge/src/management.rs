@@ -8,7 +8,7 @@ use crate::{
 use pipewireao_gui::management;
 use pipewireao_gui::{
     artifact::{CatalogSelection, ParameterBinding},
-    configuration::{CatalogArtifact, CatalogPage},
+    configuration::{CatalogArtifact, CatalogPage, catalog_list_arguments},
     management::{Action, ErrorKind, Event, PreparedToken, Request, Response},
     operator_view::OperatorViewDocument,
     rtc::{RtcCommand, RtcSelectedSession},
@@ -539,10 +539,7 @@ impl ManagementSession {
                 self.configuration
                     .as_mut()
                     .ok_or("Configuration owner unavailable")?
-                    .request(
-                        "list",
-                        json!({"limit":50,"after_sequence":after.unwrap_or(0)}),
-                    )?;
+                    .request("list", catalog_list_arguments(after))?;
                 self.pending = Some(Pending::Catalog(id));
             }
             Action::Prepare { selection, fence } => {
