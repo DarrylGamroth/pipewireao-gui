@@ -923,6 +923,10 @@ fn session_controls_stay_available_during_automatic_observations() {
         app.key(KeyCode::Char('s'));
         app.poll();
         assert!(peer.take_request().is_none());
+        assert_eq!(
+            app.pending_loop_change(),
+            (key == 'o').then_some((GRAPH, BOOLEAN_PROPERTY, false))
+        );
 
         reply(&peer, observation, properties(closed_after_read));
         app.poll();
@@ -1341,6 +1345,22 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
         .iter()
         .find(|(_, button)| matches!(button, Button::Loop(0, LoopIntent::Set(true))))
         .expect("Close was shown for the observed open loop");
+    assert_eq!(
+        close.right(),
+        99,
+        "align the action with the inside of the right border"
+    );
+    let loop_y = close.y;
+    let draw_loop_row = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
+        let mut mouse = crate::mouse::MouseTargets::default();
+        let frame = terminal
+            .draw(|frame| mouse = crate::view::draw(frame, app))
+            .unwrap();
+        let text: String = (0..frame.area.width)
+            .map(|x| frame.buffer[(x, loop_y)].symbol())
+            .collect();
+        (text, mouse)
+    };
     assert!(targets.handle(
         &mut app,
         MouseEvent {
@@ -1359,6 +1379,18 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
         }
     );
     assert_eq!(app.loop_closed(0), Some(false));
+    let (row, mouse) = draw_loop_row(&mut terminal, &mut app);
+    assert!(
+        row.contains("Closing…") && row.ends_with("[Close]│"),
+        "{row}"
+    );
+    assert!(!row.contains("Requires") && app.status.is_empty());
+    assert!(
+        !mouse
+            .buttons
+            .iter()
+            .any(|(_, action)| matches!(action, Button::Loop(..)))
+    );
     app.key(KeyCode::Char('l'));
     assert!(peer.take_request().is_none());
     reply(
@@ -1372,6 +1404,12 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     );
     app.poll();
     assert_eq!(app.loop_closed(0), None);
+    let (row, _) = draw_loop_row(&mut terminal, &mut app);
+    assert!(
+        row.contains("Closing…") && row.ends_with("[Close]│"),
+        "{row}"
+    );
+    assert!(!row.contains("Requires") && app.status.is_empty());
     let read = peer.take_request().unwrap();
     assert_eq!(
         read.command,
@@ -1383,20 +1421,22 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     app.poll();
     assert_eq!(app.loop_closed(0), Some(true));
     assert!(app.status.is_empty(), "{}", app.status);
-    let frame = terminal
-        .draw(|frame| {
-            crate::view::draw(frame, &mut app);
-        })
-        .unwrap();
-    let screen = frame
-        .buffer
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
-    assert!(screen.contains("Closed") && screen.contains("[Open]"));
+    for width in [48, 100] {
+        let mut resized = Terminal::new(TestBackend::new(width, 28)).unwrap();
+        let (row, mouse) = draw_loop_row(&mut resized, &mut app);
+        assert!(row.contains("Closed") && row.ends_with("[Open]│"), "{row}");
+        assert!(mouse.buttons.iter().any(|(bounds, action)| matches!(
+            action,
+            Button::Loop(0, LoopIntent::Set(false))
+        ) && bounds.right() == width - 1));
+    }
 
     app.key(KeyCode::Char('o'));
+    let (row, _) = draw_loop_row(&mut terminal, &mut app);
+    assert!(
+        row.contains("Opening…") && row.ends_with("[Open]│"),
+        "{row}"
+    );
     let request = peer.take_request().unwrap();
     assert_eq!(
         request.command,

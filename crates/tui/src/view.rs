@@ -528,14 +528,30 @@ fn draw_sessions(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mouse
 
 fn draw_actions(
     frame: &mut Frame<'_>,
-    mut area: Rect,
+    area: Rect,
     mouse: &mut MouseTargets,
     actions: impl IntoIterator<Item = (&'static str, Button, bool)>,
+) {
+    draw_buttons(
+        frame,
+        area,
+        mouse,
+        actions
+            .into_iter()
+            .map(|(label, button, enabled)| (label, enabled.then_some(button))),
+    );
+}
+
+fn draw_buttons(
+    frame: &mut Frame<'_>,
+    mut area: Rect,
+    mouse: &mut MouseTargets,
+    actions: impl IntoIterator<Item = (&'static str, Option<Button>)>,
 ) {
     if area.is_empty() {
         return;
     }
-    for (label, action, enabled) in actions {
+    for (label, action) in actions {
         let width = label.len() as u16 + 2;
         if width > area.width {
             break;
@@ -543,10 +559,14 @@ fn draw_actions(
         let bounds = Rect::new(area.x, area.y, width, 1);
         let text = Span::raw(format!("[{label}]"));
         frame.render_widget(
-            Line::from(if enabled { text.cyan() } else { text.dim() }),
+            Line::from(if action.is_some() {
+                text.cyan()
+            } else {
+                text.dim()
+            }),
             bounds,
         );
-        if enabled {
+        if let Some(action) = action {
             mouse.buttons.push((bounds, action));
         }
         let used = (width + 1).min(area.width);
@@ -561,6 +581,7 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
     frame.render_widget(block, area);
     let visible = usize::from(inner.height);
     let first = (app.loop_row + 1).saturating_sub(visible);
+    let pending = app.pending_loop_change();
     for (index, binding) in app
         .correction_loops()
         .iter()
@@ -569,10 +590,26 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
         .take(visible)
     {
         let row = Rect::new(inner.x, inner.y + (index - first) as u16, inner.width, 1);
-        let [label, state, mut actions] = Layout::horizontal([
-            Constraint::Length((row.width / 3).min(22)),
-            Constraint::Length(9),
+        let requested = pending
+            .filter(|(graph, property, _)| *graph == binding.graph && *property == binding.property)
+            .map(|(_, _, closed)| closed);
+        let mut actions: Vec<_> = app.loop_actions(index).collect();
+        if let (Some(closed), Some(primary)) = (requested, actions.first_mut()) {
+            primary.label = if closed { "Close" } else { "Open" };
+        }
+        let action_width = actions
+            .iter()
+            .map(|action| action.label.len() as u16 + 3)
+            .sum::<u16>()
+            .saturating_sub(1)
+            .min(row.width);
+        let available = row.width - action_width;
+        let label_width = (available / 3).min(22);
+        let [label, state, detail, buttons] = Layout::horizontal([
+            Constraint::Length(label_width),
+            Constraint::Length((available - label_width).min(9)),
             Constraint::Fill(1),
+            Constraint::Length(action_width),
         ])
         .areas(row);
         let title = Span::raw(binding.title.as_str());
@@ -582,45 +619,39 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
             title
         };
         frame.render_widget(Line::from(title), label);
-        let closed = app.loop_closed(index);
-        frame.render_widget(
-            Line::from(match closed {
+        let state_label = match requested {
+            Some(true) => "Closing…",
+            Some(false) => "Opening…",
+            None => match app.loop_closed(index) {
                 Some(true) => "Closed",
                 Some(false) => "Open",
                 None => "Unknown",
+            },
+        };
+        frame.render_widget(Line::raw(state_label), state);
+        if let Some(message) = app.loop_detail(index).map(|(label, _)| label).or_else(|| {
+            actions
+                .iter()
+                .find_map(|action| action.intent.as_ref().err())
+                .map(String::as_str)
+                .filter(|_| pending.is_none())
+        }) {
+            frame.render_widget(Line::from(Span::raw(message).dim()), detail);
+        }
+        let enabled = app.loop_controls_available();
+        draw_buttons(
+            frame,
+            buttons,
+            mouse,
+            actions.into_iter().map(|action| {
+                let button = action
+                    .intent
+                    .ok()
+                    .filter(|_| enabled)
+                    .map(|intent| Button::Loop(index, intent));
+                (action.label, button)
             }),
-            state,
         );
-        let mut reason = None;
-        for action in app.loop_actions(index) {
-            let text = format!("[{}]", action.label);
-            let width = text.len() as u16;
-            if width > actions.width {
-                break;
-            }
-            let cell = Rect { width, ..actions };
-            let enabled = action.intent.is_ok() && app.loop_controls_available();
-            let span = Span::raw(text);
-            frame.render_widget(
-                Line::from(if enabled { span.cyan() } else { span.dim() }),
-                cell,
-            );
-            match action.intent {
-                Ok(intent) if enabled => mouse.buttons.push((cell, Button::Loop(index, intent))),
-                Err(error) if reason.is_none() => reason = Some(error),
-                _ => {}
-            }
-            let used = (width + 1).min(actions.width);
-            actions.x += used;
-            actions.width -= used;
-        }
-        if let Some(detail) = app
-            .loop_detail(index)
-            .map(|(label, _)| label)
-            .or(reason.as_deref())
-        {
-            frame.render_widget(Line::from(Span::raw(detail).dim()), actions);
-        }
     }
 }
 

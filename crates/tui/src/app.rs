@@ -750,6 +750,27 @@ impl App {
         self.loops.closed(binding, self.rtc.snapshot_ref())
     }
 
+    pub fn pending_loop_change(&self) -> Option<(&str, &str, bool)> {
+        if let Some((
+            _,
+            _,
+            SessionAction::Loop {
+                row,
+                intent: LoopIntent::Set(closed),
+            },
+        )) = &self.pending_session_action
+        {
+            let binding = self.correction_loops().get(*row)?;
+            return Some((&binding.graph, &binding.property, *closed));
+        }
+        let write = self.write.as_ref()?;
+        write.loop_title.as_ref()?;
+        let (property, RtcScalar::Bool(closed)) = write.expected.first_key_value()? else {
+            return None;
+        };
+        Some((&write.graph, property, *closed))
+    }
+
     fn selected_owner_matches(&self) -> bool {
         let rtc = self.rtc.snapshot_ref();
         rtc.connected
@@ -1075,6 +1096,11 @@ impl App {
         let graph = graph.clone();
         let expected = values.clone();
         let request = self.submit(command)?;
+        self.status = if loop_title.is_some() {
+            String::new()
+        } else {
+            "Write submitted. Waiting for RTC reply…".into()
+        };
         self.write = Some(Write {
             request,
             graph,
@@ -1083,7 +1109,6 @@ impl App {
             reading_back: false,
             batch_total: None,
         });
-        self.status = "Write submitted. Waiting for RTC reply…".into();
         Ok(())
     }
 
@@ -1172,8 +1197,13 @@ impl App {
                         Ok(request) => {
                             write.request = request;
                             write.reading_back = true;
+                            let status = if write.loop_title.is_some() {
+                                String::new()
+                            } else {
+                                "Write acknowledged. Reading back…".into()
+                            };
                             self.write = Some(write);
-                            "Write acknowledged. Reading back…".into()
+                            status
                         }
                         Err(error) => format!("Write acknowledged. Readback unavailable — {error}"),
                     }
