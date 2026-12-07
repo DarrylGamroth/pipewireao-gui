@@ -627,16 +627,42 @@ fn reveal_tile(app: &mut App, panel: Panel, tiles: impl IntoIterator<Item = Pane
     app.workspace.retained_tiles = retained;
 }
 
-pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
-    if let Some(layout) = &app.workspace.arrangement.current {
-        let mut ordered: Vec<_> = layout
+fn arranged_panels(app: &App) -> Option<Vec<Panel>> {
+    app.workspace.arrangement.current.as_ref().map(|layout| {
+        layout
             .panels
             .iter()
             .filter_map(|id| match id {
                 LayoutPanel::Tab(tab) => catalog_panel(app, tab),
                 LayoutPanel::RequestHistory => Some(Panel::RequestHistory),
             })
-            .collect();
+            .collect()
+    })
+}
+
+pub fn reconcile_arrangement(app: &mut App) {
+    let Some(panels) = arranged_panels(app) else {
+        return;
+    };
+    for index in 0..app.measurements.views().len() {
+        let visible = panels.contains(&Panel::Chart(index));
+        if app.measurements.panel_open(index) != visible {
+            app.measurements.set_open(index, visible);
+        }
+    }
+    if focused_panel(app).is_some_and(|panel| panels.contains(&panel)) {
+        return;
+    }
+    if let Some(&first) = panels.first() {
+        focus_tile(app, first, []);
+    } else {
+        app.focus_content();
+        app.show_page(Page::Empty);
+    }
+}
+
+pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
+    if let Some(mut ordered) = arranged_panels(app) {
         let focused = focused_panel(app);
         if let Some(panel) = focused.filter(|panel| !ordered.contains(panel)) {
             ordered.push(panel);

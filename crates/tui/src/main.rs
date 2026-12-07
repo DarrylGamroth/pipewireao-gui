@@ -81,9 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.measurements = measurements::Measurements::new(document.as_ref());
     app.wfs.configure(document.as_ref());
     app.mirrors = mirrors::Mirrors::new(document);
-    app.workspace
-        .arrangement
-        .load(crate::arrange::storage_path(config.as_deref()));
+    arrange::restore(&mut app, arrange::storage_path(config.as_deref()));
     ratatui::run(|terminal| {
         let _capture = TerminalEvents;
         // Report clicks and wheel events using SGR coordinates.

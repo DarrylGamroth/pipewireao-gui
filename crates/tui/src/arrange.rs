@@ -1,5 +1,9 @@
 //! Local presentation preferences. Arrangement never submits an RTC command.
-use crate::{app::App, text_input::TextInput, workspace::layout_catalog};
+use crate::{
+    app::{App, Page},
+    text_input::TextInput,
+    workspace::{layout_catalog, reconcile_arrangement},
+};
 use crossterm::event::KeyCode;
 use pipewireao_gui::workspace::arrange::{
     Arrange, Direction, Layout as PanelLayout, LayoutPanel, MAX_LAYOUT_BYTES, SavedLayouts,
@@ -89,6 +93,14 @@ pub fn storage_path(config: Option<&Path>) -> Option<PathBuf> {
         root.join("pipewireao-tui")
             .join(format!("layout-{hash:016x}.json")),
     )
+}
+
+pub fn restore(app: &mut App, path: Option<PathBuf>) {
+    app.workspace.arrangement.load(path);
+    reconcile_arrangement(app);
+    if app.target.is_some() {
+        app.show_page(Page::Sessions);
+    }
 }
 
 fn read(path: &Path) -> io::Result<SavedLayouts> {
@@ -285,6 +297,9 @@ pub fn key(app: &mut App, key: KeyCode) {
         _ => {}
     }
     app.status = state.message.clone();
+    if key == KeyCode::Enter {
+        reconcile_arrangement(app);
+    }
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
@@ -535,6 +550,54 @@ mod tests {
         state.load(Some(path));
         assert!(state.current.is_none());
         assert!(state.message.contains("failed"));
+    }
+
+    #[test]
+    fn applying_and_restoring_layout_reconciles_focus_and_chart_visibility() {
+        use crate::{
+            app::Page,
+            measurements::tests::measurements,
+            workspace::{Panel, focused_panel, visible_panels},
+        };
+        use pipewireao_gui::workspace::PanelTab;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layout.json");
+        let mut app = App::new(None, None);
+        app.measurements = measurements();
+        assert!(app.measurements.panel_open(0));
+        assert!(!app.measurements.panel_open(2));
+        app.workspace.arrangement.load(Some(path.clone()));
+        begin(&mut app);
+        app.workspace
+            .arrangement
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_layout(PanelLayout {
+                template: Template::Auto,
+                panels: vec![LayoutPanel::Tab(PanelTab::View("closed".into()))],
+            });
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(visible_panels(&app, 1), [Panel::Chart(2)]);
+        assert_eq!(focused_panel(&app), Some(Panel::Chart(2)));
+        assert!(!app.measurements.panel_open(0));
+        assert!(app.measurements.panel_open(2));
+
+        let mut restarted = App::new(None, None);
+        restarted.measurements = measurements();
+        restore(&mut restarted, Some(path));
+        assert_eq!(visible_panels(&restarted, 1), [Panel::Chart(2)]);
+        assert!(!restarted.measurements.panel_open(0));
+        assert!(restarted.measurements.panel_open(2));
+        restarted.key(KeyCode::Char('c'));
+        assert_eq!(visible_panels(&restarted, 1), [Panel::Session]);
+
+        begin(&mut restarted);
+        key(&mut restarted, KeyCode::Delete);
+        key(&mut restarted, KeyCode::Enter);
+        assert!(restarted.page == Page::Empty);
+        assert!(visible_panels(&restarted, 1).is_empty());
     }
     #[test]
     fn narrow_templates_reflow_and_main_has_sidebar() {
