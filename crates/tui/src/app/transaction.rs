@@ -1,6 +1,6 @@
 mod artifacts;
 
-pub use artifacts::{ArtifactPicker, StagedArtifact};
+pub use artifacts::{ArtifactImportView, ArtifactPicker, StagedArtifact};
 use pipewireao_gui_native::rtc_session::PreparedUpdate;
 
 use super::*;
@@ -585,6 +585,10 @@ impl App {
 
     pub(super) fn artifact_picker_key(&mut self, mut picker: Box<ArtifactPicker>, key: KeyCode) {
         if key == KeyCode::Esc {
+            if picker.back() {
+                self.status.clear();
+                self.edit = Some(Edit::Artifact(picker));
+            }
             return;
         }
         match picker.key(key) {
@@ -636,6 +640,9 @@ impl App {
                 true
             }
             Some(Err(error)) => {
+                if picker.import_view().is_some() {
+                    self.edit = Some(Edit::Artifact(picker));
+                }
                 self.error(error);
                 true
             }

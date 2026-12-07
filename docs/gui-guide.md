@@ -118,8 +118,10 @@ Open **RTC > Transaction** to stage scalar values and artifacts. Use the
 left and right arrows to select a graph. In the last row, choose **Select target**
 or press `t`. Select a property or artifact target, then edit **Proposed** with
 Enter. For an artifact, select a compatible catalog entry to prepare it. To
-import a local FITS file, press `i` in the catalog and enter its path and
-one-based HDU number. The configuration service validates and registers the file.
+import a local FITS file, choose **Import FITS** or press `i` in the catalog.
+Browse to the file and select an image HDU. Use `p` to enter a file or directory
+path directly, or Esc to go back. The configuration service validates and
+registers the selected HDU.
 
 Use **+ Add** or press `a` to stage the proposal. To edit a staged value, select
 its row and press Enter. Use **- Remove** or press `x` to remove the selected

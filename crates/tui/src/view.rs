@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Edit, Page, value_text},
+    app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -168,19 +168,29 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         (Some(Edit::TransactionTarget(_)), _) => {
             &[("↑↓", "Target"), ("Enter", "Select"), ("Esc", "Cancel")]
         }
-        (Some(Edit::Artifact(picker)), _) if picker.import_fields().is_some() => &[
-            ("Tab", "Field"),
-            ("Enter", "Next / Import"),
-            ("Esc", "Cancel"),
-        ],
-        (Some(Edit::Artifact(_)), _) => &[
-            ("↑↓", "Artifact"),
-            ("Enter", "Prepare"),
-            ("i", "Import FITS"),
-            ("PgDn", "Next page"),
-            ("Home", "First page"),
-            ("Esc", "Cancel"),
-        ],
+        (Some(Edit::Artifact(picker)), _) => match picker.import_view() {
+            Some(ArtifactImportView::Files(_)) => &[
+                ("↑↓", "File or folder"),
+                ("Enter", "Open"),
+                ("←", "Parent directory"),
+                ("p", "Enter path"),
+                ("Esc", "Catalog"),
+            ],
+            Some(ArtifactImportView::Path(_)) => &[("Enter", "Open"), ("Esc", "Back")],
+            Some(ArtifactImportView::Inspecting) => &[("Esc", "Back")],
+            Some(ArtifactImportView::Hdu(..)) => {
+                &[("↑↓", "HDU"), ("Enter", "Import"), ("Esc", "Back")]
+            }
+            None if picker.choosing_catalog() => &[
+                ("↑↓", "Artifact"),
+                ("Enter", "Prepare"),
+                ("i", "Import FITS"),
+                ("PgDn", "Next page"),
+                ("Home", "First page"),
+                ("Esc", "Cancel"),
+            ],
+            None => &[("Esc", "Cancel")],
+        },
         (Some(Edit::ExportLog(_)), _) => &[("Enter", "Save"), ("Esc", "Cancel")],
         (Some(Edit::Confirm(_)), _) => &[("y", "Submit"), ("n", "Cancel")],
         (Some(Edit::Checking { .. }), _) => &[("Esc", "Cancel")],

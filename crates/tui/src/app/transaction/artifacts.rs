@@ -1,3 +1,8 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
     artifact::{ParameterBinding, catalog_matches_parameter, catalog_registration_arguments},
@@ -6,6 +11,7 @@ use pipewireao_gui::{
 };
 use pipewireao_gui_native::{
     artifact_loader::{ArtifactJob, ImportResult, PreparedArtifact},
+    artifact_reader::{ArtifactDataset, reader_for},
     configuration_service::{ConfigurationService, ServiceError},
 };
 use serde_json::{Value, json};
@@ -27,13 +33,69 @@ enum Phase {
     Listing(Option<u64>),
     Choosing(CatalogPage),
     Import {
-        path: String,
-        hdu: String,
-        entering_path: bool,
+        catalog: CatalogPage,
+        browser: FileBrowser,
+        step: ImportStep,
     },
     Registering,
     Fetching(String),
     Preparing(ArtifactJob),
+}
+
+enum ImportStep {
+    Browse,
+    Path(String),
+    Inspect(ArtifactJob),
+    Hdu(PathBuf, Vec<ArtifactDataset>),
+}
+
+pub enum ArtifactImportView<'a> {
+    Files(&'a FileBrowser),
+    Path(&'a str),
+    Inspecting,
+    Hdu(&'a Path, &'a [ArtifactDataset]),
+}
+
+pub struct FileBrowser {
+    pub directory: PathBuf,
+    pub entries: Vec<FileEntry>,
+}
+
+pub struct FileEntry {
+    pub path: PathBuf,
+    pub directory: bool,
+}
+
+impl FileBrowser {
+    fn read(directory: PathBuf) -> Result<Self, String> {
+        let mut entries = fs::read_dir(&directory)
+            .map_err(|error| format!("Cannot open {}: {error}", directory.display()))?
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let kind = entry.file_type().ok()?;
+                let path = entry.path();
+                let directory = kind.is_dir();
+                (directory || (kind.is_file() && reader_for(&path).is_ok()))
+                    .then_some(FileEntry { path, directory })
+            })
+            .collect::<Vec<_>>();
+        entries.sort_unstable_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(Self { directory, entries })
+    }
+
+    fn open(&mut self, path: PathBuf, step: &mut ImportStep) -> Result<(), String> {
+        if path.is_dir() {
+            *self = Self::read(path)?;
+            *step = ImportStep::Browse;
+        } else {
+            *step = ImportStep::Inspect(ArtifactJob::choose_with(move || Some(path))?);
+        }
+        Ok(())
+    }
 }
 
 pub struct ArtifactPicker {
@@ -102,21 +164,39 @@ impl ArtifactPicker {
                 "No compatible artifacts on this page."
             }
             Phase::Choosing(_) => "",
-            Phase::Import { .. } => "Enter FITS path and HDU.",
+            Phase::Import { .. } => "Inspecting FITS file…",
             Phase::Registering => "Registering FITS artifact…",
             Phase::Fetching(_) | Phase::Preparing(_) => "Preparing artifact…",
         }
     }
 
-    pub fn import_fields(&self) -> Option<(&str, &str, bool)> {
-        match &self.phase {
-            Phase::Import {
-                path,
-                hdu,
-                entering_path,
-            } => Some((path, hdu, *entering_path)),
-            _ => None,
+    pub fn import_view(&self) -> Option<ArtifactImportView<'_>> {
+        let Phase::Import { browser, step, .. } = &self.phase else {
+            return None;
+        };
+        Some(match step {
+            ImportStep::Browse => ArtifactImportView::Files(browser),
+            ImportStep::Path(path) => ArtifactImportView::Path(path),
+            ImportStep::Inspect(_) => ArtifactImportView::Inspecting,
+            ImportStep::Hdu(path, datasets) => ArtifactImportView::Hdu(path, datasets),
+        })
+    }
+
+    pub fn choosing_catalog(&self) -> bool {
+        matches!(self.phase, Phase::Choosing(_))
+    }
+
+    pub fn back(&mut self) -> bool {
+        let Phase::Import { catalog, step, .. } = &mut self.phase else {
+            return false;
+        };
+        self.row = 0;
+        if matches!(step, ImportStep::Browse) {
+            self.phase = Phase::Choosing(std::mem::take(catalog));
+        } else {
+            *step = ImportStep::Browse;
         }
+        true
     }
 
     fn fetch(&mut self, id: String) -> Result<(), String> {
@@ -127,61 +207,85 @@ impl ArtifactPicker {
     }
 
     pub fn key(&mut self, key: KeyCode) -> Result<(), String> {
-        if let Phase::Import {
-            path,
-            hdu,
-            entering_path,
-        } = &mut self.phase
-        {
-            match key {
-                KeyCode::Enter if *entering_path && !path.is_empty() => *entering_path = false,
-                KeyCode::Enter if !*entering_path => {
-                    let number = hdu
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|number| *number > 0)
-                        .ok_or("Enter a positive FITS HDU number.")?;
-                    let path = std::path::Path::new(path);
-                    self.service.request(
-                        "register",
-                        catalog_registration_arguments(path, number, &self.binding, &self.label),
-                    )?;
-                    self.phase = Phase::Registering;
-                }
-                KeyCode::Tab => *entering_path = !*entering_path,
-                KeyCode::Char(ch) if !ch.is_control() => {
-                    let input = if *entering_path { path } else { hdu };
-                    if input.len() < 4096 {
-                        input.push(ch);
+        if let Phase::Import { browser, step, .. } = &mut self.phase {
+            match step {
+                ImportStep::Browse => match key {
+                    KeyCode::Up => self.row = self.row.saturating_sub(1),
+                    KeyCode::Down => {
+                        self.row = (self.row + 1).min(browser.entries.len().saturating_sub(1))
                     }
-                }
-                KeyCode::Backspace => {
-                    let input = if *entering_path { path } else { hdu };
-                    input.pop();
-                }
-                _ => {}
+                    KeyCode::Left | KeyCode::Backspace => {
+                        if let Some(parent) = browser.directory.parent() {
+                            *browser = FileBrowser::read(parent.to_owned())?;
+                            self.row = 0;
+                        }
+                    }
+                    KeyCode::Char('p') => *step = ImportStep::Path(String::new()),
+                    KeyCode::Enter if let Some(entry) = browser.entries.get(self.row) => {
+                        browser.open(entry.path.clone(), step)?;
+                        self.row = 0;
+                    }
+                    _ => {}
+                },
+                ImportStep::Path(path) => match key {
+                    KeyCode::Enter if !path.is_empty() => {
+                        browser.open(browser.directory.join(path.as_str()), step)?;
+                        self.row = 0;
+                    }
+                    KeyCode::Char(ch) if !ch.is_control() && path.len() < 4096 => path.push(ch),
+                    KeyCode::Backspace => {
+                        path.pop();
+                    }
+                    _ => {}
+                },
+                ImportStep::Inspect(_) => {}
+                ImportStep::Hdu(path, datasets) => match key {
+                    KeyCode::Up => self.row = self.row.saturating_sub(1),
+                    KeyCode::Down => {
+                        self.row = (self.row + 1).min(datasets.len().saturating_sub(1))
+                    }
+                    KeyCode::Enter if let Some(dataset) = datasets.get(self.row) => {
+                        let path = path.to_str().ok_or("The FITS path must be valid UTF-8")?;
+                        self.service.request(
+                            "register",
+                            catalog_registration_arguments(
+                                Path::new(path),
+                                dataset.index + 1,
+                                &self.binding,
+                                &self.label,
+                            ),
+                        )?;
+                        self.phase = Phase::Registering;
+                    }
+                    _ => {}
+                },
             }
             return Ok(());
         }
-        let Phase::Choosing(page) = &self.phase else {
+        let Phase::Choosing(page) = &mut self.phase else {
             return Ok(());
         };
         match key {
             KeyCode::Up => self.row = self.row.saturating_sub(1),
             KeyCode::Down => self.row = (self.row + 1).min(page.items.len().saturating_sub(1)),
             KeyCode::PageDown if page.next_after_sequence.is_some() => {
-                self.list(page.next_after_sequence)?
+                let cursor = page.next_after_sequence;
+                self.list(cursor)?
             }
             KeyCode::Home => self.list(None)?,
             KeyCode::Char('i') => {
+                let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+                let browser = FileBrowser::read(directory)?;
                 self.phase = Phase::Import {
-                    path: String::new(),
-                    hdu: String::new(),
-                    entering_path: true,
-                }
+                    catalog: std::mem::take(page),
+                    browser,
+                    step: ImportStep::Browse,
+                };
+                self.row = 0;
             }
             KeyCode::Enter if let Some(artifact) = page.items.get(self.row) => {
-                self.fetch(artifact.id.clone())?;
+                let id = artifact.id.clone();
+                self.fetch(id)?;
             }
             _ => {}
         }
@@ -189,6 +293,24 @@ impl ArtifactPicker {
     }
 
     pub fn poll(&mut self) -> Option<Result<Option<StagedArtifact>, String>> {
+        if let Phase::Import { step, .. } = &mut self.phase {
+            let ImportStep::Inspect(job) = step else {
+                return None;
+            };
+            return job.poll().map(|result| match result {
+                Ok(ImportResult::Selection { path, datasets }) => {
+                    *step = ImportStep::Hdu(path, datasets);
+                    self.row = 0;
+                    Ok(None)
+                }
+                result => {
+                    *step = ImportStep::Browse;
+                    Err(result
+                        .err()
+                        .unwrap_or_else(|| "FITS inspection cancelled.".into()))
+                }
+            });
+        }
         if let Phase::Preparing(job) = &self.phase {
             return job.poll().map(|response| {
                 response.and_then(|response| {

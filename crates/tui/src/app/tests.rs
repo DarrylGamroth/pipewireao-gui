@@ -1242,6 +1242,7 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
 
 #[test]
 fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use pipewireao_gui::artifact::{ArrayLayout, ParameterBinding};
     use pipewireao_gui_native::configuration_service::ConfigurationService;
     use serde_json::{Value, json};
@@ -1282,7 +1283,38 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
         fs::write(&payload, 0.25_f32.to_le_bytes()).unwrap();
         fs::set_permissions(&payload, fs::Permissions::from_mode(0o400)).unwrap();
         let input = directory.path().join("calibration.fits");
-        fs::write(&input, b"test input supplied to the configuration fixture").unwrap();
+        if import {
+            let header = |cards: &[&str]| {
+                let mut bytes = cards
+                    .iter()
+                    .map(|card| format!("{card:<80}"))
+                    .collect::<String>()
+                    .into_bytes();
+                bytes.resize(2880, b' ');
+                bytes
+            };
+            let mut fits = header(&[
+                "SIMPLE  =                    T",
+                "BITPIX  =                    8",
+                "NAXIS   =                    0",
+                "EXTEND  =                    T",
+                "END",
+            ]);
+            fits.extend(header(&[
+                "XTENSION= 'IMAGE   '",
+                "BITPIX  =                  -32",
+                "NAXIS   =                    1",
+                "NAXIS1  =                    1",
+                "PCOUNT  =                    0",
+                "GCOUNT  =                    1",
+                "EXTNAME = 'CALIBRATION'",
+                "END",
+            ]));
+            fits.extend_from_slice(&0.25_f32.to_be_bytes());
+            fits.resize(8640, 0);
+            fs::write(&input, fits).unwrap();
+            fs::write(directory.path().join("invalid.fits"), b"invalid FITS").unwrap();
+        }
         let listener = UnixListener::bind(&socket).unwrap();
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
         let service = ConfigurationService::connect(socket, "pipewireao.configuration/1").unwrap();
@@ -1341,7 +1373,7 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
                     );
                 }
                 if op == "register" {
-                    assert_eq!(request["request"]["arguments"]["hdu"], 1);
+                    assert_eq!(request["request"]["arguments"]["hdu"], 2);
                     assert_eq!(
                         request["request"]["arguments"]["scope"]["session_label"],
                         "fixture"
@@ -1394,18 +1426,61 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
             })
         });
         if import {
+            let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+            let mut click = |app: &mut App, label: &str| {
+                let mut targets = crate::mouse::MouseTargets::default();
+                let frame = terminal
+                    .draw(|frame| targets = crate::view::draw(frame, app))
+                    .unwrap();
+                let (column, row) = frame
+                    .buffer
+                    .content
+                    .chunks(120)
+                    .enumerate()
+                    .find_map(|(index, cells)| {
+                        let line = cells.iter().map(|cell| cell.symbol()).collect::<String>();
+                        line.find(label)
+                            .map(|offset| (line[..offset].chars().count() as u16, index as u16))
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                assert!(
+                    targets.handle(
+                        app,
+                        MouseEvent {
+                            kind: MouseEventKind::Down(MouseButton::Left),
+                            column,
+                            row,
+                            modifiers: KeyModifiers::empty(),
+                        }
+                    ),
+                    "{label}"
+                );
+            };
+            click(&mut app, "[Import FITS]");
+            click(&mut app, "[Catalog]");
+            assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
             app.key(KeyCode::Char('i'));
-            for ch in input.to_str().unwrap().chars() {
+            click(&mut app, "[Enter path]");
+            for ch in directory.path().to_str().unwrap().chars() {
                 app.key(KeyCode::Char(ch));
             }
             app.key(KeyCode::Enter);
-            app.key(KeyCode::Char('0'));
+            click(&mut app, "invalid.fits");
+            poll_until(&mut app, |app| {
+                !app.status.is_empty()
+                    && matches!(&app.edit, Some(Edit::Artifact(picker))
+                    if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
+            });
+            click(&mut app, "calibration.fits");
+            poll_until(&mut app, |app| {
+                matches!(&app.edit, Some(Edit::Artifact(picker))
+                    if matches!(picker.import_view(), Some(ArtifactImportView::Hdu(_, datasets))
+                        if datasets.len() == 1 && datasets[0].index == 1))
+            });
+            click(&mut app, "2  CALIBRATION  (1)");
+        } else {
             app.key(KeyCode::Enter);
-            assert!(app.status.contains("positive FITS HDU"));
-            app.key(KeyCode::Backspace);
-            app.key(KeyCode::Char('1'));
         }
-        app.key(KeyCode::Enter);
         poll_until(&mut app, |app| app.edit.is_none());
         assert!(app.transaction.artifacts.is_empty());
         assert!(app.transaction_proposal().is_some(), "{}", app.status);

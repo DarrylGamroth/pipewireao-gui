@@ -1,6 +1,8 @@
 mod transaction;
 
-pub use transaction::{ArtifactPicker, Transaction, TransactionInput, TransactionRow, value_text};
+pub use transaction::{
+    ArtifactImportView, ArtifactPicker, Transaction, TransactionInput, TransactionRow, value_text,
+};
 use transaction::{StagedArtifact, TransactionBatch};
 
 use std::{

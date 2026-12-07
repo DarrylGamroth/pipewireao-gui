@@ -20,6 +20,7 @@ pub enum Button {
     TransactionGraph(bool),
     EditTransactionRow(usize),
     ChooseTransactionTarget,
+    ArtifactKey(KeyCode),
     AddTransactionProposal,
     RemoveTransactionRow(usize),
     KeepTransactionProposals,
@@ -69,6 +70,16 @@ impl MouseTargets {
         position: Position,
         step: Option<bool>,
     ) -> bool {
+        if step.is_none()
+            && matches!(app.edit, Some(Edit::Artifact(_)))
+            && let Some((_, Button::ArtifactKey(key))) =
+                self.buttons.iter().find(|(area, button)| {
+                    area.contains(position) && matches!(button, Button::ArtifactKey(_))
+                })
+        {
+            app.key(*key);
+            return true;
+        }
         let Some((area, list, offset, count)) = self
             .lists
             .iter()
@@ -133,6 +144,7 @@ impl MouseTargets {
                     app.begin_transaction_edit();
                 }
                 Button::ChooseTransactionTarget => app.choose_transaction_target(),
+                Button::ArtifactKey(_) => return false,
                 Button::AddTransactionProposal => app.add_transaction_proposal(),
                 Button::RemoveTransactionRow(index) => app.remove_transaction_row(*index),
                 Button::KeepTransactionProposals => app.keep_transaction_proposals(),

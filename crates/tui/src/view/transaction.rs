@@ -1,14 +1,15 @@
+use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Style, Stylize},
-    text::{Line, Span},
-    widgets::{Block, Paragraph, Row, Table},
+    text::Line,
+    widgets::{Block, ListItem, Paragraph, Row, Table},
 };
 
-use super::draw_actions;
+use super::{draw_actions, draw_list};
 use crate::{
-    app::{App, ArtifactPicker, Edit, TransactionRow},
+    app::{App, ArtifactImportView, ArtifactPicker, Edit, TransactionRow},
     mouse::{Button, List as MouseList, MouseTargets},
 };
 
@@ -341,22 +342,21 @@ fn draw_artifact_picker(
     let [target, choices] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     frame.render_widget(Line::raw(picker.binding.title.as_str()).bold(), target);
-    if let Some((path, hdu, entering_path)) = picker.import_fields() {
-        let fields = [
-            ("FITS path", path, entering_path),
-            ("HDU (1-based)", hdu, !entering_path),
-        ];
-        let lines: Vec<_> = fields
-            .into_iter()
-            .map(|(name, value, selected)| {
-                let label = Span::raw(format!("{name:<14}"));
-                let label = if selected { label.reversed() } else { label };
-                Line::from(vec![label, Span::raw(value)])
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lines), choices);
+    if let Some(import) = picker.import_view() {
+        draw_artifact_import(frame, choices, import, picker.row, mouse);
         return;
     }
+    let [actions, choices] = Layout::vertical([
+        Constraint::Length(u16::from(picker.choosing_catalog())),
+        Constraint::Fill(1),
+    ])
+    .areas(choices);
+    draw_actions(
+        frame,
+        actions,
+        mouse,
+        [("Import FITS", Button::ArtifactKey(KeyCode::Char('i')), true)],
+    );
     let items = picker.items();
     if items.is_empty() {
         frame.render_widget(Line::raw(picker.message()).dim(), choices);
@@ -393,4 +393,106 @@ fn draw_artifact_picker(
         first,
         items.len(),
     );
+}
+
+fn draw_artifact_import(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    import: ArtifactImportView<'_>,
+    row: usize,
+    mouse: &mut MouseTargets,
+) {
+    let [actions, detail, list] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let back = Button::ArtifactKey(KeyCode::Esc);
+    let clean = |text: &str| text.replace(char::is_control, "�");
+    match import {
+        ArtifactImportView::Files(browser) => {
+            draw_actions(
+                frame,
+                actions,
+                mouse,
+                [
+                    (
+                        "Parent directory",
+                        Button::ArtifactKey(KeyCode::Left),
+                        browser.directory.parent().is_some(),
+                    ),
+                    ("Enter path", Button::ArtifactKey(KeyCode::Char('p')), true),
+                    ("Catalog", back, true),
+                ],
+            );
+            frame.render_widget(
+                Line::raw(clean(&browser.directory.to_string_lossy())),
+                detail,
+            );
+            if browser.entries.is_empty() {
+                frame.render_widget(Line::raw("No FITS files or folders.").dim(), list);
+                return;
+            }
+            let rows = browser
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = clean(&entry.path.file_name()?.to_string_lossy());
+                    Some(ListItem::new(if entry.directory {
+                        format!("{name}/")
+                    } else {
+                        name
+                    }))
+                })
+                .collect();
+            draw_list(
+                frame,
+                list,
+                "FITS files and folders",
+                rows,
+                row,
+                MouseList::TransactionArtifacts,
+                mouse,
+            );
+        }
+        ArtifactImportView::Path(path) => {
+            draw_actions(frame, actions, mouse, [("Back", back, true)]);
+            frame.render_widget(Line::raw(format!("FITS file or directory  {path}")), detail);
+        }
+        ArtifactImportView::Inspecting => {
+            draw_actions(frame, actions, mouse, [("Back", back, true)]);
+            frame.render_widget(Line::raw("Inspecting FITS file…").dim(), detail);
+        }
+        ArtifactImportView::Hdu(path, datasets) => {
+            draw_actions(frame, actions, mouse, [("Back", back, true)]);
+            frame.render_widget(Line::raw(clean(&path.to_string_lossy())), detail);
+            let rows = datasets
+                .iter()
+                .map(|dataset| {
+                    let dims = dataset
+                        .shape
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" × ");
+                    let hdu = dataset.index + 1;
+                    let name = dataset.attributes.get("EXTNAME").map(|name| clean(name));
+                    ListItem::new(match name {
+                        Some(name) => format!("HDU {hdu}  {name}  ({dims})"),
+                        None => format!("HDU {hdu}  ({dims})"),
+                    })
+                })
+                .collect();
+            draw_list(
+                frame,
+                list,
+                "Select FITS image HDU",
+                rows,
+                row,
+                MouseList::TransactionArtifacts,
+                mouse,
+            );
+        }
+    }
 }
