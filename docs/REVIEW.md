@@ -2,7 +2,9 @@
 
 Reviewed 2026-12-07 at `6eab76cb7a10d3156e4540c91e31a84d9a75a84d`. This includes the three TUI artifact-picker and background-read commits after local `main` at `fb92642`. Uncommitted fixture dependency updates in the development checkout were outside this baseline.
 
-## Assessment
+All 13 findings have been addressed in the review worktree. See the [resolutions](#resolution-of-the-findings) and [verification results](#verification-of-the-fixes).
+
+## Assessment at the reviewed commit
 
 Fix terminal transaction completion and recovery input first. One can stop ordinary transactions for the rest of a session. The other can turn a held key into a request to release a protected reference. Next, bind browser scalar readback to the exact graph instance. All three can be fixed at existing boundaries.
 
@@ -64,7 +66,35 @@ Native video capture validates optional acquisition and classification records. 
 
 The session tests set `allow_updates` themselves and verify it resets on session change. No production decision reads that flag. The tests can therefore stay green if a freshly attached native client immediately admits a write. The documented native interface calls for explicit enablement. Decide whether that means session-level enablement or the individual operator command. Exercise that decision at the real dispatch boundary, including after reconnect, and remove the unused state if a command gesture is the intended policy. The inert test is confirmed by source. The intended native interaction needs an explicit decision. The browser enforces its own permission on the bridge. [Session tests](../crates/client/src/view_panel/rtc/tests.rs) · [Desktop panel](../crates/client/src/view_panel/rtc.rs) · [Native contract](NATIVE_RTC_CLIENT.md)
 
-## Other areas reviewed
+## Resolution of the findings
+
+| Finding | Change | Regression check |
+| --- | --- | --- |
+| REV-01 | The TUI and mirror controls look up the exact request in both the latest outcome and retained history. | Fill the history with significant outcomes, then complete preflight, write and readback. |
+| REV-02 | The Session panel uses `v` to reconcile and `u` to release the hold. Release requires a key press. | Hold Reconcile across the state transition and check that only an explicit Release can advance recovery. |
+| REV-03 | Browser scalar admission requires an owner Properties reply for the current graph generation, object ID and serial. | Replace the graph before and after a Properties reply, then verify that only a fresh read permits a write. |
+| REV-04 | The desktop reconnects the failed channel. A healthy observer stays attached across successful control reverification of the same RTC instance. | Exercise both one-sided disconnects. Change the incarnation, endpoint or remote and check that the observer detaches. A late Stop reply from the old generation has no effect. |
+| REV-05 | A definite observation setup failure retires the sample subscription with its diagnostic. An idle or negotiating source can still publish its first frame. | Compare rejected and pending metadata and check subscription cleanup. |
+| REV-06 | Subscriptions to a producer port retain the upstream PipeWire link ID and serial alongside the queue endpoints. | Replace the link while keeping both endpoints and check that the old subscription is invalid. |
+| REV-07 | Browser HDU read failures release the decoded dataset and retain the catalog while the uploaded file exists. | Reject a large HDU, interrupt a different HDU, export a usable extension from the same upload, then lose the file handle. |
+| REV-08 | Native FITS catalogs skip individually unsupported images, retain physical HDU indices and report malformed extensions. | Open a supported extension next to an unsupported image, then check a malformed extension and the existing size limits. |
+| REV-09, REV-10 | Inspection export records an axis number for each physical dimension and keeps the selected HDU's ordered source cards in provenance. | Read back pixels, axis order, slice coordinates and repeated source cards at ranks one through four. |
+| REV-11 | A named-plane export freezes the selected plane's units with its pixels. | Read the primary header and pixel from two planes with different units and a third with no unit. |
+| REV-12 | Video frames carry validated acquisition, optical and electrical classification through native capture, bridge encoding and browser projection. | Decode bridge frames with present and absent metadata. |
+| REV-13 | A deliberate control action or transaction Submit authorizes that operation on the verified attachment. Loss of verification retires deferred gestures. | Render the native Session panel, click Stop, reconnect to another synthetic session and inspect requests at the adapter boundary. |
+
+## Verification of the fixes
+
+- The default locked native workspace suite passed 1,659 tests. The local CI-equivalent run also exercised private PipeWire and RTC fixtures, module load and unload, and browser streaming and switching. It covered 75,455 of 83,252 native lines (90.63%) against the 90.01% gate. The two opt-in FITS size tests passed separately.
+- Chromium passed management receipts, RTC deadlines, disconnect during a batch, reconnect, artifact selection and inspection HDU recovery. The new inspection case rejects a truncated worker input, retries export of the same HDU, and reads the pixel, unit, axis order and ordered source cards from the downloaded FITS. The case runs in the browser CI job.
+- Native and WASM Clippy, project formatting, browser dependency boundaries and both worker request-fidelity tests passed. Native Clippy emitted the five previously recorded warnings in the vendored Wayland dependency.
+- Tests used synthetic sessions. A browser resolving producer-port subscriptions needs the updated bundle to supply the upstream link identity. Update the browser and bridge together when deploying these changes.
+
+### Large inspection export
+
+In one release-build Chromium run, exporting a 4096 × 3072 decoded F64 plane (96 MiB) took 45 ms from pointer release to worker creation, 92 ms to the worker's first request for pixels and 395 ms to the download. The longest animation-frame interval during export was 62 ms. The static canvas painted three times, with a longest in-export gap of 343 ms. The harness checked every output pixel and the provenance table. These timings describe this run on a shared host. Named ndarray planes and the 128 MiB limit were outside the timing run.
+
+## Other areas reviewed at the original commit
 
 | Area | Scope and conclusion |
 | --- | --- |
@@ -75,9 +105,9 @@ The session tests set `allow_updates` themselves and verify it resets on session
 
 The three shipped clients are Rust applications. Development still uses Julia for graph fixtures and public RTC integration coverage. A device-specific eGrabber fixture also remains under `scripts/`. This distinction matters when deciding which tools a GUI contributor must install. [Fixture project](../scripts/Project.toml) · [CI jobs](../.github/workflows/ci.yml)
 
-One performance question remains for large file-inspection and named-plane exports. The browser streams bytes to a worker, but the UI click handler first materializes the entire selected plane. A 4096 × 4096 inspection plane allocates 128 MiB there. Measure the time from click to first worker request and the longest paint gap before changing ownership or threading. This review established the allocation and call path, not a latency measurement. [Click handler](../crates/client/src/array_display.rs) · [Inspection plane conversion](../crates/client/src/fits_inspection/array.rs)
+The original review raised a performance question for large file-inspection and named-plane exports. The browser streams bytes to a worker, but the UI click handler first materializes the entire selected plane. A 4096 × 4096 inspection plane allocates 128 MiB there. Measure the time from click to first worker request and the longest paint gap before changing ownership or threading. This review established the allocation and call path, not a latency measurement. [Click handler](../crates/client/src/array_display.rs) · [Inspection plane conversion](../crates/client/src/fits_inspection/array.rs)
 
-## Validation
+## Validation at the reviewed commit
 
 The review used synthetic data and private test runtimes. The report is the only tracked change. The focused receipt experiment and FITS probes ran outside the reviewed source tree.
 
