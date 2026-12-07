@@ -6,6 +6,59 @@ use crate::{
     operator_view::{SourceBinding, TimeSeriesChannel, TimeSeriesView, XyAxes},
 };
 
+/// History and plot-range controls in their shared display order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ChartSetting {
+    Autoscale,
+    CenterOnZero,
+    EqualAxes,
+    Bound { axis: usize, upper: bool },
+    TimeWindow,
+    Background,
+    Pause,
+    RetainedFrames,
+    Clear,
+}
+
+impl ChartSetting {
+    pub const PLOT_RANGE: [Self; 3] = [Self::Autoscale, Self::CenterOnZero, Self::EqualAxes];
+    pub const HISTORY: [Self; 5] = [
+        Self::TimeWindow,
+        Self::Background,
+        Self::Pause,
+        Self::RetainedFrames,
+        Self::Clear,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Autoscale => "Autoscale",
+            Self::CenterOnZero => "Center on zero",
+            Self::EqualAxes => "Equal axis scale",
+            Self::Bound { axis, upper } => {
+                [["X minimum", "X maximum"], ["Y minimum", "Y maximum"]][axis][usize::from(upper)]
+            }
+            Self::TimeWindow => "Time window (s)",
+            Self::Background => "Keep history in background",
+            Self::Pause => "Pause history",
+            Self::RetainedFrames => "Retained frames",
+            Self::Clear => "Clear history",
+        }
+    }
+
+    pub fn bounds(range: [[f64; 2]; 2]) -> impl Iterator<Item = (Self, f64)> {
+        range
+            .into_iter()
+            .enumerate()
+            .flat_map(|(axis, [minimum, maximum])| {
+                [
+                    (Self::Bound { axis, upper: false }, minimum),
+                    (Self::Bound { axis, upper: true }, maximum),
+                ]
+            })
+    }
+}
+
 pub struct ChartSettings<'a> {
     pub(in crate::view_panel) panel: &'a mut TimeSeriesPanel,
     pub(in crate::view_panel) spec: &'a TimeSeriesView,
@@ -52,7 +105,7 @@ impl ChartSettings<'_> {
             .unwrap_or_else(|| self.spec.equal_axes())
     }
 
-    pub fn set_equal_axes(&mut self, equal: bool) {
+    fn set_equal_axes(&mut self, equal: bool) {
         self.panel.presentation.xy_equal_axes = Some(equal);
         self.panel.reset_plot = true;
     }
@@ -68,12 +121,8 @@ impl ChartSettings<'_> {
         self.panel.xy_range(self.spec)
     }
 
-    pub fn set_autoscale(&mut self, automatic: bool) {
+    fn set_autoscale(&mut self, automatic: bool) {
         self.panel.set_xy_autoscale(self.spec, automatic);
-    }
-
-    pub fn center_on_zero(&mut self) {
-        self.panel.center_xy_on_zero(self.spec);
     }
 
     pub fn set_range(&mut self, range: [[f64; 2]; 2]) -> Result<(), &'static str> {
@@ -170,24 +219,30 @@ impl ChartSettings<'_> {
         Ok(())
     }
 
-    pub fn toggle_background_history(&mut self) {
-        self.panel.presentation.background_history ^= true;
+    pub fn toggle_state(&self, field: ChartSetting) -> Option<bool> {
+        Some(match field {
+            ChartSetting::Autoscale => self.range().is_none(),
+            ChartSetting::EqualAxes => self.equal_axes(),
+            ChartSetting::Background => self.presentation().background_history,
+            ChartSetting::Pause => self.panel.paused,
+            _ => return None,
+        })
     }
 
-    pub fn paused(&self) -> bool {
-        self.panel.paused
-    }
-
-    pub fn toggle_paused(&mut self) {
-        self.panel.paused ^= true;
+    pub fn activate(&mut self, field: ChartSetting) {
+        match field {
+            ChartSetting::Autoscale => self.set_autoscale(self.range().is_some()),
+            ChartSetting::CenterOnZero => self.panel.center_xy_on_zero(self.spec),
+            ChartSetting::EqualAxes => self.set_equal_axes(!self.equal_axes()),
+            ChartSetting::Background => self.panel.presentation.background_history ^= true,
+            ChartSetting::Pause => self.panel.paused ^= true,
+            ChartSetting::Clear => self.panel.clear_history(),
+            _ => {}
+        }
     }
 
     pub fn retained_frames(&self) -> (usize, usize) {
         (self.panel.history.len(), self.spec.history_capacity)
-    }
-
-    pub fn clear_history(&mut self) {
-        self.panel.clear_history();
     }
 
     pub fn metadata_rows(&self) -> Vec<(&'static str, String)> {

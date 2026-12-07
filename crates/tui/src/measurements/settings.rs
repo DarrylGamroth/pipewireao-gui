@@ -1,6 +1,8 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    client::ClientSnapshot, operator_view::TimeSeriesChannel, view_panel::ChartSettings,
+    client::ClientSnapshot,
+    operator_view::TimeSeriesChannel,
+    view_panel::{ChartSetting, ChartSettings},
 };
 use ratatui::{
     Frame,
@@ -17,10 +19,7 @@ enum Field {
     AxisIndex(usize),
     AxisLabel(usize),
     AxisUnits(usize),
-    Autoscale,
-    CenterOnZero,
-    EqualScale,
-    Bound(usize, usize),
+    Chart(ChartSetting),
     ChannelVisible(usize),
     ChannelName(usize),
     ChannelIndex(usize),
@@ -28,10 +27,6 @@ enum Field {
     RemoveChannel(usize),
     AddChannel,
     Units,
-    TimeWindow,
-    Background,
-    Pause,
-    Clear,
     ReadOnly(&'static str),
 }
 
@@ -105,47 +100,26 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             ));
         }
         sections.push(("X/Y axes", axes_rows));
-        let range = settings.range();
-        let mut range_rows = vec![
-            Row::toggle(Field::Autoscale, "Autoscale", range.is_none()),
-            Row::new(Field::CenterOnZero, "Center on zero", ""),
-            Row::toggle(Field::EqualScale, "Equal axis scale", settings.equal_axes()),
-        ];
-        if let Some(range) = range {
-            for (axis, values) in range.into_iter().enumerate() {
-                for (bound, value) in values.into_iter().enumerate() {
-                    let bound_name = if bound == 0 { "minimum" } else { "maximum" };
-                    range_rows.push(Row::new(
-                        Field::Bound(axis, bound),
-                        format!("{} {bound_name}", axis_name(axis)),
-                        value.to_string(),
-                    ));
-                }
-            }
+        let mut range_rows: Vec<_> = ChartSetting::PLOT_RANGE
+            .into_iter()
+            .map(|field| chart_row(settings, field))
+            .collect();
+        if let Some(range) = settings.range() {
+            range_rows.extend(ChartSetting::bounds(range).map(|(field, value)| {
+                Row::new(Field::Chart(field), field.label(), value.to_string())
+            }));
         }
         sections.push(("Plot range", range_rows));
     } else {
         sections.push(("Channels", channel_rows(settings)));
     }
-    let (retained, capacity) = settings.retained_frames();
     sections.extend([
         (
             "History",
-            vec![
-                Row::new(
-                    Field::TimeWindow,
-                    "Time window (s)",
-                    presentation.time_window_seconds.to_string(),
-                ),
-                Row::toggle(
-                    Field::Background,
-                    "Keep history in background",
-                    presentation.background_history,
-                ),
-                Row::toggle(Field::Pause, "Pause history", settings.paused()),
-                read_only("Retained frames", format!("{retained} / {capacity}")),
-                Row::new(Field::Clear, "Clear history", ""),
-            ],
+            ChartSetting::HISTORY
+                .into_iter()
+                .map(|field| chart_row(settings, field))
+                .collect(),
         ),
         (
             "Metadata",
@@ -176,6 +150,27 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
         .into_iter()
         .map(|(title, rows)| Section::new(title, title, rows))
         .collect()
+}
+
+fn chart_row(settings: &ChartSettings<'_>, setting: ChartSetting) -> Row {
+    let field = Field::Chart(setting);
+    let label = setting.label();
+    if let Some(enabled) = settings.toggle_state(setting) {
+        return Row::toggle(field, label, enabled);
+    }
+    match setting {
+        ChartSetting::TimeWindow => Row::new(
+            field,
+            label,
+            settings.presentation().time_window_seconds.to_string(),
+        ),
+        ChartSetting::RetainedFrames => {
+            let (retained, capacity) = settings.retained_frames();
+            Row::read_only(field, label, format!("{retained} / {capacity}"))
+        }
+        ChartSetting::Clear | ChartSetting::CenterOnZero => Row::new(field, label, ""),
+        _ => unreachable!("Only text and action settings reach this match"),
+    }
 }
 
 fn axis_name(axis: usize) -> &'static str {
@@ -294,12 +289,12 @@ impl Settings {
                 }
                 _ if key != KeyCode::Enter => {}
                 Field::Reload => settings.reload_source(snapshot),
-                Field::Autoscale => settings.set_autoscale(settings.range().is_some()),
-                Field::CenterOnZero => settings.center_on_zero(),
-                Field::EqualScale => settings.set_equal_axes(!settings.equal_axes()),
-                Field::Background => settings.toggle_background_history(),
-                Field::Pause => settings.toggle_paused(),
-                Field::Clear => settings.clear_history(),
+                Field::Chart(field)
+                    if settings.toggle_state(field).is_some()
+                        || matches!(field, ChartSetting::Clear | ChartSetting::CenterOnZero) =>
+                {
+                    settings.activate(field);
+                }
                 Field::ChannelVisible(index) => settings.toggle_channel(index),
                 Field::AddChannel | Field::RemoveChannel(_) => {
                     if let Err(error) = resize_channels(settings, row.field) {
@@ -487,10 +482,10 @@ fn apply(settings: &mut ChartSettings<'_>, field: Field, value: &str) -> Result<
             .ok_or("Enter a source index between 0 and 65535")
     };
     match field {
-        Field::TimeWindow => settings.set_time_window(number()?)?,
-        Field::Bound(axis, bound) => {
+        Field::Chart(ChartSetting::TimeWindow) => settings.set_time_window(number()?)?,
+        Field::Chart(ChartSetting::Bound { axis, upper }) => {
             let mut range = settings.range().ok_or("Turn off Autoscale to set bounds")?;
-            range[axis][bound] = number()?;
+            range[axis][usize::from(upper)] = number()?;
             settings.set_range(range)?;
         }
         Field::Units => settings.set_units(value)?,

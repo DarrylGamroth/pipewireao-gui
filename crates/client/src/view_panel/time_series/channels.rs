@@ -8,25 +8,19 @@ impl TimeSeriesPanel {
     pub(super) fn reconcile_channels(
         &mut self,
         snapshot: &ClientSnapshot,
-        source: NodeIdentity,
+        frame: &NdArrayFrameSnapshot,
         spec: &TimeSeriesView,
     ) -> Result<(), String> {
         if self.channels_changed {
             return Err("Source channel description changed; reload source to accept".into());
         }
-        // Observation may stop while a panel is hidden. Absence of an owned
-        // sample is not evidence that the producer or its description changed.
-        // Suspend admission and revalidate the route when a fresh sample arrives.
-        let Some(frame) = snapshot.ndarray_frame(source) else {
-            return Err(DATA_UNAVAILABLE.into());
-        };
         let format = Some(InputContract::from(frame));
         if self.channel_graph_revision == Some(snapshot.graph_revision)
             && self.channel_format == format
         {
             return self.channel_result.clone();
         }
-        let result = self.resolve_channels(snapshot, source, spec);
+        let result = self.resolve_channels(snapshot, frame.source, spec);
         self.channel_graph_revision = Some(snapshot.graph_revision);
         self.channel_format = format;
         self.channel_result = result.clone();

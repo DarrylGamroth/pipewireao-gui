@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
-use pipewireao_gui::rtc::SessionControl;
+use pipewireao_gui::rtc::{LoopIntent, SessionControl};
 use ratatui::layout::{Position, Rect};
 
 use crate::{
@@ -7,12 +7,11 @@ use crate::{
     mirror_view::Grid,
 };
 
-#[derive(Clone, Copy)]
 pub enum Button {
     Attach,
     Workspace,
     Disconnect,
-    SetLoop(usize, bool),
+    Loop(usize, LoopIntent),
     Session(SessionControl),
     TransactionGraph(bool),
     EditTransactionRow(usize),
@@ -115,7 +114,7 @@ impl MouseTargets {
                 Button::Workspace => app.workspace.toggle(),
                 Button::Attach => app.select(),
                 Button::Disconnect => app.disconnect(),
-                Button::SetLoop(row, closed) => app.set_loop(*row, *closed),
+                Button::Loop(row, intent) => app.act_on_loop(*row, intent),
                 Button::Session(control) => app.session_control(*control),
                 Button::TransactionGraph(forward) => app.switch_transaction_graph(*forward),
                 Button::EditTransactionRow(index) => {

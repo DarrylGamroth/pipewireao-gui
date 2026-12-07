@@ -151,6 +151,7 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 }
 
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
+    let mut loop_hints;
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
         (Some(Edit::Property(_)), _) => &[("Enter", "Apply"), ("Esc", "Cancel")],
@@ -183,15 +184,16 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("h", "Hide"),
         ],
         _ if app.editing_settings() => &[("Enter", "Apply"), ("Esc", "Cancel")],
-        (_, Page::Sessions) if !app.correction_loops().is_empty() => &[
-            ("↑↓", "Session"),
-            ("Enter", "Attach"),
-            ("←→", "Loop"),
-            ("o", "Open"),
-            ("l", "Close"),
-            ("s", "Refresh"),
-            ("q", "Quit"),
-        ],
+        (_, Page::Sessions) if !app.correction_loops().is_empty() => {
+            loop_hints = vec![("↑↓", "Session"), ("Enter", "Attach"), ("←→", "Loop")];
+            if app.loop_controls_available() {
+                loop_hints.extend(app.loop_actions(app.loop_row).filter_map(|action| {
+                    Some((App::loop_shortcut(&action.intent.ok()?), action.label))
+                }));
+            }
+            loop_hints.extend([("s", "Refresh"), ("q", "Quit")]);
+            &loop_hints
+        }
         (_, Page::Sessions) => &[
             ("↑↓", "Select"),
             ("Enter", "Attach"),
@@ -540,10 +542,10 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
         .take(visible)
     {
         let row = Rect::new(inner.x, inner.y + (index - first) as u16, inner.width, 1);
-        let [label, state, action] = Layout::horizontal([
+        let [label, state, mut actions] = Layout::horizontal([
+            Constraint::Length((row.width / 3).min(22)),
+            Constraint::Length(9),
             Constraint::Fill(1),
-            Constraint::Length(10),
-            Constraint::Length(8),
         ])
         .areas(row);
         let title = Span::raw(binding.title.as_str());
@@ -562,18 +564,35 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
             }),
             state,
         );
-        if let Some(closed) = closed {
-            let text = Span::raw(if closed { "[Open]" } else { "[Close]" });
-            let enabled = app.loop_controls_available();
-            frame.render_widget(
-                Line::from(if enabled { text.cyan() } else { text.dim() }),
-                action,
-            );
-            if enabled {
-                mouse
-                    .buttons
-                    .push((action, Button::SetLoop(index, !closed)));
+        let mut reason = None;
+        for action in app.loop_actions(index) {
+            let text = format!("[{}]", action.label);
+            let width = text.len() as u16;
+            if width > actions.width {
+                break;
             }
+            let cell = Rect { width, ..actions };
+            let enabled = action.intent.is_ok() && app.loop_controls_available();
+            let span = Span::raw(text);
+            frame.render_widget(
+                Line::from(if enabled { span.cyan() } else { span.dim() }),
+                cell,
+            );
+            match action.intent {
+                Ok(intent) if enabled => mouse.buttons.push((cell, Button::Loop(index, intent))),
+                Err(error) if reason.is_none() => reason = Some(error),
+                _ => {}
+            }
+            let used = (width + 1).min(actions.width);
+            actions.x += used;
+            actions.width -= used;
+        }
+        if let Some(detail) = app
+            .loop_detail(index)
+            .map(|(label, _)| label)
+            .or(reason.as_deref())
+        {
+            frame.render_widget(Line::from(Span::raw(detail).dim()), actions);
         }
     }
 }

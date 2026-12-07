@@ -499,11 +499,11 @@ fn paused_chart_retains_history_while_native_cache_refills_then_resumes() {
                 1,
                 "waiting must retain the paused history"
             );
-            assert_eq!(panel.status(), DATA_UNAVAILABLE);
+            assert_eq!(panel.status(), AWAITING_DATA);
         }
         // A snapshot of the old sample cannot establish fresh resumed data.
         view.update_time_series(&original);
-        assert_eq!(view.time_series().status(), DATA_UNAVAILABLE);
+        assert_eq!(view.time_series().status(), AWAITING_DATA);
         view.update_time_series(&snapshot(frame(2, 20, 3_000_000)));
         let panel = view.time_series();
         assert_eq!(panel.history.len(), 2);
@@ -560,7 +560,15 @@ fn paused_chart_revalidates_source_connection_and_new_samples_before_retaining_h
             let panel = view.time_series();
             assert!(panel.history.is_empty(), "failure {failure}");
             assert!(!panel.awaiting_resume);
-            assert_eq!(panel.status(), DATA_UNAVAILABLE);
+            assert_eq!(
+                panel.status(),
+                if failure == 1 {
+                    AWAITING_DATA
+                } else {
+                    DATA_UNAVAILABLE
+                },
+                "failure {failure}",
+            );
         }
         let mut panel = TimeSeriesPanel::new(&spec);
         panel.update(&snapshot(frame(1, 10, 1_000_000)), &spec);

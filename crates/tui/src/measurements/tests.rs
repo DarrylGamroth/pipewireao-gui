@@ -346,6 +346,25 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
         [AdapterRequest::RequestObservation { source, .. }] if *source == rms
     ));
     assert!(measurements.views[0].measurement_plot().is_none());
+    let frame = terminal
+        .draw(|frame| {
+            draw(
+                frame,
+                frame.area(),
+                &mut measurements,
+                &mut MouseTargets::default(),
+            );
+        })
+        .unwrap();
+    assert!(
+        frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Awaiting data")
+    );
     sample(&mut model, rms, 4, &[4., 5.]);
     measurements.ingest(model.snapshot(), &[0, 1]);
     assert_eq!(

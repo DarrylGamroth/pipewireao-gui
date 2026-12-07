@@ -6,7 +6,7 @@ use web_time::Instant;
 
 mod channels;
 mod controls;
-pub use controls::ChartSettings;
+pub use controls::{ChartSetting, ChartSettings};
 mod input;
 mod plot;
 use input::InputContract;
@@ -29,8 +29,8 @@ use super::{
     finite_panel_extent,
     header::PanelDetails,
     layout::{
-        DATA_UNAVAILABLE, PanelArea, PanelContent, paint_data_status, settings_checkbox,
-        settings_value, show_panel_content, show_settings_grid,
+        AWAITING_DATA, DATA_UNAVAILABLE, PanelArea, PanelContent, paint_data_status,
+        settings_checkbox, settings_value, show_panel_content, show_settings_grid,
     },
 };
 
@@ -231,7 +231,11 @@ impl TimeSeriesPanel {
         &'a self,
         spec: &'a TimeSeriesView,
     ) -> Option<MeasurementPlot<'a>> {
-        if spec.indicator().is_some() || self.status() == DATA_UNAVAILABLE {
+        if spec.indicator().is_some()
+            || self.history.is_empty()
+            || self.error.is_some()
+            || self.awaiting_resume
+        {
             return None;
         }
         let axes = if spec.is_xy() {
@@ -359,23 +363,27 @@ impl TimeSeriesPanel {
             self.error = Some("Measurement source unavailable".into());
             return;
         };
-        // Releasing the last native subscription invalidates its owned sample.
-        // Retained history stays stale until a fresh sample can be fully admitted.
-        if self.awaiting_resume && snapshot.ndarray_frame(source).is_none() {
+        let Some(frame) = snapshot.ndarray_frame(source) else {
+            // Keep retained history on resuming an inactive tab until a new
+            // sample can be admitted. A bound source may publish later.
+            if !self.awaiting_resume {
+                if spec.indicator().is_some() {
+                    self.clear();
+                } else {
+                    self.clear_history();
+                    self.error = None;
+                }
+            }
             return;
-        }
+        };
         if spec.indicator().is_none()
-            && let Err(error) = self.reconcile_channels(snapshot, source, spec)
+            && let Err(error) = self.reconcile_channels(snapshot, frame, spec)
         {
             self.clear_history();
             self.error = Some(error);
             return;
         }
-        if let Some(frame) = snapshot.ndarray_frame(source) {
-            self.ingest(frame, spec);
-        } else {
-            self.clear();
-        }
+        self.ingest(frame, spec);
     }
 
     fn ingest(&mut self, frame: &NdArrayFrameSnapshot, spec: &TimeSeriesView) {
@@ -539,8 +547,10 @@ impl TimeSeriesPanel {
     }
 
     pub(super) fn status(&self) -> &'static str {
-        if self.error.is_some() || self.awaiting_resume || self.history.is_empty() {
+        if self.error.is_some() || self.source.is_none() {
             DATA_UNAVAILABLE
+        } else if self.awaiting_resume || self.history.is_empty() {
+            AWAITING_DATA
         } else {
             "Observed measurements"
         }
@@ -731,7 +741,16 @@ impl TimeSeriesPanel {
                             }
                             Some(IndicatorState::Stale) => ("Stale", ui.visuals().warn_fg_color),
                             None => {
-                                paint_data_status(ui, canvas, 4.0, DATA_UNAVAILABLE);
+                                paint_data_status(
+                                    ui,
+                                    canvas,
+                                    4.0,
+                                    if spec.indicator().is_some() {
+                                        DATA_UNAVAILABLE
+                                    } else {
+                                        self.status()
+                                    },
+                                );
                                 return;
                             }
                         };
@@ -743,8 +762,8 @@ impl TimeSeriesPanel {
                             color,
                         );
                     } else {
-                        if self.status() == DATA_UNAVAILABLE {
-                            ui.weak(DATA_UNAVAILABLE)
+                        if self.awaiting_resume || self.error.is_some() {
+                            ui.weak(self.status())
                                 .on_hover_text("Showing retained history");
                         }
                         if self.presentation.channel_names.is_none()
@@ -778,44 +797,44 @@ impl TimeSeriesPanel {
                             Section::new("History").keywords("Time window Pause history Retained frames Clear Background history")
                                 .default_open(true)
                                 .show(ui, |ui| {
+                                    let mut settings = ChartSettings { panel: self, spec };
                                     show_settings_grid(ui, ("series-history", &spec.id), |ui| {
-                                        ui.label("Time window (s)");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(
-                                                    &mut self.presentation.time_window_seconds,
-                                                )
-                                                .range(TIME_WINDOW_RANGE)
-                                                .speed(0.1),
-                                            )
-                                            .changed()
-                                        {
-                                            self.reset_plot = true;
+                                        for field in ChartSetting::HISTORY {
+                                            match field {
+                                                ChartSetting::TimeWindow => {
+                                                    ui.label(field.label());
+                                                    let mut seconds = settings.presentation().time_window_seconds;
+                                                    if ui.add(egui::DragValue::new(&mut seconds)
+                                                        .range(TIME_WINDOW_RANGE).speed(0.1)).changed() {
+                                                        let _ = settings.set_time_window(seconds);
+                                                    }
+                                                    ui.end_row();
+                                                }
+                                                ChartSetting::Background | ChartSetting::Pause => {
+                                                    let mut enabled = settings.toggle_state(field).expect("History toggle");
+                                                    let response = settings_checkbox(ui, &mut enabled, field.label());
+                                                    if response.changed() {
+                                                        settings.activate(field);
+                                                    }
+                                                    if field == ChartSetting::Background {
+                                                        response.on_hover_text("Keep collecting while this chart is an inactive open tab. Hiding or closing the chart stops observation.");
+                                                    }
+                                                }
+                                                ChartSetting::RetainedFrames => {
+                                                    ui.label(field.label());
+                                                    let (retained, capacity) = settings.retained_frames();
+                                                    settings_value(ui, &format!("{retained} / {capacity}"));
+                                                    ui.end_row();
+                                                }
+                                                ChartSetting::Clear => {
+                                                    if ui.button(field.label()).clicked() {
+                                                        settings.activate(field);
+                                                    }
+                                                    ui.end_row();
+                                                }
+                                                _ => unreachable!("History fields"),
+                                            }
                                         }
-                                        ui.end_row();
-                                        settings_checkbox(
-                                            ui,
-                                            &mut self.presentation.background_history,
-                                            "Keep history in background",
-                                        )
-                                        .on_hover_text("Continue collecting bounded history while this chart is an inactive open tab. Hiding or closing the chart stops observation.");
-                                        settings_checkbox(ui, &mut self.paused, "Pause history");
-                                        ui.label("Retained frames");
-                                        settings_value(
-                                            ui,
-                                            &format!(
-                                                "{} / {}",
-                                                self.history.len(),
-                                                spec.history_capacity
-                                            ),
-                                        );
-                                        ui.end_row();
-                                        ui.label("History");
-                                        if ui.button("Clear").clicked() {
-                                            // Retain last_revision so clearing cannot re-add the current frame.
-                                            self.clear_history();
-                                        }
-                                        ui.end_row();
                                     });
                                 });
                             self.source_metadata(ui, spec);

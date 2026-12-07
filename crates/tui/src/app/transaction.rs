@@ -6,8 +6,8 @@ use pipewireao_gui_native::rtc_session::PreparedUpdate;
 use super::*;
 use pipewireao_gui::{
     artifact::ParameterBinding,
-    client::{NodeIdentity, PropertyValue},
-    property_editor::observed_rtc_control,
+    client::PropertyValue,
+    property_editor::{RtcScalarProposal, observed_rtc_control},
     rtc::{UpdateBatch, UpdateProgress, transaction_graph},
 };
 
@@ -31,10 +31,7 @@ enum Proposal {
 
 #[derive(Clone)]
 pub struct TransactionInput {
-    key: PropertyKey,
-    base: RtcScalar,
-    source: NodeIdentity,
-    revision: u64,
+    proposal: RtcScalarProposal,
     replace: bool,
     staged: bool,
     pub text: String,
@@ -42,11 +39,11 @@ pub struct TransactionInput {
 
 impl TransactionInput {
     pub fn staged_key(&self) -> Option<&PropertyKey> {
-        self.staged.then_some(&self.key)
+        self.staged.then_some(&self.proposal.key)
     }
 
     fn toggle_boolean(&mut self) -> bool {
-        if !matches!(self.base, RtcScalar::Bool(_)) {
+        if !matches!(self.proposal.observed, RtcScalar::Bool(_)) {
             return false;
         }
         self.text = (self.text == "false").to_string();
@@ -333,12 +330,12 @@ impl App {
     }
 
     fn scalar_input(&self, row: &ControlRow<'_>, staged: bool) -> Option<TransactionInput> {
-        let controls = rtc_graph_controls(self.graph.snapshot(), self.transaction_graph()?)?;
+        let graph = self.transaction_graph()?;
+        let controls = rtc_graph_controls(self.graph.snapshot(), graph)?;
+        let proposal =
+            RtcScalarProposal::new(graph, row.key, controls, self.rtc.snapshot_ref()).ok()?;
         Some(TransactionInput {
-            key: row.key.clone(),
-            base: row.observed.clone(),
-            source: controls.source,
-            revision: controls.prop_info_revision,
+            proposal,
             replace: true,
             staged,
             text: row
@@ -407,9 +404,9 @@ impl App {
                 let graph = self.transaction_graph()?;
                 let row = self
                     .scalar_rows(graph, &self.transaction.drafts)
-                    .find(|row| row.key == &input.key);
+                    .find(|row| row.key == &input.proposal.key);
                 let label = row.as_ref().map_or_else(
-                    || match &input.key {
+                    || match &input.proposal.key {
                         PropertyKey::Name(name) => name.clone(),
                         PropertyKey::Id(id) => id.to_string(),
                     },
@@ -420,7 +417,7 @@ impl App {
                 let observed = row
                     .as_ref()
                     .map_or_else(|| "Unobserved".into(), ControlRow::observed_text);
-                let proposed = if matches!(input.base, RtcScalar::Bool(_)) {
+                let proposed = if matches!(input.proposal.observed, RtcScalar::Bool(_)) {
                     checkbox(input.text == "true").into()
                 } else {
                     input.text.clone()
@@ -436,6 +433,18 @@ impl App {
                 ),
             ]),
         }
+    }
+
+    pub fn transaction_proposal_conflict(&self) -> Option<String> {
+        let Proposal::Scalar(input) = self.transaction.proposal.as_ref()? else {
+            return None;
+        };
+        let graph = self.transaction_graph()?;
+        let controls = rtc_graph_controls(self.graph.snapshot(), graph)?;
+        input
+            .proposal
+            .validate(graph, controls, self.rtc.snapshot_ref())
+            .err()
     }
 
     pub fn can_add_transaction_proposal(&self) -> bool {
@@ -769,24 +778,11 @@ impl App {
             .to_owned();
         let matches = self.matches();
         let controls = rtc_graph_controls(self.graph.snapshot(), &graph)
-            .filter(|controls| {
-                controls.source == input.source && controls.prop_info_revision == input.revision
-            })
-            .ok_or("The graph's property metadata changed. Edit again.")?;
+            .ok_or("Graph properties are unavailable.")?;
         let rtc = self.rtc.snapshot_ref();
-        let PropertyKey::Name(key) = &input.key else {
-            return Err("The RTC requires a named property.".into());
-        };
-        if rtc
-            .properties
-            .get(&graph)
-            .and_then(|values| values.get(key))
-            != Some(&input.base)
-        {
-            return Err("The observed value changed. Edit again.".into());
-        }
+        input.proposal.validate(&graph, controls, rtc)?;
         drafts.reconcile(&graph, controls, rtc, matches);
-        drafts.stage_text(&input.key, &input.text, controls, rtc)
+        drafts.stage_text(&input.proposal.key, &input.text, controls, rtc)
     }
 
     pub(super) fn transaction_input(&mut self, mut input: TransactionInput, key: KeyCode) {

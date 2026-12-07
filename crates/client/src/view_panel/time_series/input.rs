@@ -477,48 +477,38 @@ impl TimeSeriesPanel {
             .keywords("Auto range Autoscale Center on zero X min X max Y min Y max Scale Equal axis scale")
             .default_open(true)
             .show(ui, |ui| {
-                let mut automatic = self.xy_range(spec).is_none();
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut automatic, "Autoscale").changed() {
-                        self.set_xy_autoscale(spec, automatic);
-                    }
-                    if ui.button("Center on zero").clicked() {
-                        self.center_xy_on_zero(spec);
+                use super::{ChartSetting, ChartSettings};
+                let mut settings = ChartSettings { panel: self, spec };
+                ui.horizontal_wrapped(|ui| {
+                    for field in ChartSetting::PLOT_RANGE {
+                        let changed = match settings.toggle_state(field) {
+                            Some(mut enabled) => ui.checkbox(&mut enabled, field.label()).changed(),
+                            None => ui.button(field.label()).clicked(),
+                        };
+                        if changed {
+                            settings.activate(field);
+                        }
                     }
                 });
-                let mut equal = self
-                    .presentation
-                    .xy_equal_axes
-                    .unwrap_or_else(|| spec.equal_axes());
-                if ui.checkbox(&mut equal, "Equal axis scale").changed() {
-                    self.presentation.xy_equal_axes = Some(equal);
-                    self.reset_plot = true;
-                }
-                if let Some(mut ranges) = self.xy_range(spec) {
+                if let Some(mut ranges) = settings.range() {
                     let before = ranges;
                     show_settings_grid(ui, ("xy-range", &spec.id), |ui| {
-                        for (axis, range) in ["X", "Y"].into_iter().zip(&mut ranges) {
+                        for (field, _) in ChartSetting::bounds(before) {
+                            let ChartSetting::Bound { axis, upper } = field else { unreachable!() };
+                            let range = &mut ranges[axis];
                             let speed = ((range[1] - range[0]) * 0.01).max(f64::MIN_POSITIVE);
-                            let units = self
-                                .axes(spec)
-                                .map(|axes| {
-                                    if axis == "X" {
-                                        axes.x_units.as_str()
-                                    } else {
-                                        axes.y_units.as_str()
-                                    }
-                                })
-                                .unwrap_or("input units");
-                            for (bound, value) in ["minimum", "maximum"].into_iter().zip(range) {
-                                let label = ui.label(format!("{axis} {bound} ({units})"));
-                                ui.add(egui::DragValue::new(value).speed(speed))
-                                    .labelled_by(label.id);
-                                ui.end_row();
+                            let units = settings.axes().map(|axes| [&axes.x_units, &axes.y_units][axis]);
+                            let label = ui.label(field.label());
+                            let response = ui.add(egui::DragValue::new(&mut range[usize::from(upper)]).speed(speed))
+                                .labelled_by(label.id);
+                            if let Some(units) = units {
+                                response.on_hover_text(units);
                             }
+                            ui.end_row();
                         }
                     });
                     if ranges != before {
-                        self.set_xy_range(ranges);
+                        let _ = settings.set_range(ranges);
                     }
                     ui.weak("Fixed bounds; equal axis scale may add space on one axis.");
                 }

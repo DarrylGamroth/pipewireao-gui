@@ -16,8 +16,9 @@ use pipewireao_gui::{
     operator_view::{CorrectionLoopBinding, SessionBinding},
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
     rtc::{
-        CorrectionLoops, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh, RtcRequest,
-        RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState, SessionControl,
+        CorrectionLoops, LoopAction, LoopIntent, RtcCommand, RtcLastOutcome, RtcModel, RtcRefresh,
+        RtcRequest, RtcResult, RtcScalar, RtcSelectedSession, RtcSessionEntry, RtcState,
+        SessionControl,
     },
     view_panel::RtcPanelAction,
     workspace::reduce_observation_event,
@@ -665,27 +666,66 @@ impl App {
             && self.rtc.snapshot_ref().state == Some(RtcState::Running)
     }
 
-    pub fn set_loop(&mut self, row: usize, closed: bool) {
+    pub fn loop_actions(&self, row: usize) -> impl Iterator<Item = LoopAction> {
+        self.correction_loops()
+            .get(row)
+            .into_iter()
+            .flat_map(|binding| self.loops.actions(binding, self.rtc.snapshot_ref()))
+    }
+
+    pub fn loop_detail(&self, row: usize) -> Option<(&str, &str)> {
+        self.loops
+            .recovery_label(&self.correction_loops().get(row)?.id, recovery_clock_ns()?)
+    }
+
+    pub fn act_on_loop(&mut self, row: usize, intent: &LoopIntent) {
         if self.page != Page::Sessions
             || !self.loop_controls_available()
-            || self.loop_closed(row) != Some(!closed)
+            || !self.graph_matches()
+            || !self
+                .loop_actions(row)
+                .any(|action| action.intent.as_ref() == Ok(intent))
         {
             return;
         }
         let binding = &self.correction_loops()[row];
         let (id, title) = (binding.id.clone(), binding.title.clone());
         self.loop_row = row;
-        let result = self
-            .loops
-            .resolve_loop_intent(
-                &id,
-                &LoopIntent::Set(closed),
-                self.rtc.snapshot_ref(),
-                recovery_clock_ns(),
-            )
-            .and_then(|command| self.submit_write(command, Some(title)));
-        if let Err(error) = result {
-            self.error(error);
+        let mut loops = self.loops.clone();
+        let result = loops
+            .resolve_loop_intent(&id, intent, self.rtc.snapshot_ref(), recovery_clock_ns())
+            .and_then(|command| {
+                if matches!(intent, LoopIntent::Reconcile { .. }) {
+                    self.submit(command)?;
+                    self.status.clear();
+                    Ok(())
+                } else {
+                    let title = matches!(intent, LoopIntent::Set(_)).then_some(title);
+                    self.submit_write(command, title)
+                }
+            });
+        match result {
+            Ok(()) => self.loops = loops,
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub fn loop_shortcut(intent: &LoopIntent) -> &'static str {
+        match intent {
+            LoopIntent::Set(false) => "o",
+            LoopIntent::Set(true) => "l",
+            LoopIntent::Reconcile { .. } | LoopIntent::Release { .. } => "v",
+            LoopIntent::Restore { .. } => "x",
+        }
+    }
+
+    fn loop_key(&mut self, key: char) {
+        let intent = self
+            .loop_actions(self.loop_row)
+            .filter_map(|action| action.intent.ok())
+            .find(|intent| Self::loop_shortcut(intent).starts_with(key));
+        if let Some(intent) = intent {
+            self.act_on_loop(self.loop_row, &intent);
         }
     }
 
@@ -1097,8 +1137,9 @@ impl App {
                 self.loop_row =
                     (self.loop_row + 1).min(self.correction_loops().len().saturating_sub(1));
             }
-            KeyCode::Char('o') => self.set_loop(self.loop_row, false),
-            KeyCode::Char('l') => self.set_loop(self.loop_row, true),
+            KeyCode::Char(key @ ('o' | 'l' | 'v' | 'x')) if self.page == Page::Sessions => {
+                self.loop_key(key);
+            }
             KeyCode::Char('v') if self.page == Page::Mirrors => {
                 self.mirrors.toggle_correction_roles()
             }

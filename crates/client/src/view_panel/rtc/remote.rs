@@ -69,7 +69,7 @@ impl RtcPanelAction {
             .then_some((binding, intent))
     }
 
-    fn from_loop_intent(
+    pub(super) fn from_loop_intent(
         binding: &CorrectionLoopBinding,
         snapshot: &RtcSnapshot,
         intent: LoopIntent,
@@ -151,6 +151,7 @@ impl RtcPanel {
         self.resolve_loop_intent(&binding.id, &intent, snapshot, now_ns)
     }
 
+    #[cfg(test)]
     pub(crate) fn recovery_action(
         &self,
         binding: &CorrectionLoopBinding,
@@ -161,6 +162,7 @@ impl RtcPanel {
         RtcPanelAction::from_loop_intent(binding, snapshot, intent)
     }
 
+    #[cfg(test)]
     pub(crate) fn reconciliation_action(
         &self,
         binding: &CorrectionLoopBinding,

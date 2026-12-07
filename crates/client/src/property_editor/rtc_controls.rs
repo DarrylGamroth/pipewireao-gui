@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::rtc::RtcPropertyDrafts;
+use super::rtc::{RtcPropertyDrafts, RtcScalarProposal};
 use super::{PropertyEditor, edit_value, property_display_name, property_tooltip};
 use crate::{
     artifact::{ArtifactPreview, CatalogSelection, ParameterBinding},
@@ -73,7 +73,7 @@ pub(crate) struct RtcPropertyEditor {
 
 enum Proposal {
     Scalar {
-        key: PropertyKey,
+        proposal: RtcScalarProposal,
         value: PropertyValue,
     },
     Artifact(Box<ArtifactDraft>),
@@ -803,6 +803,11 @@ impl RtcPropertyEditor {
                     .show(ui, &mut table);
             });
         }
+        if let Some(Proposal::Scalar { proposal, .. }) = table.composer.as_ref()
+            && let Err(error) = proposal.validate(table.graph, table.controls, table.rtc)
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
         let add_requested = table.add_requested;
         if add_requested && let Some(proposal) = self.composer.take() {
             match proposal {
@@ -815,15 +820,18 @@ impl RtcPropertyEditor {
                     self.artifacts.push(*row);
                     self.error = None;
                 }
-                Proposal::Scalar { key, value } => {
-                    match target
-                        .drafts
-                        .stage(&key, value.clone(), &target.controls, rtc)
-                    {
+                Proposal::Scalar { proposal, value } => {
+                    match proposal
+                        .validate(&target.graph, &target.controls, rtc)
+                        .and_then(|()| {
+                            target
+                                .drafts
+                                .stage(&proposal.key, value.clone(), &target.controls, rtc)
+                        }) {
                         Ok(()) => self.error = None,
                         Err(error) => {
                             self.error = Some(error);
-                            self.composer = Some(Proposal::Scalar { key, value });
+                            self.composer = Some(Proposal::Scalar { proposal, value });
                         }
                     }
                 }
@@ -1155,18 +1163,21 @@ impl TransactionTable<'_> {
         });
     }
 
-    fn scalar_ready(&self, key: &PropertyKey, value: &PropertyValue) -> bool {
-        if !self
-            .eligible
-            .iter()
-            .any(|property| &property.info.key == key)
+    fn scalar_ready(&self, proposal: &RtcScalarProposal, value: &PropertyValue) -> bool {
+        if proposal
+            .validate(self.graph, self.controls, self.rtc)
+            .is_err()
+            || !self
+                .eligible
+                .iter()
+                .any(|property| property.info.key == proposal.key)
         {
             return false;
         }
         let mut drafts = RtcPropertyDrafts::default();
         drafts.reconcile(self.graph, self.controls, self.rtc, self.session_matches);
         drafts
-            .stage(key, value.clone(), self.controls, self.rtc)
+            .stage(&proposal.key, value.clone(), self.controls, self.rtc)
             .is_ok()
     }
 
@@ -1174,7 +1185,7 @@ impl TransactionTable<'_> {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| match column {
             0 => {
                 let label = match self.composer.as_ref() {
-                    Some(Proposal::Scalar { key, .. }) => self.eligible.iter().find(|property| &property.info.key == key).map_or("Select target", |property| property_display_name(&property.info)),
+                    Some(Proposal::Scalar { proposal, .. }) => self.eligible.iter().find(|property| property.info.key == proposal.key).map_or("Select target", |property| property_display_name(&property.info)),
                     Some(Proposal::Artifact(row)) => row.binding.title.as_str(),
                     None => "Select target",
                 }.to_owned();
@@ -1182,11 +1193,17 @@ impl TransactionTable<'_> {
                     egui::ComboBox::from_id_salt("transaction-property").width(ui.available_width().min(480.0)).selected_text(label).show_ui(ui, |ui| {
                         ui.strong("Scalars");
                         for property in self.eligible {
-                            let selected = matches!(self.composer.as_ref(), Some(Proposal::Scalar { key, .. }) if key == &property.info.key);
+                            let selected = self.composer.as_ref().and_then(|value| match value {
+                                Proposal::Scalar { proposal, .. } if proposal.key == property.info.key => Some(proposal),
+                                _ => None,
+                            });
                             let label = property.info.group.as_ref().map_or_else(|| property_display_name(&property.info).to_owned(), |group| format!("{} / {}", group.join(" / "), property_display_name(&property.info)));
-                            if ui.selectable_label(selected, label).on_hover_text(property_tooltip(&property.info)).clicked() && !selected
-                                && let crate::client::ObservedPropertyValue::Value(value) = &property.observed {
-                                *self.composer = Some(Proposal::Scalar { key: property.info.key.clone(), value: value.clone() });
+                            if ui.selectable_label(selected.is_some(), label).on_hover_text(property_tooltip(&property.info)).clicked()
+                                && selected.is_none_or(|proposal| proposal.validate(self.graph, self.controls, self.rtc).is_err())
+                                && let crate::client::ObservedPropertyValue::Value(value) = &property.observed
+                                && let Ok(proposal) = RtcScalarProposal::new(self.graph, &property.info.key, self.controls, self.rtc)
+                            {
+                                *self.composer = Some(Proposal::Scalar { proposal, value: value.clone() });
                             }
                         }
                         ui.separator();
@@ -1203,8 +1220,8 @@ impl TransactionTable<'_> {
             }
             1 => {
                 match self.composer.as_ref() {
-                    Some(Proposal::Scalar { key, .. }) => {
-                        if let Some(property) = self.eligible.iter().find(|property| &property.info.key == key) {
+                    Some(Proposal::Scalar { proposal, .. }) => {
+                        if let Some(property) = self.eligible.iter().find(|property| property.info.key == proposal.key) {
                             show_observed_scalar(ui, self.observed.and_then(|values| values.get(&property.info.name)));
                         }
                     }
@@ -1214,8 +1231,8 @@ impl TransactionTable<'_> {
             }
             2 => {
                 match self.composer.as_mut() {
-                    Some(Proposal::Scalar { key, value }) => {
-                        if let Some(property) = self.eligible.iter().find(|property| &property.info.key == key) {
+                    Some(Proposal::Scalar { proposal, value }) => {
+                        if let Some(property) = self.eligible.iter().find(|property| property.info.key == proposal.key) {
                             ui.add_enabled_ui(property.info.writable, |ui| { edit_value(ui, &property.info, value); });
                         }
                     }
@@ -1227,7 +1244,7 @@ impl TransactionTable<'_> {
             }
             3 => {
                 let ready = match self.composer.as_ref() {
-                    Some(Proposal::Scalar { key, value }) => self.scalar_ready(key, value),
+                    Some(Proposal::Scalar { proposal, value }) => self.scalar_ready(proposal, value),
                     Some(Proposal::Artifact(row)) => self.artifacts.len() < 64 && self.artifact_eligible.contains(&&row.binding) && row.selection.is_some() && row.preview.is_some() && !self.preparation_busy,
                     None => false,
                 };

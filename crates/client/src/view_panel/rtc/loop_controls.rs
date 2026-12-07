@@ -220,7 +220,6 @@ impl LoopTable<'_> {
         }
         if !self.panel.loops.lifecycle_controls_disabled
             && let Some(now) = self.panel.loops.now_ns
-            && self.panel.loops.recovery_advertised(&binding.id)
             && let Some((label, detail)) = self.panel.loops.recovery_label(&binding.id, now)
         {
             ui.label("·");
@@ -258,101 +257,29 @@ impl LoopTable<'_> {
             });
             return;
         }
-        let primary_width = self.primary_width;
         let panel = &mut self.panel;
         let snapshot = self.snapshot;
-        let observed = observed_loop(binding, snapshot, panel.loops.session_matches);
         ui.horizontal(|ui| {
-            let set_loop = |closed| RtcPanelAction::SetCorrectionLoop {
-                binding: binding.clone(),
-                closed,
-                generation: snapshot.generation,
-                session_id: snapshot
-                    .session_id
-                    .clone()
-                    .expect("verified loop observation"),
-            };
-            let release = if observed == Some(false) {
-                panel.recovery_action(binding, snapshot, true)
-            } else {
-                None
-            };
-            let (label, help, primary) = if observed == Some(true) {
-                (
-                    "Open",
-                    "Hold correction and controller state.",
-                    Some(set_loop(false)),
-                )
-            } else if let Some(action) = release {
-                (
-                    "Release hold",
-                    "Release the reference hold for manual edits; leave the loop open.",
-                    Some(action),
-                )
-            } else if let Some(action) = (observed == Some(false))
-                .then(|| panel.reconciliation_action(binding, snapshot))
-                .flatten()
-            {
-                (
-                    "Reconcile",
-                    "Read and qualify this existing held reference; leave the loop open.",
-                    Some(action),
-                )
-            } else {
-                (
-                    "Close",
-                    "Resume correction after owner readiness checks.",
-                    (observed == Some(false)
-                        && panel
-                            .loops
-                            .validate_correction_close(binding, snapshot, panel.loops.now_ns)
-                            .is_ok())
-                    .then(|| set_loop(true)),
-                )
-            };
-            let response = ui
-                .add_enabled(
-                    primary.is_some()
-                        && snapshot.state == Some(crate::rtc::RtcState::Running)
-                        && !panel.loops.updates_pending
-                        && panel.controls_available(snapshot),
-                    egui::Button::new(label).min_size(egui::vec2(primary_width, 0.0)),
-                )
-                .on_hover_text(help)
-                .on_disabled_hover_text(
-                    "Requires a running RTC and fresh owner or recovery evidence.",
-                );
-            // One multi-click gesture must not activate the next state after adoption.
-            if response.clicked()
-                && !response.double_clicked()
-                && !response.triple_clicked()
-                && let Some(action) = primary
-            {
-                panel.issue_action(snapshot, action, self.actions);
-            }
-            if !panel.loops.lifecycle_controls_disabled
-                && panel.loops.now_ns.is_some()
-                && panel
-                    .loops
-                    .recovery_advertised(&binding.id)
-            {
-                let Some(label) = panel.loops.recovery_reset_label(binding) else {
-                    return;
-                };
-                let restore = panel.recovery_action(binding, snapshot, false);
-                if ui
-                    .add_enabled(
-                        restore.is_some() && panel.controls_available(snapshot),
-                        egui::Button::new(label),
-                    )
-                    .on_hover_text(if label == "Reset loops" {
-                        "Open the coupled loops and clear accumulated correction. Preserve flats and offsets."
-                    } else {
-                        "Open loop, clear accumulated correction, preserve flats and offsets."
-                    })
-                    .on_disabled_hover_text("Requires a verified owner with no pending recovery.")
-                    .clicked()
-                    && let Some(action) = restore
+            for (index, action) in panel.loops.actions(binding, snapshot).enumerate() {
+                let mut button = egui::Button::new(action.label);
+                if index == 0 {
+                    button = button.min_size(egui::vec2(self.primary_width, 0.0));
+                }
+                let enabled = action.intent.is_ok() && panel.controls_available(snapshot);
+                let response = ui
+                    .add_enabled(enabled, button)
+                    .on_hover_text(action.help)
+                    .on_disabled_hover_text(action.intent.as_ref().err().map_or(
+                        "Wait for the pending RTC request to finish.",
+                        String::as_str,
+                    ));
+                // One gesture must not activate the next state after adoption.
+                if response.clicked()
+                    && !response.double_clicked()
+                    && !response.triple_clicked()
+                    && let Ok(intent) = action.intent
+                    && let Some(action) =
+                        RtcPanelAction::from_loop_intent(binding, snapshot, intent)
                 {
                     panel.issue_action(snapshot, action, self.actions);
                 }

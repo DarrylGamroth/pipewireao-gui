@@ -79,6 +79,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut Mou
             Line::raw("Observed values changed. Review the transaction.").yellow(),
             detail,
         );
+    } else if let Some(error) = app.transaction_proposal_conflict() {
+        frame.render_widget(Line::raw(error).yellow(), note);
     } else if rows.is_empty() {
         let message = if !app.graph_matches() {
             "Attach to the configured RTC to view graph controls."

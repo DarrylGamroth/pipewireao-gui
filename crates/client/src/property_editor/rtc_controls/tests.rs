@@ -853,8 +853,10 @@ fn transaction_shows_boolean_checkboxes_with_a_read_only_observed_value() {
     editor.update(&fixture.client, &fixture.rtc, &fixture.graphs, true);
     transaction_frame(&fixture.context, editor, &fixture.rtc, vec![]);
     let key = PropertyKey::Name("loop:enabled".into());
+    let target = editor.transaction.as_ref().unwrap();
     editor.composer = Some(Proposal::Scalar {
-        key: key.clone(),
+        proposal: RtcScalarProposal::new(&target.graph, &key, &target.controls, &fixture.rtc)
+            .unwrap(),
         value: PropertyValue::Boolean(false),
     });
     fixture.context.enable_accesskit();
@@ -1521,12 +1523,71 @@ fn registration_selects_only_the_matching_live_composer_or_staged_target() {
     assert!(editor.artifacts[0].preview.is_none());
     assert!(!editor.artifact_prepared(&selection, preview()));
     editor.transaction_submitted();
-    editor.composer = Some(Proposal::Scalar {
-        key: PropertyKey::Name("loop:count".into()),
-        value: PropertyValue::Integer(11),
-    });
+    edit_count_proposal(&mut editor, &rtc, 11);
     assert!(editor.registered_artifact(&artifact, &binding).is_none());
     assert!(!editor.artifact_prepared(&replacement_selection, preview()));
+}
+
+fn edit_count_proposal(editor: &mut RtcPropertyEditor, rtc: &RtcSnapshot, value: i64) {
+    let target = editor.transaction.as_ref().unwrap();
+    editor.composer = Some(Proposal::Scalar {
+        proposal: RtcScalarProposal::new(
+            &target.graph,
+            &PropertyKey::Name("loop:count".into()),
+            &target.controls,
+            rtc,
+        )
+        .unwrap(),
+        value: PropertyValue::Integer(value),
+    });
+}
+
+#[test]
+fn transaction_requires_a_new_proposal_after_owner_value_changes() {
+    let (_, mut rtc, mut editor) = fixture();
+    let context = egui::Context::default();
+    transaction_frame(&context, &mut editor, &rtc, vec![]);
+    edit_count_proposal(&mut editor, &rtc, 27);
+    rtc.properties
+        .get_mut("processing")
+        .unwrap()
+        .insert("loop:count".into(), RtcScalar::Int(12));
+    let (output, _) = transaction_frame(&context, &mut editor, &rtc, vec![]);
+    text_position(
+        &output,
+        "The observed value changed. Select the target again.",
+    );
+    let (_, actions) = transaction_frame(
+        &context,
+        &mut editor,
+        &rtc,
+        click(text_position(&output, "+ Add")),
+    );
+    assert!(actions.is_empty());
+    assert!(!editor.transaction.as_ref().unwrap().drafts.has_drafts());
+
+    edit_count_proposal(&mut editor, &rtc, 27);
+    let (output, _) = transaction_frame(&context, &mut editor, &rtc, vec![]);
+    let (_, actions) = transaction_frame(
+        &context,
+        &mut editor,
+        &rtc,
+        click(text_position(&output, "+ Add")),
+    );
+    assert!(actions.is_empty());
+    assert!(editor.composer.is_none());
+    assert_eq!(
+        editor
+            .transaction
+            .as_ref()
+            .unwrap()
+            .drafts
+            .changes()
+            .next()
+            .unwrap()
+            .1,
+        &RtcScalar::Int(12)
+    );
 }
 
 #[test]
@@ -1534,10 +1595,7 @@ fn scalar_composer_is_discarded_on_metadata_revision_change() {
     let (mut controls, rtc, mut editor) = fixture();
     let context = egui::Context::default();
     transaction_frame(&context, &mut editor, &rtc, vec![]);
-    editor.composer = Some(Proposal::Scalar {
-        key: PropertyKey::Name("loop:count".into()),
-        value: PropertyValue::Integer(27),
-    });
+    edit_count_proposal(&mut editor, &rtc, 27);
     controls.prop_info_revision += 1;
     let client = ClientSnapshot {
         nodes: vec![NodeSnapshot {

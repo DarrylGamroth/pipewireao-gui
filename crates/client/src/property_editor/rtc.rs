@@ -46,6 +46,49 @@ impl Binding {
     }
 }
 
+/// The owner observation that a scalar proposal was edited against.
+#[derive(Clone, Debug)]
+pub struct RtcScalarProposal {
+    pub key: PropertyKey,
+    pub observed: RtcScalar,
+    binding: Binding,
+}
+
+impl RtcScalarProposal {
+    pub fn new(
+        graph: &str,
+        key: &PropertyKey,
+        controls: &SourceControlSnapshot,
+        rtc: &RtcSnapshot,
+    ) -> Result<Self, String> {
+        let binding = Binding::new(graph, controls, rtc);
+        let info = property_info(controls, key)?;
+        Ok(Self {
+            key: key.clone(),
+            observed: current_scalar(&binding, info, rtc)?.clone(),
+            binding,
+        })
+    }
+
+    pub fn validate(
+        &self,
+        graph: &str,
+        controls: &SourceControlSnapshot,
+        rtc: &RtcSnapshot,
+    ) -> Result<(), String> {
+        if graph != self.binding.graph || !self.binding.matches(controls, rtc) {
+            return Err(
+                "The graph or its property metadata changed. Select the target again.".into(),
+            );
+        }
+        let info = property_info(controls, &self.key)?;
+        if current_scalar(&self.binding, info, rtc)? != &self.observed {
+            return Err("The observed value changed. Select the target again.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Draft {
     value: PropertyValue,

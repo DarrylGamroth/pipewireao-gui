@@ -41,6 +41,13 @@ pub enum LoopIntent {
         token: i64,
     },
 }
+/// An operator action and the proof or explanation supplied by the RTC model.
+pub struct LoopAction {
+    pub label: &'static str,
+    pub help: &'static str,
+    pub intent: Result<LoopIntent, String>,
+}
+
 /// RTC evidence for the configured correction loops of one selected session.
 #[derive(Clone, Default)]
 pub struct CorrectionLoops {
@@ -96,32 +103,68 @@ impl CorrectionLoops {
         observed_loop(binding, snapshot, self.session_matches)
     }
 
-    /// Candidate intents in display order, subject to command validation.
-    pub fn intents(
+    /// Present controls in operator order. Revalidate resolved intents at dispatch.
+    pub fn actions(
         &self,
         binding: &CorrectionLoopBinding,
         snapshot: &RtcSnapshot,
-    ) -> Vec<(&'static str, LoopIntent)> {
-        let mut intents = Vec::new();
-        if let Some(closed) = self.closed(binding, snapshot) {
-            intents.push((
-                if closed { "Open" } else { "Close" },
-                LoopIntent::Set(!closed),
-            ));
-        }
-        if let Some(intent) = self.reconciliation_intent(binding, snapshot) {
-            intents.push(("Reconcile", intent));
-        }
-        if let Some(intent) = self.recovery_intent(binding, snapshot, false) {
-            intents.push((
-                self.recovery_reset_label(binding).unwrap_or("Reset"),
-                intent,
-            ));
-        }
-        if let Some(intent) = self.recovery_intent(binding, snapshot, true) {
-            intents.push(("Release hold", intent));
-        }
-        intents
+    ) -> impl Iterator<Item = LoopAction> + use<> {
+        let closed = self.closed(binding, snapshot);
+        let available = closed.is_some()
+            && snapshot.state == Some(RtcState::Running)
+            && !self.updates_pending
+            && (snapshot.pending.is_none() || background_read(snapshot));
+        let unavailable = || "Requires a running RTC and fresh matching loop observations".into();
+        let primary = if closed == Some(true) {
+            LoopAction {
+                label: "Open",
+                help: "Hold correction and controller state.",
+                intent: available
+                    .then_some(LoopIntent::Set(false))
+                    .ok_or_else(unavailable),
+            }
+        } else if let Some(intent) = self
+            .recovery_intent(binding, snapshot, true)
+            .filter(|_| available)
+        {
+            LoopAction {
+                label: "Release hold",
+                help: "Release the reference hold for manual edits and leave the loop open.",
+                intent: Ok(intent),
+            }
+        } else if let Some(intent) = self
+            .reconciliation_intent(binding, snapshot)
+            .filter(|_| available)
+        {
+            LoopAction {
+                label: "Reconcile",
+                help: "Qualify the existing held reference and leave the loop open.",
+                intent: Ok(intent),
+            }
+        } else {
+            LoopAction {
+                label: "Close",
+                help: "Resume correction after owner readiness checks.",
+                intent: if available {
+                    self.validate_correction_close(binding, snapshot, self.now_ns)
+                        .map(|()| LoopIntent::Set(true))
+                } else {
+                    Err(unavailable())
+                },
+            }
+        };
+        let reset = (!self.lifecycle_controls_disabled && self.now_ns.is_some())
+            .then(|| self.recovery_reset_label(binding))
+            .flatten()
+            .map(|label| LoopAction {
+                label,
+                help: "Open the loop and clear accumulated correction. Preserve flats and offsets.",
+                intent: self
+                    .recovery_intent(binding, snapshot, false)
+                    .filter(|_| available)
+                    .ok_or_else(|| "Requires a verified owner with no pending recovery".into()),
+            });
+        std::iter::once(primary).chain(reset)
     }
 
     /// Resolve an intent against the current session and recovery evidence.
@@ -158,11 +201,10 @@ impl CorrectionLoops {
 
     /// Recovery status from owner observations for the selected loop.
     pub fn recovery_label(&self, id: &str, now_ns: u64) -> Option<(&str, &str)> {
-        self.recovery.get(id)?.label(now_ns)
-    }
-
-    pub(crate) fn recovery_advertised(&self, id: &str) -> bool {
-        self.recovery.get(id).is_some_and(Recovery::advertised)
+        self.recovery
+            .get(id)
+            .filter(|proof| proof.advertised())?
+            .label(now_ns)
     }
 
     pub(crate) fn supersedes_request(&self, id: &str, request: &str) -> bool {

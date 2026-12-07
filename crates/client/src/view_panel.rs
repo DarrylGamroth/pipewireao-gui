@@ -34,8 +34,8 @@ pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessio
 pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
-    ChartSettings, MeasurementAxes, MeasurementPlot, TimeSeriesPresentation, measurement_grid,
-    measurement_tick_label,
+    ChartSetting, ChartSettings, MeasurementAxes, MeasurementPlot, TimeSeriesPresentation,
+    measurement_grid, measurement_tick_label,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{SubapertureMeasurement, WfsReadout, WfsSamples};
@@ -737,6 +737,14 @@ impl ViewPanel {
             return None;
         };
         panel.measurement_plot(spec)
+    }
+
+    /// Describe the current chart observation using the same labels as egui.
+    pub fn measurement_status(&self) -> &'static str {
+        match &self.state {
+            ViewState::TimeSeries { panel, .. } => panel.status(),
+            _ => DATA_UNAVAILABLE,
+        }
     }
 
     pub fn chart_settings(&mut self) -> Option<ChartSettings<'_>> {

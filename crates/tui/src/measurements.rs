@@ -246,7 +246,7 @@ pub fn draw(
             if let Some(plot) = view.measurement_plot() {
                 draw_plot(frame, inner, &plot);
             } else {
-                frame.render_widget(Line::raw("Data unavailable"), inner);
+                frame.render_widget(Line::raw(view.measurement_status()), inner);
             }
         }
     }

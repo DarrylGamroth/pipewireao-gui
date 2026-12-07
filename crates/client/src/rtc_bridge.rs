@@ -165,15 +165,15 @@ impl LoopControl {
             .iter()
             .map(|binding| {
                 let choices = loops
-                    .intents(binding, snapshot)
-                    .into_iter()
-                    .filter_map(|(label, intent)| {
+                    .actions(binding, snapshot)
+                    .filter_map(|action| {
+                        let intent = action.intent.ok()?;
                         loops
                             .clone()
                             .resolve_loop_intent(&binding.id, &intent, snapshot, now_ns)
                             .ok()
                             .map(|command| LoopChoice {
-                                label: label.into(),
+                                label: action.label.into(),
                                 intent,
                                 command,
                                 graph_serial: None,

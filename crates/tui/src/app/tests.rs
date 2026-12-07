@@ -297,6 +297,41 @@ fn open_scalar_proposal(app: &mut App) {
 }
 
 #[test]
+fn transaction_add_requires_the_same_observed_value_as_proposal_editing() {
+    let (mut app, peer) = app();
+    app.show_page(Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    open_scalar_proposal(&mut app);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    assert!(app.can_add_transaction_proposal());
+
+    app.submit(RtcCommand::Properties {
+        graph: GRAPH.into(),
+    })
+    .unwrap();
+    assert_properties(&peer, 3);
+    app.poll();
+    assert!(!app.can_add_transaction_proposal());
+    assert_eq!(
+        app.transaction_proposal_conflict().as_deref(),
+        Some("The observed value changed. Select the target again.")
+    );
+    app.key(KeyCode::Char('a'));
+    assert!(!app.transaction_has_drafts());
+    assert!(peer.take_request().is_none());
+
+    open_scalar_proposal(&mut app);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('a'));
+    assert!(app.transaction_has_drafts());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
 fn transaction_toggles_a_configured_loop_boolean() {
     let (mut app, peer) = app();
     app.binding.as_mut().unwrap().correction_loops = vec![CorrectionLoopBinding {
@@ -727,6 +762,58 @@ fn queued_write_ack_is_preserved_when_readback_cannot_start() {
 }
 
 #[test]
+fn correction_loop_close_is_disabled_until_recovery_evidence_arrives() {
+    let (mut app, peer) = app();
+    app.binding
+        .as_mut()
+        .unwrap()
+        .correction_loops
+        .push(CorrectionLoopBinding {
+            id: "correction".into(),
+            title: "Correction".into(),
+            graph: GRAPH.into(),
+            property: BOOLEAN_PROPERTY.into(),
+        });
+    let read = app
+        .submit(RtcCommand::Properties {
+            graph: GRAPH.into(),
+        })
+        .unwrap();
+    assert_eq!(read, peer.take_request().unwrap());
+    reply(
+        &peer,
+        read,
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [
+                (BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false)),
+                ("pipewireao-recovery:version".into(), RtcScalar::Int(1)),
+            ]
+            .into(),
+        },
+    );
+    app.poll();
+    assert_eq!(app.loop_closed(0), Some(false));
+    let close = app.loop_actions(0).next().unwrap();
+    assert_eq!(close.label, "Close");
+    assert!(close.intent.is_err());
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 26)).unwrap();
+    let mut mouse = crate::mouse::MouseTargets::default();
+    terminal
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+        .unwrap();
+    assert!(
+        !mouse
+            .buttons
+            .iter()
+            .any(|(_, button)| matches!(button, crate::mouse::Button::Loop(..)))
+    );
+    app.key(KeyCode::Char('l'));
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
 fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -775,7 +862,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     let (close, _) = targets
         .buttons
         .iter()
-        .find(|(_, button)| matches!(button, Button::SetLoop(0, true)))
+        .find(|(_, button)| matches!(button, Button::Loop(0, LoopIntent::Set(true))))
         .expect("Close was shown for the observed open loop");
     assert!(targets.handle(
         &mut app,
@@ -830,7 +917,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(screen.contains("Closed    [Open]"));
+    assert!(screen.contains("Closed") && screen.contains("[Open]"));
 
     app.key(KeyCode::Char('o'));
     let request = peer.take_request().unwrap();
