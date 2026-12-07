@@ -25,6 +25,32 @@ enum Item {
     Panel(PanelTab),
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum DataPanel {
+    Mirror(usize),
+    Wfs(usize),
+    Chart(usize),
+}
+
+impl DataPanel {
+    pub fn focus(self, app: &mut App) {
+        match self {
+            Self::Mirror(index) => {
+                app.mirrors.select_panel(index);
+                app.show_page(Page::Mirrors);
+            }
+            Self::Wfs(index) => {
+                app.wfs.select_sensor(index);
+                app.show_page(Page::Wfs);
+            }
+            Self::Chart(index) => {
+                app.measurements.select(index);
+                app.show_page(Page::Measurements);
+            }
+        }
+    }
+}
+
 pub struct Workspace {
     shown: bool,
     compact: bool,
@@ -35,6 +61,7 @@ pub struct Workspace {
     search_tree: TreeState<Item>,
     initialized: bool,
     visibility: HashMap<PanelTab, bool>,
+    pins: Vec<DataPanel>,
 }
 
 impl Default for Workspace {
@@ -49,11 +76,28 @@ impl Default for Workspace {
             search_tree: TreeState::default(),
             initialized: false,
             visibility: HashMap::new(),
+            pins: Vec::new(),
         }
     }
 }
 
 impl Workspace {
+    pub fn pinned(&self, panel: DataPanel) -> bool {
+        self.pins.contains(&panel)
+    }
+
+    pub fn unpin(&mut self, panel: DataPanel) {
+        self.pins.retain(|&pin| pin != panel);
+    }
+
+    pub fn toggle_pin(&mut self, panel: DataPanel) {
+        if self.pinned(panel) {
+            self.unpin(panel);
+        } else if self.pins.len() < 3 {
+            self.pins.push(panel);
+        }
+    }
+
     pub fn resize(&mut self, width: u16) {
         self.compact = width < SIDEBAR_WIDTH + MIN_CONTENT_WIDTH;
     }
@@ -396,9 +440,9 @@ pub fn groups(app: &App) -> Vec<Group<PanelTab>> {
             view,
             authored_group(view.id()),
             |id| {
-                app.mirrors
-                    .panel_index(id)
-                    .map(|index| app.mirrors.panel_open(index))
+                app.mirrors.panel_index(id).map(|index| {
+                    app.mirrors.panel_open(index) || app.workspace.pinned(DataPanel::Mirror(index))
+                })
             },
             |_| "",
         );
@@ -433,6 +477,39 @@ pub fn active(app: &App) -> PanelTab {
     }
 }
 
+pub fn focused_data_panel(app: &App) -> Option<DataPanel> {
+    let index = app.mirrors.selected();
+    match app.page {
+        Page::Mirrors if app.mirrors.panel_open(index) => Some(DataPanel::Mirror(index)),
+        Page::Wfs if app.wfs.has_sensors() => Some(DataPanel::Wfs(app.wfs.selected())),
+        Page::Measurements if app.measurements.selected_is_open() => {
+            Some(DataPanel::Chart(app.measurements.selected))
+        }
+        _ => None,
+    }
+}
+
+pub fn visible_data_panels(app: &App, slots: usize) -> Vec<DataPanel> {
+    let focused = focused_data_panel(app);
+    let charts = (0..app.measurements.views().len())
+        .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
+        .map(DataPanel::Chart)
+        .filter(|panel| !app.workspace.pinned(*panel));
+    let pins = app.workspace.pins.iter().copied().filter(|pin| match *pin {
+        DataPanel::Mirror(index) => index < app.mirrors.panel_count(),
+        DataPanel::Wfs(index) => app.wfs.has_sensor(index),
+        DataPanel::Chart(index) => app.measurements.panel_open(index),
+    });
+    let mut panels: Vec<_> = focused
+        .into_iter()
+        .chain(pins.filter(|pin| Some(*pin) != focused))
+        .chain(charts.filter(|chart| Some(*chart) != focused))
+        .take(slots)
+        .collect();
+    panels.sort_unstable();
+    panels
+}
+
 pub fn apply(app: &mut App, action: Action<PanelTab>) {
     let (id, visible) = match action {
         Action::Reveal(id) | Action::SetVisibility(id, true) => (id, true),
@@ -440,10 +517,20 @@ pub fn apply(app: &mut App, action: Action<PanelTab>) {
     };
     if let Some(index) = app.mirrors.panel_index(&id) {
         if visible {
-            app.mirrors.select_panel(index);
-            app.show_page(Page::Mirrors);
+            DataPanel::Mirror(index).focus(app);
         } else {
+            app.workspace.unpin(DataPanel::Mirror(index));
             app.mirrors.hide_panel(index);
+            if app.page == Page::Mirrors
+                && !app.mirrors.panel_open(app.mirrors.selected())
+                && let Some(&DataPanel::Mirror(next)) = app
+                    .workspace
+                    .pins
+                    .iter()
+                    .find(|pin| matches!(pin, DataPanel::Mirror(_)))
+            {
+                app.mirrors.select_panel(next);
+            }
         }
         return;
     }
@@ -461,12 +548,12 @@ pub fn apply(app: &mut App, action: Action<PanelTab>) {
             {
                 app.measurements.set_open(index, visible);
                 if visible {
-                    app.measurements.select(index);
-                    app.show_page(Page::Measurements);
+                    DataPanel::Chart(index).focus(app);
+                } else {
+                    app.workspace.unpin(DataPanel::Chart(index));
                 }
             } else if let Some(index) = app.wfs.sensor_index(&id) {
-                app.wfs.select_sensor(index);
-                app.show_page(Page::Wfs);
+                DataPanel::Wfs(index).focus(app);
             }
         }
         _ => {}

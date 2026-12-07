@@ -111,11 +111,8 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let mut area = Rect::new(0, 0, size.width, size.height);
     loop {
         app.workspace.resize(area.width);
-        let contents = view::content_area(area, app);
-        let [maps, _] = mirror_view::regions(contents, app.mirrors.settings.is_some());
-        app.mirrors.set_slots(mirror_view::slots(maps));
-        app.measurements.slots = measurements::slots(contents, app.measurements.settings.is_some());
-        redraw |= app.poll();
+        let panels = view::displayed_panels(area, app);
+        redraw |= app.poll_visible(&panels);
         if redraw {
             terminal.draw(|frame| {
                 mouse = view::draw(frame, app);

@@ -5,6 +5,7 @@ use ratatui::layout::{Position, Rect};
 use crate::{
     app::{App, Edit, Page},
     mirror_view::Grid,
+    workspace::DataPanel,
 };
 
 pub enum Button {
@@ -29,7 +30,7 @@ pub enum Button {
     ReloadTransaction,
     CorrectionRoles,
     Settings,
-    PinMirror,
+    PinPanel,
     ToggleMeasurement,
     ToggleWfsView,
 }
@@ -50,11 +51,11 @@ pub struct MouseTargets {
     pub buttons: Vec<(Rect, Button)>,
     lists: Vec<(Rect, List, usize, usize)>,
     pub panels: Vec<(usize, Rect, Option<Grid>)>,
-    pub charts: Vec<(usize, Rect)>,
+    pub data_panels: Vec<(DataPanel, Rect)>,
     pub settings: Rect,
     pub workspace: Rect,
     pub workspace_search: Rect,
-    pub wfs_map: Rect,
+    pub wfs_maps: Vec<Rect>,
     pub event_log: Rect,
     pub history_details: Rect,
 }
@@ -158,8 +159,8 @@ impl MouseTargets {
                 Button::ReloadTransaction => app.reload_transaction(),
                 Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
                 Button::Settings => app.toggle_settings(),
-                Button::PinMirror => app.mirrors.toggle_pin(),
-                Button::ToggleMeasurement => app.measurements.toggle_selected(),
+                Button::PinPanel => app.toggle_panel_pin(),
+                Button::ToggleMeasurement => app.toggle_measurement(),
                 Button::ToggleWfsView => app.wfs.toggle_view(),
             }
             return true;
@@ -222,11 +223,18 @@ impl MouseTargets {
                 _ => false,
             };
         }
-        if self.wfs_map.contains(position) {
+        let panel = self
+            .data_panels
+            .iter()
+            .find(|(_, area)| area.contains(position));
+        if let Some(&(panel, _)) = panel {
+            panel.focus(app);
+        }
+        if let Some(&area) = self.wfs_maps.iter().find(|area| area.contains(position)) {
             if let Some(forward) = step {
                 app.wfs.move_row(forward);
             } else {
-                app.wfs.select_from_map(self.wfs_map, position);
+                app.wfs.select_from_map(area, position);
             }
             return true;
         }
@@ -255,18 +263,13 @@ impl MouseTargets {
             }
             return true;
         }
-        if let Some(&(index, _)) = self.charts.iter().find(|(_, area)| area.contains(position)) {
-            app.measurements.select(index);
-            return true;
-        }
         let Some((panel, _, grid)) = self
             .panels
             .iter()
             .find(|(_, area, _)| area.contains(position))
         else {
-            return false;
+            return panel.is_some();
         };
-        app.mirrors.select_panel(*panel);
         if let Some(forward) = step {
             app.mirrors.select_actuator(forward);
             return true;

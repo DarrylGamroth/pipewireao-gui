@@ -19,8 +19,6 @@ pub struct Mirrors {
     active: Vec<usize>,
     selected: usize,
     selected_hidden: bool,
-    slots: usize,
-    pinned: Vec<usize>,
     pub settings: Option<Settings>,
     displays: Vec<MapSettings>,
     clipping_animating: bool,
@@ -82,17 +80,10 @@ impl Mirrors {
         self.document.as_ref()
     }
 
-    pub fn observe(&mut self, snapshot: &ClientSnapshot, displayed: bool) -> Vec<ClientIntent> {
-        let editing = if displayed {
-            self.shape_control_view()
-        } else {
-            None
-        };
-        let selected = if displayed {
-            self.visible_panels()
-        } else {
-            Vec::new()
-        };
+    pub fn observe(&mut self, snapshot: &ClientSnapshot, visible: Vec<usize>) -> Vec<ClientIntent> {
+        let editing = self
+            .shape_control_view()
+            .filter(|_| visible.contains(&self.selected));
         let mut wanted = Vec::new();
         let mut intents = Vec::new();
         for (index, view) in self.views.iter_mut().enumerate() {
@@ -102,7 +93,7 @@ impl Mirrors {
             }
             let keep_offset = view.dm_control_awaiting_observation();
             let observes = |product| {
-                selected.iter().any(|&panel| {
+                visible.iter().any(|&panel| {
                     let (view, role) = self.panels[panel];
                     view == index && mirror_product(role) == product
                 }) || (keep_offset && product == DeformableMirrorValues::EngineeringOffset)
@@ -121,42 +112,8 @@ impl Mirrors {
             }
         }
         self.observed = wanted;
-        self.active = selected;
+        self.active = visible;
         intents
-    }
-
-    pub fn set_slots(&mut self, slots: usize) {
-        self.slots = slots;
-    }
-
-    pub fn visible_panels(&self) -> Vec<usize> {
-        if self.panels.is_empty() {
-            return Vec::new();
-        }
-        let mut panels = self
-            .pinned
-            .iter()
-            .copied()
-            .filter(|&index| index != self.selected)
-            .take(self.slots.saturating_sub(1))
-            .collect::<Vec<_>>();
-        if !self.selected_hidden {
-            panels.push(self.selected);
-        }
-        panels.sort_unstable();
-        panels
-    }
-
-    pub fn toggle_pin(&mut self) {
-        if let Some(index) = self.pinned.iter().position(|&index| index == self.selected) {
-            self.pinned.remove(index);
-        } else if self.panel_open(self.selected) && self.pinned.len() < 3 {
-            self.pinned.push(self.selected);
-        }
-    }
-
-    pub fn is_pinned(&self, index: usize) -> bool {
-        self.pinned.contains(&index)
     }
 
     pub fn panel_index(&self, tab: &PanelTab) -> Option<usize> {
@@ -174,19 +131,13 @@ impl Mirrors {
     }
 
     pub fn panel_open(&self, index: usize) -> bool {
-        index < self.panels.len()
-            && (index == self.selected && !self.selected_hidden || self.is_pinned(index))
+        index < self.panels.len() && index == self.selected && !self.selected_hidden
     }
 
     pub fn hide_panel(&mut self, index: usize) {
-        self.pinned.retain(|&pinned| pinned != index);
         if index == self.selected {
             self.close_settings();
-            if let Some(next) = self.pinned.first().copied() {
-                self.select_panel(next);
-            } else {
-                self.selected_hidden = true;
-            }
+            self.selected_hidden = true;
         }
     }
 
@@ -248,7 +199,6 @@ impl Mirrors {
         format!("{} · {}", self.views[index].title(), role.label())
     }
 
-    #[cfg(test)]
     pub fn panel_count(&self) -> usize {
         self.panels.len()
     }

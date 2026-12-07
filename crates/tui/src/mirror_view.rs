@@ -1,74 +1,26 @@
 use pipewireao_gui::view_panel::{ActuatorCorrectionRole, ClipSide, DeformableMirrorSample};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Position, Rect},
     style::{Color, Stylize},
     text::{Line, Span},
     widgets::{Block, Paragraph, Wrap},
 };
 
-use crate::{mirrors::Mirrors, mouse::MouseTargets, view::MapScale};
+use crate::{mirrors::Mirrors, view::MapScale};
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
 const SELECTED: [u8; 3] = [255, 255, 0];
 
-pub fn regions(area: Rect, settings: bool) -> [Rect; 2] {
-    if !settings {
-        return [area, Rect::default()];
-    }
-    if area.width >= 76 {
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
-    } else {
-        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area)
-    }
-}
-
-pub fn slots(maps: Rect) -> usize {
-    let columns = if maps.width >= 84 { 2 } else { 1 };
-    let rows = if maps.height >= 24 { 2 } else { 1 };
-    columns * rows
-}
-
-pub fn draw(frame: &mut Frame<'_>, area: Rect, mirrors: &Mirrors, mouse: &mut MouseTargets) {
-    let [maps, _] = regions(area, mirrors.settings.is_some());
-    let visible = mirrors.visible_panels();
-    if visible.is_empty() {
-        frame.render_widget(
-            Paragraph::new(if mirrors.has_panels() {
-                "Open Workspace to show a mirror panel."
-            } else {
-                "Open a view configuration with live DM panels using --view-config."
-            })
-            .block(Block::bordered().title("Deformable mirrors"))
-            .wrap(Wrap { trim: true }),
-            maps,
-        );
-        return;
-    }
-
-    let columns = if maps.width >= 84 && visible.len() > 1 {
-        2
-    } else {
-        1
-    };
-    let row_count = visible.len().div_ceil(columns);
-    let rows = Layout::vertical(vec![Constraint::Fill(1); row_count]).split(maps);
-    for (panels, area) in visible.chunks(columns).zip(rows.iter().copied()) {
-        let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(area);
-        for (&index, cell) in panels.iter().zip(cells.iter().copied()) {
-            let grid = draw_panel(frame, cell, mirrors, index);
-            mouse.panels.push((index, cell, grid));
-        }
-    }
-}
-
-fn draw_panel(frame: &mut Frame<'_>, panel: Rect, mirrors: &Mirrors, index: usize) -> Option<Grid> {
+pub fn draw_panel(
+    frame: &mut Frame<'_>,
+    panel: Rect,
+    mirrors: &Mirrors,
+    index: usize,
+    focused: bool,
+) -> Option<Grid> {
     let title = Span::raw(mirrors.title(index));
-    let title = if index == mirrors.selected() {
-        title.reversed()
-    } else {
-        title
-    };
+    let title = if focused { title.reversed() } else { title };
     let block = Block::bordered().title(title);
     let inner = block.inner(panel);
     frame.render_widget(block, panel);

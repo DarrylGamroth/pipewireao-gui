@@ -12,6 +12,7 @@ use ratatui::{
 use crate::{
     app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
+    workspace::{DataPanel, focused_data_panel, visible_data_panels},
 };
 
 fn areas(area: Rect, app: &App) -> [Rect; 4] {
@@ -24,8 +25,41 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
     .areas(area)
 }
 
-pub fn content_area(area: Rect, app: &App) -> Rect {
-    app.workspace.regions(areas(area, app)[2])[1]
+pub fn displayed_panels(area: Rect, app: &App) -> Vec<DataPanel> {
+    if !matches!(app.page, Page::Mirrors | Page::Measurements | Page::Wfs) {
+        return Vec::new();
+    }
+    let browser = app.workspace.regions(areas(area, app)[2])[1];
+    let [content, _] = data_regions(browser, app);
+    let rows = if content.height >= 24 { 2 } else { 1 };
+    let columns = data_columns(content);
+    visible_data_panels(
+        app,
+        if content.is_empty() {
+            0
+        } else {
+            columns * rows
+        },
+    )
+}
+
+fn data_columns(area: Rect) -> usize {
+    if area.width >= 84 { 2 } else { 1 }
+}
+
+fn data_regions(area: Rect, app: &App) -> [Rect; 2] {
+    if !app.settings_open() {
+        return [area, Rect::default()];
+    }
+    if app.page == Page::Mirrors {
+        if area.width >= 76 {
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(36)]).areas(area)
+        } else {
+            Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area)
+        }
+    } else {
+        settings_sidebar(area)
+    }
 }
 
 fn header_rows(app: &App) -> u16 {
@@ -97,20 +131,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     match app.page {
         Page::Sessions => draw_sessions(frame, browser, app, &mut mouse),
         Page::Transaction => transaction::draw(frame, browser, app, &mut mouse),
-        Page::Mirrors => {
-            crate::mirror_view::draw(frame, browser, &app.mirrors, &mut mouse);
-            let session_matches = app.graph_matches();
-            if let Some((settings, view, display)) = app.mirrors.settings_parts() {
-                let [_, area] = crate::mirror_view::regions(browser, true);
-                mouse.settings = settings.draw(frame, area, view, rtc, session_matches, display);
-            }
+        Page::Mirrors | Page::Measurements | Page::Wfs => {
+            draw_data_panels(frame, browser, app, &mut mouse);
         }
-        Page::Measurements => {
-            crate::measurements::draw(frame, browser, &mut app.measurements, &mut mouse)
-        }
-        Page::Wfs => app
-            .wfs
-            .draw(frame, browser, app.graph.snapshot(), &mut mouse),
         Page::Graph => draw_graph(frame, browser, app, &mut mouse),
         Page::EventLog => crate::diagnostics::draw_event_log(
             frame,
@@ -141,6 +164,63 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     mouse
 }
 
+fn draw_data_panels(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
+    let panels = displayed_panels(frame.area(), app);
+    let [content, sidebar] = data_regions(area, app);
+    if app.settings_open() {
+        mouse.settings = match app.page {
+            Page::Mirrors => {
+                let matches = app.graph_matches();
+                let rtc = app.rtc.snapshot_ref();
+                if let Some((settings, view, display)) = app.mirrors.settings_parts() {
+                    settings.draw(frame, sidebar, view, rtc, matches, display)
+                } else {
+                    Rect::default()
+                }
+            }
+            Page::Measurements => app.measurements.draw_settings(frame, sidebar),
+            Page::Wfs => app.wfs.draw_settings(frame, sidebar),
+            _ => unreachable!("data panel Settings"),
+        };
+    }
+    if panels.is_empty() {
+        let message = match app.page {
+            Page::Mirrors if app.mirrors.has_panels() => "Open Workspace to show a mirror panel.",
+            Page::Mirrors => "Open a view configuration with live DM panels using --view-config.",
+            Page::Measurements if app.measurements.has_plots() => {
+                "Open Workspace to show a measurement plot."
+            }
+            Page::Measurements => "No measurement plots configured.",
+            _ => "No WFS measurements configured.",
+        };
+        frame.render_widget(Line::raw(message), content);
+        return;
+    }
+    let focused = focused_data_panel(app);
+    let columns = data_columns(content);
+    let rows =
+        Layout::vertical(vec![Constraint::Fill(1); panels.len().div_ceil(columns)]).split(content);
+    for (panels, row) in panels.chunks(columns).zip(rows.iter().copied()) {
+        let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(row);
+        for (&panel, cell) in panels.iter().zip(cells.iter().copied()) {
+            mouse.data_panels.push((panel, cell));
+            let focused = Some(panel) == focused;
+            match panel {
+                DataPanel::Mirror(index) => {
+                    let grid =
+                        crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, focused);
+                    mouse.panels.push((index, cell, grid));
+                }
+                DataPanel::Chart(index) => app.measurements.draw_panel(frame, cell, index, focused),
+                DataPanel::Wfs(index) => {
+                    app.wfs
+                        .draw_panel(frame, cell, index, app.graph.snapshot(), mouse, focused)
+                }
+            }
+        }
+    }
+}
+
 fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
     let mut line = Line::default();
     let mut used = 0;
@@ -162,6 +242,11 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     let mut loop_hints;
+    let pin = if focused_data_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
+        "Unpin"
+    } else {
+        "Pin"
+    };
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
         (Some(Edit::Property(_)), _) => &[("Enter", "Apply"), ("Esc", "Cancel")],
@@ -249,13 +334,13 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("Enter", "Edit"),
             ("/", "Search"),
             ("Brackets", "Panel"),
-            ("p", "Pin"),
+            ("p", pin),
             ("Esc", "Close"),
         ],
         (_, Page::Mirrors) => &[
             ("←→", "Panel"),
             ("↑↓", "Actuator"),
-            ("p", "Pin"),
+            ("p", pin),
             ("s", "Settings"),
             ("v", "Correction roles"),
             ("c", "Sessions"),
@@ -271,6 +356,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         (_, Page::Measurements) => &[
             ("←→", "Plot"),
             ("Enter", "Show/Hide"),
+            ("p", pin),
             ("s", "Settings"),
             ("h", "Workspace"),
             ("q", "Quit"),
@@ -279,6 +365,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("v", "Table"),
             ("←→", "Sensor"),
             ("↑↓", "Subaperture"),
+            ("p", pin),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
@@ -286,12 +373,14 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
             ("v", "Map"),
             ("←→", "Sensor"),
             ("↑↓", "Row"),
+            ("p", pin),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
         (_, Page::Wfs) => &[
             ("←→", "Sensor"),
             ("↑↓", "Row"),
+            ("p", pin),
             ("s", "Settings"),
             ("t", "Measurements"),
             ("q", "Quit"),
@@ -436,14 +525,14 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
                 && app.measurements.settings.is_none(),
         ),
         (
-            if app.mirrors.is_pinned(app.mirrors.selected()) {
+            if focused_data_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
                 "[Unpin]"
             } else {
                 "[Pin]"
             },
-            Button::PinMirror,
+            Button::PinPanel,
             false,
-            app.page == Page::Mirrors && app.mirrors.panel_open(app.mirrors.selected()),
+            focused_data_panel(app).is_some(),
         ),
     ] {
         if !visible {

@@ -15,7 +15,6 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph},
 };
 
-use crate::mouse::MouseTargets;
 mod settings;
 
 #[derive(Default)]
@@ -25,7 +24,6 @@ pub struct Measurements {
     observing: Vec<usize>,
     pub settings: Option<settings::Settings>,
     pub selected: usize,
-    pub slots: usize,
 }
 
 impl Measurements {
@@ -123,33 +121,13 @@ impl Measurements {
         true
     }
 
-    pub fn visible(&self) -> Vec<usize> {
-        let selected = (self.selected_is_open() && self.slots > 0).then_some(self.selected);
-        let mut visible: Vec<_> = self
-            .open
-            .iter()
-            .enumerate()
-            .filter(|&(index, open)| *open && Some(index) != selected)
-            .map(|(index, _)| index)
-            .take(self.slots.saturating_sub(usize::from(selected.is_some())))
-            .chain(selected)
-            .collect();
-        visible.sort_unstable();
-        visible
-    }
-
     pub fn ingest(&mut self, snapshot: &ClientSnapshot, visible: &[usize]) {
         for &index in visible {
             self.views[index].update_time_series(snapshot);
         }
     }
 
-    pub fn observed_plots(&self, displayed: bool) -> Vec<usize> {
-        let mut active = if displayed {
-            self.visible()
-        } else {
-            Vec::new()
-        };
+    pub fn observed_plots(&self, mut active: Vec<usize>) -> Vec<usize> {
         for (index, (view, &open)) in self.views.iter().zip(&self.open).enumerate() {
             if open && view.background_history_enabled() && !active.contains(&index) {
                 active.push(index);
@@ -190,64 +168,29 @@ impl Measurements {
     }
 }
 
-fn regions(area: Rect, settings: bool) -> [Rect; 2] {
-    if settings {
-        crate::view::settings_sidebar(area)
-    } else {
-        [area, Rect::default()]
-    }
-}
-
-pub fn slots(area: Rect, settings: bool) -> usize {
-    crate::mirror_view::slots(regions(area, settings)[0])
-}
-
-pub fn draw(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    measurements: &mut Measurements,
-    mouse: &mut MouseTargets,
-) {
-    let [plots, sidebar] = regions(area, measurements.settings.is_some());
-    if let Some(settings) = measurements.settings.as_mut() {
-        let view = &mut measurements.views[measurements.selected];
-        let (title, id) = (view.title().to_owned(), view.id().to_owned());
-        if let Some(chart) = view.chart_settings() {
-            mouse.settings = settings.draw(frame, sidebar, &title, &id, &chart);
-        }
-    }
-    let visible = measurements.visible();
-    if visible.is_empty() {
-        let message = if measurements.has_plots() {
-            "Open Workspace to show a measurement plot."
-        } else {
-            "No measurement plots configured."
-        };
-        frame.render_widget(Paragraph::new(message), plots);
-        return;
-    }
-    let columns = if plots.width >= 84 { 2 } else { 1 };
-    let rows =
-        Layout::vertical(vec![Constraint::Fill(1); visible.len().div_ceil(columns)]).split(plots);
-    for (indices, row) in visible.chunks(columns).zip(rows.iter().copied()) {
-        let cells = Layout::horizontal(vec![Constraint::Fill(1); indices.len()]).split(row);
-        for (&index, area) in indices.iter().zip(cells.iter().copied()) {
-            mouse.charts.push((index, area));
-            let view = &measurements.views[index];
-            let title = Span::raw(view.title());
-            let title = if index == measurements.selected {
-                title.reversed()
-            } else {
-                title
-            };
-            let block = Block::bordered().title(title);
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            if let Some(plot) = view.measurement_plot() {
-                draw_plot(frame, inner, &plot);
-            } else {
-                frame.render_widget(Line::raw(view.measurement_status()), inner);
+impl Measurements {
+    pub fn draw_settings(&mut self, frame: &mut Frame<'_>, area: Rect) -> Rect {
+        if let Some(settings) = self.settings.as_mut() {
+            let view = &mut self.views[self.selected];
+            let (title, id) = (view.title().to_owned(), view.id().to_owned());
+            if let Some(chart) = view.chart_settings() {
+                return settings.draw(frame, area, &title, &id, &chart);
             }
+        }
+        Rect::default()
+    }
+
+    pub fn draw_panel(&self, frame: &mut Frame<'_>, area: Rect, index: usize, focused: bool) {
+        let view = &self.views[index];
+        let title = Span::raw(view.title());
+        let title = if focused { title.reversed() } else { title };
+        let block = Block::bordered().title(title);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if let Some(plot) = view.measurement_plot() {
+            draw_plot(frame, inner, &plot);
+        } else {
+            frame.render_widget(Line::raw(view.measurement_status()), inner);
         }
     }
 }

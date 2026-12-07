@@ -90,8 +90,20 @@ fn apply_intents(
     model: &mut ClientModel,
     session_matches: bool,
 ) -> Vec<AdapterRequest> {
+    let visible = session_matches
+        .then_some(mirrors.selected())
+        .into_iter()
+        .collect();
+    observe_panels(mirrors, model, visible)
+}
+
+fn observe_panels(
+    mirrors: &mut Mirrors,
+    model: &mut ClientModel,
+    visible: Vec<usize>,
+) -> Vec<AdapterRequest> {
     let requests = mirrors
-        .observe(model.snapshot(), session_matches)
+        .observe(model.snapshot(), visible)
         .into_iter()
         .flat_map(|intent| model.reduce_intent(intent))
         .collect::<Vec<_>>();
@@ -242,12 +254,13 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         let mut painted = |mirrors: &Mirrors, color| {
             terminal
                 .draw(|frame| {
-                    crate::mirror_view::draw(
+                    crate::mirror_view::draw_panel(
                         frame,
                         frame.area(),
                         mirrors,
-                        &mut crate::mouse::MouseTargets::default(),
-                    )
+                        mirrors.selected(),
+                        true,
+                    );
                 })
                 .unwrap()
                 .buffer
@@ -386,12 +399,7 @@ fn terminal_draws_command_order_units_and_measurements() {
     let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
     let frame = terminal
         .draw(|frame| {
-            crate::mirror_view::draw(
-                frame,
-                frame.area(),
-                &mirrors,
-                &mut crate::mouse::MouseTargets::default(),
-            )
+            crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, mirrors.selected(), true);
         })
         .unwrap();
     let rows: Vec<String> = frame
@@ -555,7 +563,6 @@ fn display_filters_affect_only_the_focused_map() {
     assert!(values.iter().all(|value| value.abs() < 1.0e-6));
     assert_eq!(sample.values, raw);
 
-    mirrors.toggle_pin();
     mirrors.switch_panel(true);
     assert!(!mirrors.display(1).presentation.remove_piston);
     assert!(!mirrors.display(1).presentation.remove_tip_tilt);
@@ -627,11 +634,13 @@ fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
 
     for (width, beside) in [(110, true), (36, false)] {
         let mut terminal = Terminal::new(TestBackend::new(width, 28)).unwrap();
-        let mut mouse = crate::mouse::MouseTargets::default();
+        let mut grid = None;
         let frame = terminal
-            .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+            .draw(|frame| {
+                grid = crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, 0, true)
+            })
             .unwrap();
-        let grid = mouse.panels.pop().unwrap().2.unwrap().area;
+        let grid = grid.unwrap().area;
         assert_eq!((grid.width, grid.height), (24, 5));
         let top = &frame.buffer[(grid.right() + 1, grid.y)];
         let bottom = &frame.buffer[(grid.right() + 1, grid.bottom() - 1)];
@@ -720,12 +729,31 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
 
 #[test]
 fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
-    let mut mirrors = mirrors();
+    let mut app = crate::app::App::new(None, None);
+    app.mirrors = mirrors();
+    app.show_page(crate::app::Page::Mirrors);
+    let visible = |app: &crate::app::App, slots| {
+        crate::workspace::visible_data_panels(app, slots)
+            .into_iter()
+            .map(|panel| {
+                let crate::workspace::DataPanel::Mirror(index) = panel else {
+                    unreachable!()
+                };
+                index
+            })
+            .collect()
+    };
     let (mut model, [demanded, applied]) = model();
-    mirrors.set_slots(2);
-    mirrors.toggle_pin();
-    mirrors.switch_panel(true);
-    assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 2);
+    app.toggle_panel_pin();
+    app.mirrors.switch_panel(true);
+    assert_eq!(
+        {
+            let panels = visible(&app, 2);
+            observe_panels(&mut app.mirrors, &mut model, panels)
+        }
+        .len(),
+        2
+    );
     publish(&mut model, demanded, DEMANDED_PDM_COMMAND_V1, 1, [1.0; 3]);
     publish(
         &mut model,
@@ -734,23 +762,26 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
         1,
         [2.0; 3],
     );
-    apply_intents(&mut mirrors, &mut model, true);
+    {
+        let panels = visible(&app, 2);
+        observe_panels(&mut app.mirrors, &mut model, panels)
+    };
 
-    let mut terminal = Terminal::new(TestBackend::new(132, 26)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(132, 38)).unwrap();
     let mut mouse = crate::mouse::MouseTargets::default();
     terminal
-        .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
         .unwrap();
     assert_eq!(mouse.panels.len(), 2);
-    assert_eq!(mirrors.sample(0).unwrap().values, [1.0; 3]);
-    assert_eq!(mirrors.sample(1).unwrap().values, [2.0; 3]);
+    assert_eq!(app.mirrors.sample(0).unwrap().values, [1.0; 3]);
+    assert_eq!(app.mirrors.sample(1).unwrap().values, [2.0; 3]);
     let first_map = mouse.panels[0].2.as_ref().unwrap().area;
     let second_map = mouse.panels[1].2.as_ref().unwrap().area;
     assert!(first_map.right() <= second_map.x);
 
-    mirrors.select_actuator(true);
+    app.mirrors.select_actuator(true);
     let frame = terminal
-        .draw(|frame| crate::mirror_view::draw(frame, frame.area(), &mirrors, &mut mouse))
+        .draw(|frame| mouse = crate::view::draw(frame, &mut app))
         .unwrap();
     for map in [first_map, second_map] {
         assert_eq!(
@@ -758,15 +789,17 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
             Color::Rgb(255, 255, 0)
         );
     }
-    mirrors.set_slots(1);
-    assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 1);
-    assert!(mirrors.sample(0).is_none());
-    assert_eq!(mirrors.sample(1).unwrap().values, [2.0; 3]);
-    assert!(mirrors.is_pinned(0));
-    assert_eq!(mirrors.actuator(0), 1);
-    mirrors.set_slots(2);
+    let panels = visible(&app, 1);
+    assert_eq!(
+        observe_panels(&mut app.mirrors, &mut model, panels).len(),
+        1
+    );
+    assert!(app.mirrors.sample(0).is_none());
+    assert_eq!(app.mirrors.sample(1).unwrap().values, [2.0; 3]);
+    assert!(app.workspace.pinned(crate::workspace::DataPanel::Mirror(0)));
+    assert_eq!(app.mirrors.actuator(0), 1);
     assert!(matches!(
-        apply_intents(&mut mirrors, &mut model, true).as_slice(),
+        { let panels = visible(&app, 2); observe_panels(&mut app.mirrors, &mut model, panels) }.as_slice(),
         [AdapterRequest::RequestObservation { source, .. }] if *source == demanded
     ));
 }

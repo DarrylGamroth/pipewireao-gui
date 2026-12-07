@@ -153,7 +153,7 @@ fn compact_workspace_can_open_wfs_without_moving_the_content() {
 fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row() {
     let mut app = app();
     app.show_page(Page::Mirrors);
-    app.mirrors.toggle_pin();
+    app.toggle_panel_pin();
     let demanded = active(&app);
     app.mirrors.switch_panel(true);
     let selected = active(&app);
@@ -161,12 +161,85 @@ fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row(
     app.key(KeyCode::Char('h'));
     assert!(!app.workspace.visible());
     assert_ne!(app.mirrors.selected(), 0);
-    assert!(app.mirrors.is_pinned(0));
+    assert!(app.workspace.pinned(DataPanel::Mirror(0)));
 
     apply(&mut app, Action::SetVisibility(selected.clone(), false));
     assert_eq!(active(&app), demanded);
     apply(&mut app, Action::SetVisibility(demanded.clone(), false));
-    assert!(app.mirrors.visible_panels().is_empty());
+    assert!(visible_data_panels(&app, 4).is_empty());
     apply(&mut app, Action::Reveal(selected));
-    assert!(!app.mirrors.visible_panels().is_empty());
+    assert!(!visible_data_panels(&app, 4).is_empty());
+}
+
+#[test]
+fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(146, 44)).unwrap();
+    let click = |area: Rect| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: area.x,
+        row: area.y,
+        modifiers: KeyModifiers::empty(),
+    };
+    app.key(KeyCode::Char('m'));
+    app.key(KeyCode::Char('p'));
+    app.key(KeyCode::Char('w'));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let (pin, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::PinPanel))
+        .unwrap();
+    assert!(mouse.handle(&mut app, click(*pin)));
+    app.key(KeyCode::Char('t'));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let panel_area = |panel| {
+        mouse
+            .data_panels
+            .iter()
+            .find(|(item, _)| *item == panel)
+            .unwrap()
+            .1
+    };
+    let mirror = panel_area(DataPanel::Mirror(0));
+    let wfs = panel_area(DataPanel::Wfs(0));
+    let chart = panel_area(DataPanel::Chart(0));
+    assert_eq!(mirror.right(), wfs.x);
+    assert!(wfs.bottom() <= chart.y);
+    app.key(KeyCode::Char('p'));
+
+    assert!(mouse.handle(&mut app, click(wfs)));
+    assert_eq!(focused_data_panel(&app), Some(DataPanel::Wfs(0)));
+    app.key(KeyCode::Char('s'));
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|row| row.contains("Settings · SHWFS")));
+    app.key(KeyCode::Esc);
+
+    let mut narrow = Terminal::new(TestBackend::new(78, 23)).unwrap();
+    assert_eq!(
+        draw(&mut app, &mut narrow)
+            .1
+            .data_panels
+            .iter()
+            .map(|(panel, _)| *panel)
+            .collect::<Vec<_>>(),
+        [DataPanel::Wfs(0)]
+    );
+    app.key(KeyCode::Char('p'));
+    app.key(KeyCode::Char('c'));
+    assert!(draw(&mut app, &mut terminal).1.data_panels.is_empty());
+    app.key(KeyCode::Char('m'));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(
+        mouse
+            .data_panels
+            .iter()
+            .map(|(panel, _)| *panel)
+            .collect::<Vec<_>>(),
+        [DataPanel::Mirror(0), DataPanel::Chart(0)]
+    );
+    assert!(mouse.handle(&mut app, click(mouse.data_panels[1].1)));
+    assert_eq!(focused_data_panel(&app), Some(DataPanel::Chart(0)));
+    app.key(KeyCode::Enter);
+    assert!(!app.workspace.pinned(DataPanel::Chart(0)));
 }

@@ -1,5 +1,8 @@
 use super::*;
-use crate::mirrors::tests::{model_with_sources, publish_array};
+use crate::{
+    mirrors::tests::{model_with_sources, publish_array},
+    mouse::MouseTargets,
+};
 use pipewireao_gui::{
     client::{AdapterRequest, ClientModel, NdArrayElementType, NodeIdentity, SampleHeader},
     operator_view::parse_and_validate,
@@ -50,14 +53,18 @@ view:
         crate::VIEW_LIMITS,
     )
     .unwrap();
-    let mut measurements = Measurements::new(Some(&document));
-    measurements.slots = 2;
-    measurements
+    Measurements::new(Some(&document))
+}
+
+fn visible(measurements: &Measurements) -> Vec<usize> {
+    (0..measurements.views.len())
+        .filter(|&index| measurements.panel_open(index))
+        .collect()
 }
 
 fn observe(measurements: &mut Measurements, model: &mut ClientModel) -> Vec<AdapterRequest> {
     let requests: Vec<_> = measurements
-        .observe(model.snapshot(), measurements.visible())
+        .observe(model.snapshot(), visible(measurements))
         .into_iter()
         .flat_map(|intent| model.reduce_intent(intent))
         .collect();
@@ -152,7 +159,7 @@ fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
         model.snapshot(),
         "Keep history in background",
     );
-    assert_eq!(measurements.observed_plots(false), [1]);
+    assert_eq!(measurements.observed_plots(Vec::new()), [1]);
     choose_setting(&mut measurements, model.snapshot(), "Clear history");
     measurements.ingest(model.snapshot(), &[1]);
     assert_eq!(
@@ -164,7 +171,7 @@ fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
         0
     );
     measurements.toggle_selected();
-    assert!(measurements.observed_plots(false).is_empty());
+    assert!(measurements.observed_plots(Vec::new()).is_empty());
 }
 
 #[test]
@@ -251,7 +258,7 @@ fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
     ] {
         assert!(text.contains(label), "missing {label}");
     }
-    let (_, second) = mouse.charts[1];
+    let (_, second) = mouse.data_panels[1];
     assert!(mouse.handle(
         &mut app,
         crossterm::event::MouseEvent {
@@ -290,7 +297,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     let mut measurements = measurements();
     let new_model = || model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
     let (mut model, [rms, slopes]) = new_model();
-    assert_eq!(measurements.visible(), [0, 1]);
+    assert_eq!(visible(&measurements), [0, 1]);
     assert_eq!(observe(&mut measurements, &mut model).len(), 2);
     for sequence in 1..=3 {
         sample(&mut model, rms, sequence, &[sequence as f32, 4.0]);
@@ -307,12 +314,16 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     let mut terminal = Terminal::new(TestBackend::new(160, 36)).unwrap();
     let frame = terminal
         .draw(|frame| {
-            draw(
-                frame,
-                frame.area(),
-                &mut measurements,
-                &mut MouseTargets::default(),
-            );
+            let panels =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(frame.area());
+            for index in visible(&measurements) {
+                measurements.draw_panel(
+                    frame,
+                    panels[index],
+                    index,
+                    index == measurements.selected,
+                );
+            }
         })
         .unwrap();
     let rendered: String = frame
@@ -348,12 +359,16 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     assert!(measurements.views[0].measurement_plot().is_none());
     let frame = terminal
         .draw(|frame| {
-            draw(
-                frame,
-                frame.area(),
-                &mut measurements,
-                &mut MouseTargets::default(),
-            );
+            let panels =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(frame.area());
+            for index in visible(&measurements) {
+                measurements.draw_panel(
+                    frame,
+                    panels[index],
+                    index,
+                    index == measurements.selected,
+                );
+            }
         })
         .unwrap();
     assert!(
@@ -424,7 +439,13 @@ fn workspace_moves_out_of_the_way_without_retiring_visible_plots() {
     app.key(KeyCode::Char('h'));
     assert_eq!(app.workspace.regions(area)[1], area);
     assert!(observe(&mut app.measurements, &mut model).is_empty());
-    assert_eq!(app.measurements.visible(), [0, 1]);
+    assert_eq!(
+        crate::view::displayed_panels(area, &app),
+        [
+            crate::workspace::DataPanel::Chart(0),
+            crate::workspace::DataPanel::Chart(1)
+        ]
+    );
 
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
     let mut mouse = MouseTargets::default();
@@ -446,7 +467,13 @@ fn workspace_moves_out_of_the_way_without_retiring_visible_plots() {
         },
     );
     assert!(app.workspace.visible());
-    assert_eq!(app.measurements.visible(), [0, 1]);
+    assert_eq!(
+        crate::view::displayed_panels(area, &app),
+        [
+            crate::workspace::DataPanel::Chart(0),
+            crate::workspace::DataPanel::Chart(1)
+        ]
+    );
 }
 
 #[test]

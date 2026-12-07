@@ -1581,7 +1581,10 @@ fn terminal_settings_require_an_explicit_offset_write_and_owner_readback() {
     app.show_page(Page::Mirrors);
     app.mirrors.select_panel(app.mirrors.panel_count() - 1);
 
-    for intent in app.mirrors.observe(app.graph.snapshot(), true) {
+    for intent in app
+        .mirrors
+        .observe(app.graph.snapshot(), vec![app.mirrors.selected()])
+    {
         for request in app.graph.reduce_intent(intent) {
             app.graph.adapter_submission_succeeded(&request);
         }

@@ -38,6 +38,7 @@ use pipewireao_gui_native::{
 use crate::{
     diagnostics::{LogScroll, RequestHistory},
     mirrors::Mirrors,
+    workspace::{DataPanel, focused_data_panel},
 };
 
 pub struct Target {
@@ -205,6 +206,20 @@ impl App {
             self.transaction.reload = true;
         }
         self.page = page;
+    }
+
+    pub fn toggle_panel_pin(&mut self) {
+        if let Some(panel) = focused_data_panel(self) {
+            self.workspace.toggle_pin(panel);
+        }
+    }
+
+    pub fn toggle_measurement(&mut self) {
+        let index = self.measurements.selected;
+        if self.measurements.selected_is_open() {
+            self.workspace.unpin(DataPanel::Chart(index));
+        }
+        self.measurements.toggle_selected();
     }
 
     fn error(&mut self, error: String) {
@@ -392,7 +407,12 @@ impl App {
             })
     }
 
+    #[cfg(test)]
     pub fn poll(&mut self) -> bool {
+        self.poll_visible(&[])
+    }
+
+    pub fn poll_visible(&mut self, panels: &[DataPanel]) -> bool {
         let mut changed = false;
         if let Some(result) = self.discovery.as_ref().and_then(RtcDiscovery::poll) {
             self.discovery = None;
@@ -494,12 +514,17 @@ impl App {
             changed = true;
         }
         if let Some(adapter) = self.observation.as_mut() {
-            let charts = if session_matches {
-                self.measurements
-                    .observed_plots(self.page == Page::Measurements)
-            } else {
-                Vec::new()
-            };
+            let (mut mirrors, mut wfs, mut charts) = (Vec::new(), Vec::new(), Vec::new());
+            if session_matches {
+                for &panel in panels {
+                    match panel {
+                        DataPanel::Mirror(index) => mirrors.push(index),
+                        DataPanel::Wfs(index) => wfs.push(index),
+                        DataPanel::Chart(index) => charts.push(index),
+                    }
+                }
+                charts = self.measurements.observed_plots(charts);
+            }
             let events = adapter.poll();
             changed |= !events.is_empty();
             for event in events {
@@ -515,15 +540,9 @@ impl App {
             }
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
-            let mut intents = self.mirrors.observe(
-                self.graph.snapshot(),
-                self.page == Page::Mirrors && session_matches,
-            );
+            let mut intents = self.mirrors.observe(self.graph.snapshot(), mirrors);
             intents.extend(self.measurements.observe(self.graph.snapshot(), charts));
-            intents.extend(self.wfs.observe(
-                self.graph.snapshot(),
-                self.page == Page::Wfs && session_matches,
-            ));
+            intents.extend(self.wfs.observe(self.graph.snapshot(), wfs));
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
@@ -1424,15 +1443,13 @@ impl App {
             KeyCode::Char('v') if self.page == Page::Mirrors => {
                 self.mirrors.toggle_correction_roles()
             }
-            KeyCode::Char('p') if self.page == Page::Mirrors => self.mirrors.toggle_pin(),
+            KeyCode::Char('p') if plain_press => self.toggle_panel_pin(),
             KeyCode::Up | KeyCode::Down if self.page == Page::Mirrors => {
                 self.mirrors.select_actuator(key == KeyCode::Down);
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Char('v') if self.page == Page::Wfs => self.wfs.toggle_view(),
-            KeyCode::Enter if self.page == Page::Measurements => {
-                self.measurements.toggle_selected()
-            }
+            KeyCode::Enter if self.page == Page::Measurements => self.toggle_measurement(),
             KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
                 if self.page == Page::Measurements =>
             {

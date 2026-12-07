@@ -54,9 +54,12 @@ timing as in the graphical viewer. The readout shows the selected actuator's
 correction role and current clipping side when matching feedback is available.
 Click **Correction roles** or press `v` to colour the map by role.
 
-Press `p` or click **Pin** to keep a map visible while you select another
-product or mirror. The terminal fits up to four maps. When space is limited,
-it gives priority to the focused panel and restores pinned maps as space allows.
+Press `p` or click **Pin** on a DM, WFS, or measurement panel to keep it
+visible as you open other data panels. Click a panel or open it from
+**Workspace** to give it keyboard focus and use its Settings. Press `p` again
+or click **Unpin** to release it. The terminal displays up to four panels and
+gives the focused panel priority as space changes. Pins return when you
+leave a page such as **RTC → Session** and reopen a data panel.
 
 Select **Shape control** to open its map and settings, then pin it if you want
 to keep it visible alongside other mirror panels. Press `s` or click

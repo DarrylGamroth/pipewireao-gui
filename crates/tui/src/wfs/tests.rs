@@ -106,7 +106,10 @@ fn frame(
 
 fn observe(wfs: &mut Wfs, model: &mut ClientModel, visible: bool) -> Vec<AdapterRequest> {
     let mut requests = Vec::new();
-    for intent in wfs.observe(model.snapshot(), visible) {
+    for intent in wfs.observe(
+        model.snapshot(),
+        visible.then_some(wfs.selected()).into_iter().collect(),
+    ) {
         for request in model.reduce_intent(intent) {
             model.adapter_submission_succeeded(&request);
             requests.push(request);
@@ -118,7 +121,16 @@ fn observe(wfs: &mut Wfs, model: &mut ClientModel, visible: bool) -> Vec<Adapter
 fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
     terminal
-        .draw(|frame| wfs.draw(frame, frame.area(), snapshot, &mut MouseTargets::default()))
+        .draw(|frame| {
+            wfs.draw_panel(
+                frame,
+                frame.area(),
+                wfs.selected(),
+                snapshot,
+                &mut MouseTargets::default(),
+                true,
+            )
+        })
         .unwrap()
         .buffer
         .content
@@ -203,24 +215,31 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
         assert!(screen.contains(text), "missing {text}");
     }
     wfs.move_row(true);
-    assert_eq!(wfs.rows.selected(), Some(1));
+    assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(1));
 
     wfs.toggle_view();
     let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
     let mut mouse = MouseTargets::default();
     let plotted = terminal
         .draw(|frame| {
-            wfs.draw(frame, frame.area(), model.snapshot(), &mut mouse);
+            wfs.draw_panel(
+                frame,
+                frame.area(),
+                wfs.selected(),
+                model.snapshot(),
+                &mut mouse,
+                true,
+            );
         })
         .unwrap();
-    let map = mouse.wfs_map;
+    let map = mouse.wfs_maps[0];
     assert_eq!([map.width, map.height], [2, 1]);
     assert_eq!(
         plotted.buffer[(map.x, map.y)].fg,
         ratatui::style::Color::Rgb(255, 255, 0)
     );
     wfs.select_from_map(map, Position::new(map.x + 1, map.y));
-    assert_eq!(wfs.rows.selected(), Some(0));
+    assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     let readout = render(&mut wfs, model.snapshot());
     assert!(!readout.contains("Geometry only"));
     for line in [
@@ -259,22 +278,33 @@ fn settings_search_edits_selection_and_switches_the_map_scale() {
     edit(&mut wfs, "Subaperture");
     assert!(wfs.entering_text());
     wfs.settings_key(KeyCode::Enter);
-    assert_eq!(wfs.rows.selected(), Some(0));
+    assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     edit(&mut wfs, "Subaperture");
     wfs.settings_key(KeyCode::Char('9'));
     wfs.settings_key(KeyCode::Enter);
     assert!(wfs.entering_text());
-    assert_eq!(wfs.rows.selected(), Some(0));
+    assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     wfs.settings_key(KeyCode::Backspace);
     wfs.settings_key(KeyCode::Char('2'));
     wfs.settings_key(KeyCode::Enter);
-    assert_eq!(wfs.rows.selected(), Some(1));
+    assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(1));
     edit(&mut wfs, "Map scale");
     assert_eq!(wfs.sensors[0].scale.label(), "1×");
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
     let mut mouse = MouseTargets::default();
     let frame = terminal
-        .draw(|frame| wfs.draw(frame, frame.area(), &ClientSnapshot::default(), &mut mouse))
+        .draw(|frame| {
+            let [content, settings] = crate::view::settings_sidebar(frame.area());
+            mouse.settings = wfs.draw_settings(frame, settings);
+            wfs.draw_panel(
+                frame,
+                content,
+                wfs.selected(),
+                &ClientSnapshot::default(),
+                &mut mouse,
+                true,
+            );
+        })
         .unwrap();
     let text: String = frame
         .buffer
@@ -322,5 +352,51 @@ fn pupils_keep_owner_order_and_reject_corrupted_flux() {
     model.reduce_event(sample(flux));
     assert!(!render(&mut wfs, model.snapshot()).contains("700"));
     wfs.configure(None);
-    assert!(render(&mut wfs, model.snapshot()).contains("No WFS measurements configured"));
+    assert!(!wfs.has_sensors());
+}
+
+#[test]
+fn two_visible_sensors_observe_independently_and_keep_their_selection() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    wfs.toggle_view();
+    wfs.select_row(1);
+    wfs.select_sensor(1);
+    wfs.select_row(2);
+    wfs.select_sensor(0);
+    assert_eq!(wfs.sensors[0].rows.selected(), Some(1));
+    assert!(!wfs.showing_map());
+    assert_eq!(wfs.sensors[1].rows.selected(), Some(2));
+
+    let (mut model, _) = model_with_sources([
+        ("slopes", "slopes"),
+        ("flux", "flux"),
+        ("validity", "validity"),
+        ("pupils", "flux"),
+    ]);
+    let requests = wfs
+        .observe(model.snapshot(), vec![0, 1])
+        .into_iter()
+        .flat_map(|intent| model.reduce_intent(intent))
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 4);
+    for request in &requests {
+        model.adapter_submission_succeeded(request);
+    }
+    let requests = wfs
+        .observe(model.snapshot(), vec![1])
+        .into_iter()
+        .flat_map(|intent| model.reduce_intent(intent))
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|request| matches!(request, AdapterRequest::StopObservation { .. }))
+    );
+    assert!(wfs.is_streaming());
+    wfs.configure(Some(&views()));
+    assert!(!wfs.showing_map());
+    assert_eq!(wfs.sensors[0].rows.selected(), Some(1));
+    assert_eq!(wfs.sensors[1].rows.selected(), Some(2));
 }

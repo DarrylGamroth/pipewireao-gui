@@ -10,7 +10,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Paragraph, Row, Table, TableState},
 };
 
@@ -28,6 +28,8 @@ struct Sensor {
     kind: &'static str,
     readout: Option<WfsReadout>,
     scale: MapScale,
+    rows: TableState,
+    show_table: bool,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -42,14 +44,14 @@ enum Field {
 pub struct Wfs {
     sensors: Vec<Sensor>,
     selected: usize,
-    rows: TableState,
-    observing: Option<usize>,
-    show_table: bool,
+    observing: Vec<usize>,
     settings: Option<Settings<&'static str, Field>>,
 }
 
 impl Wfs {
     pub fn configure(&mut self, document: Option<&OperatorViewDocument>) {
+        let mut previous = std::mem::take(&mut self.sensors);
+        let selected = previous.get(self.selected).map(|sensor| sensor.id.clone());
         self.sensors = document
             .into_iter()
             .flat_map(|document| {
@@ -81,14 +83,26 @@ impl Wfs {
                         kind,
                         readout: WfsReadout::new(overlay),
                         scale: MapScale::default(),
+                        rows: TableState::default(),
+                        show_table: false,
                     })
                 })
             })
             .collect();
-        self.observing = None;
+        self.observing.clear();
         self.settings = None;
-        self.selected = self.selected.min(self.sensors.len().saturating_sub(1));
-        self.select_row(self.rows.selected().unwrap_or_default());
+        self.selected = selected
+            .as_deref()
+            .and_then(|id| self.sensor_index(id))
+            .unwrap_or_else(|| self.selected.min(self.sensors.len().saturating_sub(1)));
+        for sensor in &mut self.sensors {
+            if let Some(old) = previous.iter_mut().find(|old| old.id == sensor.id) {
+                sensor.rows = std::mem::take(&mut old.rows);
+                sensor.show_table = old.show_table;
+                sensor.scale = old.scale;
+            }
+            sensor.select_row(sensor.rows.selected().unwrap_or_default());
+        }
     }
 
     pub fn add_to_workspace<'a>(
@@ -108,6 +122,10 @@ impl Wfs {
         }
     }
 
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
     pub fn selected_view(&self) -> Option<&str> {
         Some(&self.sensors.get(self.selected)?.id)
     }
@@ -120,17 +138,22 @@ impl Wfs {
         !self.sensors.is_empty()
     }
 
+    pub fn has_sensor(&self, index: usize) -> bool {
+        index < self.sensors.len()
+    }
+
     pub fn has_map(&self) -> bool {
         self.shack_hartmann_layout().is_some()
     }
 
     pub fn showing_map(&self) -> bool {
-        self.has_map() && !self.show_table
+        self.has_map() && !self.sensors[self.selected].show_table
     }
 
     pub fn toggle_view(&mut self) {
         if self.has_map() {
-            self.show_table = !self.show_table;
+            let sensor = &mut self.sensors[self.selected];
+            sensor.show_table = !sensor.show_table;
         }
     }
 
@@ -229,7 +252,7 @@ impl Wfs {
             } else {
                 "Pupil"
             },
-            (self.rows.selected().unwrap_or_default() + 1).to_string(),
+            (sensor.rows.selected().unwrap_or_default() + 1).to_string(),
         ));
         let mut metadata = vec![read_only("Flux units", readout.flux_units().to_owned())];
         if let Some(units) = readout.slope_units() {
@@ -263,7 +286,12 @@ impl Wfs {
 
     pub fn select_from_map(&mut self, area: Rect, position: Position) {
         if let Some(layout) = self.shack_hartmann_layout()
-            && let Some(index) = map::hit(layout, area, position, self.rows.selected())
+            && let Some(index) = map::hit(
+                layout,
+                area,
+                position,
+                self.sensors[self.selected].rows.selected(),
+            )
         {
             self.select_row(index);
         }
@@ -272,12 +300,10 @@ impl Wfs {
     pub fn select_sensor(&mut self, index: usize) {
         if index < self.sensors.len() && index != self.selected {
             self.selected = index;
-            self.rows = TableState::default();
             if self.settings.is_some() {
                 self.settings = None;
                 self.toggle_settings();
             }
-            self.select_row(0);
         }
     }
 
@@ -286,68 +312,71 @@ impl Wfs {
     }
 
     pub fn select_row(&mut self, index: usize) {
-        let last = self
-            .sensors
-            .get(self.selected)
-            .and_then(|sensor| sensor.readout.as_ref())
-            .and_then(|readout| readout.origins().len().checked_sub(1));
-        self.rows.select(last.map(|last| index.min(last)));
+        if let Some(sensor) = self.sensors.get_mut(self.selected) {
+            sensor.select_row(index);
+        }
     }
 
     pub fn move_row(&mut self, forward: bool) {
-        self.select_row(step(self.rows.selected().unwrap_or_default(), forward));
+        if let Some(sensor) = self.sensors.get(self.selected) {
+            self.select_row(step(sensor.rows.selected().unwrap_or_default(), forward));
+        }
     }
 
     pub fn is_streaming(&self) -> bool {
-        self.observing.is_some()
+        !self.observing.is_empty()
     }
 
-    pub fn observe(&mut self, snapshot: &ClientSnapshot, visible: bool) -> Vec<ClientIntent> {
-        let selected = self
-            .sensors
-            .get(self.selected)
-            .filter(|sensor| visible && sensor.readout.is_some())
-            .map(|_| self.selected);
+    pub fn observe(
+        &mut self,
+        snapshot: &ClientSnapshot,
+        mut visible: Vec<usize>,
+    ) -> Vec<ClientIntent> {
+        visible.retain(|&index| {
+            self.sensors
+                .get(index)
+                .is_some_and(|sensor| sensor.readout.is_some())
+        });
         let mut intents = Vec::new();
-        if let Some(index) = self.observing.filter(|index| Some(*index) != selected) {
-            let sensor = &self.sensors[index];
-            if let Some(readout) = &sensor.readout {
-                intents.extend(readout.hide(&sensor.id));
+        for &index in &self.observing {
+            if !visible.contains(&index) {
+                let sensor = &self.sensors[index];
+                if let Some(readout) = &sensor.readout {
+                    intents.extend(readout.hide(&sensor.id));
+                }
             }
         }
-        if let Some(index) = selected {
+        for &index in &visible {
             let sensor = &self.sensors[index];
             if let Some(readout) = &sensor.readout {
                 intents.extend(readout.observe(snapshot, &sensor.id));
             }
         }
-        self.observing = selected;
+        self.observing = visible;
         intents
     }
 
-    pub fn draw(
+    pub fn draw_settings(&mut self, frame: &mut Frame<'_>, area: Rect) -> Rect {
+        let sections = self.setting_sections();
+        if let Some(settings) = &mut self.settings {
+            let title = &self.sensors[self.selected].title;
+            return settings.draw(frame, area, title, sections, "");
+        }
+        Rect::default()
+    }
+
+    pub fn draw_panel(
         &mut self,
         frame: &mut Frame<'_>,
-        area: Rect,
+        content: Rect,
+        index: usize,
         snapshot: &ClientSnapshot,
         mouse: &mut MouseTargets,
+        focused: bool,
     ) {
-        let area = if self.settings_open() {
-            let [content, sidebar] = crate::view::settings_sidebar(area);
-            let sections = self.setting_sections();
-            let title = &self.sensors[self.selected].title;
-            let settings = self.settings.as_mut().expect("Settings are open");
-            mouse.settings = settings.draw(frame, sidebar, title, sections, "");
-            content
-        } else {
-            area
-        };
-        let Some(sensor) = self.sensors.get(self.selected) else {
-            frame.render_widget(Paragraph::new("No WFS measurements configured."), area);
-            return;
-        };
-        let content = area;
-        let block = Block::bordered().title(&*sensor.title);
+        let sensor = &mut self.sensors[index];
+        let title = Span::raw(&sensor.title);
+        let block = Block::bordered().title(if focused { title.reversed() } else { title });
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;
@@ -367,10 +396,10 @@ impl Wfs {
         };
         let inner = block.inner(content);
         frame.render_widget(block, content);
-        if !self.show_table
+        if !sensor.show_table
             && let Some(layout) = readout.shack_hartmann_layout()
         {
-            mouse.wfs_map = map::draw(
+            let map = map::draw(
                 frame,
                 inner,
                 readout,
@@ -379,9 +408,10 @@ impl Wfs {
                     WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
                     WfsSamples::Pupils(_) => None,
                 }),
-                self.rows.selected().unwrap_or_default(),
+                sensor.rows.selected().unwrap_or_default(),
                 sensor.scale,
             );
+            mouse.wfs_maps.push(map);
             return;
         }
         let unit_rows = if readout.slope_units().is_some() {
@@ -467,7 +497,7 @@ impl Wfs {
                 .header(Row::new(headers).bold())
                 .row_highlight_style(Style::new().reversed()),
             table,
-            &mut self.rows,
+            &mut sensor.rows,
         );
         let rows = Rect::new(
             table.x,
@@ -475,7 +505,17 @@ impl Wfs {
             table.width,
             table.height.saturating_sub(1),
         );
-        mouse.list(rows, MouseList::WfsRows, self.rows.offset(), count);
+        mouse.list(rows, MouseList::WfsRows, sensor.rows.offset(), count);
+    }
+}
+
+impl Sensor {
+    fn select_row(&mut self, index: usize) {
+        let last = self
+            .readout
+            .as_ref()
+            .and_then(|readout| readout.origins().len().checked_sub(1));
+        self.rows.select(last.map(|last| index.min(last)));
     }
 }
 
