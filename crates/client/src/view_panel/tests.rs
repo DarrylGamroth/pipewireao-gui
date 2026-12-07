@@ -632,6 +632,9 @@ fn expanded_array_settings_leave_a_visible_image_in_short_panels() {
                 source(10),
                 VideoFrameSnapshot {
                     metadata_records: Vec::new(),
+                    trigger_classification: None,
+                    optical_classification: None,
+                    acquisition: None,
                     source: source(10),
                     sample_revision: 1,
                     header: None,
@@ -1236,6 +1239,9 @@ fn hiding_and_pausing_release_live_image_texture_without_resetting_settings() {
     let mut panel = video_panel_for("video-source");
     let frame = VideoFrameSnapshot {
         metadata_records: Vec::new(),
+        trigger_classification: None,
+        optical_classification: None,
+        acquisition: None,
         source: source(10),
         sample_revision: 1,
         header: None,

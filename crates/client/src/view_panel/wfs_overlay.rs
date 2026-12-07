@@ -949,6 +949,9 @@ mod tests {
             overlay.set_preview(true);
             let frame = VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 source: NodeIdentity::new(ConnectionGeneration(1), 42),
                 sample_revision: 0,
                 header: None,

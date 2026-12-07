@@ -421,6 +421,9 @@ mod tests {
             sample: SampleSnapshot::Video(VideoFrameSnapshot {
                 source: NodeIdentity::with_object_serial(ConnectionGeneration(7), 10, Some(100)),
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 sample_revision: 1,
                 header: None,
                 width: total as u32,

@@ -629,13 +629,16 @@ pub(crate) fn check_invalidation(
     kind: ObservationKind,
     previous_revision: Option<u64>,
 ) -> Result<(), String> {
-    if samples.invalidations.iter().any(|(key, invalidation)| {
+    if let Some((_, invalidation)) = samples.invalidations.iter().find(|(key, invalidation)| {
         *key == (kind, source.object_id as u32)
             && (kind != ObservationKind::NdArray
                 || previous_revision.is_some()
                 || matches!(invalidation, SampleInvalidation::Retired(_)))
     }) {
-        return Err("sample observation invalidated; discard cached data and reconnect".into());
+        return Err(match invalidation {
+            SampleInvalidation::Retired(Some(diagnostic)) => diagnostic.clone(),
+            _ => "sample observation invalidated; discard cached data and reconnect".into(),
+        });
     }
     Ok(())
 }
@@ -685,6 +688,9 @@ pub(crate) fn copy_selected_sample_for_limit(
             }
             Some(SampleSnapshot::Video(client::VideoFrameSnapshot {
                 metadata_records: frame.metadata_records,
+                trigger_classification: frame.trigger_classification,
+                optical_classification: frame.optical_classification,
+                acquisition: frame.acquisition,
                 source,
                 sample_revision: frame.sample_revision,
                 header: frame.header,
@@ -767,6 +773,9 @@ mod tests {
             3,
             VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 node_id: 3,
                 sample_revision: 4,
                 header: Some(client::SampleHeader {

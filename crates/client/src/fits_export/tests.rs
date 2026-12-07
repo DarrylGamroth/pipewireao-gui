@@ -733,6 +733,9 @@ mod native {
     fn video_gray16_uses_unsigned_image_scaling() {
         let sample = SampleSnapshot::Video(VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             source: NodeIdentity::new(ConnectionGeneration(1), 2),
             sample_revision: 3,
             header: None,

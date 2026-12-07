@@ -392,6 +392,9 @@ fn rejected_video_format_clears_previous_gray8_capture() {
         captured
             .push(CapturedSample::Video(CapturedVideoFrame {
                 metadata_records: super::metadata::CapturedMetadata::default(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 sample_revision: 7,
                 header: None,
                 width: 2,
@@ -771,6 +774,9 @@ fn retiring_one_observation_kind_preserves_the_other_latest_frame() {
         10,
         VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             node_id: 10,
             sample_revision: 1,
             header: None,
@@ -835,6 +841,9 @@ fn retired_stream_revisions_continue_until_source_removal() {
         10,
         VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             node_id: 10,
             sample_revision: 17,
             header: None,
@@ -892,6 +901,9 @@ fn retirement_and_recovery_frames_share_one_atomic_poll_snapshot() {
     let video_pool = SampleBufferPool::new(1).unwrap();
     let frame = |revision| VideoFrameSnapshot {
         metadata_records: Vec::new(),
+        trigger_classification: None,
+        optical_classification: None,
+        acquisition: None,
         node_id: 10,
         sample_revision: revision,
         header: None,
@@ -934,6 +946,9 @@ fn replacement_stream_first_revision_exceeds_retired_frame() {
         10,
         VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             node_id: 10,
             sample_revision: 17,
             header: None,
@@ -1283,6 +1298,54 @@ fn independent_record_size_negotiation_rejects_old_properties_capacities() {
             assert_eq!(Pod::from_raw(pod).get_int().unwrap(), capacity);
         }
     }
+}
+
+#[test]
+fn rejected_metadata_invalidates_before_capture_while_idle_sources_remain_subscribed() {
+    let samples = Mutex::new(LatestSamples::default());
+    let rejected = (ObservationKind::Video, 49);
+    let idle = (ObservationKind::Video, 59);
+    let negotiating = (ObservationKind::Video, 69);
+    let error = "invalid source metadata profile";
+    let profiles = SourceMetadataProfiles::from([
+        (50, (49, Some(501), Some(Err(error.into())))),
+        (60, (59, Some(601), Some(Ok(vec![])))),
+        (70, (69, Some(701), None)),
+    ]);
+    let placement = Ok(ObservationPlacement::Ready(None));
+    let rejected_setup = sample_observation_setup(
+        &samples,
+        rejected,
+        &placement,
+        &source_metadata_profile(&profiles, rejected.1),
+    );
+    assert!(matches!(rejected_setup, Err(message) if message == error));
+    assert!(
+        sample_observation_setup(
+            &samples,
+            idle,
+            &placement,
+            &source_metadata_profile(&profiles, idle.1),
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert!(
+        sample_observation_setup(
+            &samples,
+            negotiating,
+            &placement,
+            &source_metadata_profile(&profiles, negotiating.1),
+        )
+        .unwrap()
+        .is_none()
+    );
+    let snapshot = samples.into_inner().unwrap().poll_snapshot();
+    assert!(snapshot.video_frames.is_empty());
+    assert_eq!(
+        snapshot.invalidations,
+        [(rejected, SampleInvalidation::Retired(Some(error.into())))]
+    );
 }
 
 #[test]

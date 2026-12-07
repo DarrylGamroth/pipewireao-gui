@@ -59,6 +59,9 @@ fn sample_delivery_keeps_only_the_latest_pending_sample() {
             generation: ConnectionGeneration(1),
             sample: SampleSnapshot::Video(VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 source: source(1, 10),
                 sample_revision,
                 header: None,
@@ -264,6 +267,9 @@ fn multi_panel_scenario_is_deterministic_across_reconnection() {
             generation: ConnectionGeneration(1),
             sample: SampleSnapshot::Video(VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 source: source(1, 10),
                 sample_revision,
                 header: None,

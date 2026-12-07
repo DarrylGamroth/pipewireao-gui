@@ -832,6 +832,9 @@ mod tests {
     fn owned_sample(revision: u64) -> SampleSnapshot {
         SampleSnapshot::Video(pipewireao_gui::client::VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             source: source(1, 3, 9),
             sample_revision: revision,
             header: None,
@@ -1186,6 +1189,7 @@ mod tests {
             subscribe(&hub, source(1, 3, 9), ObservationKind::Video, 20, &active).unwrap();
         let mut second =
             subscribe(&hub, source(2, 3, 9), ObservationKind::Video, 100, &active).unwrap();
+        assert_eq!(active.load(Ordering::SeqCst), 1);
         first.entry.state.lock().unwrap().latest = Some(Arc::new(owned_sample(1)));
         assert!(!first.changes().has_changed().unwrap());
         assert!(!second.changes().has_changed().unwrap());
@@ -1200,6 +1204,7 @@ mod tests {
         assert_eq!(second.poll().unwrap_err(), "source replaced");
         drop(second);
         assert!(hub.registry.lock().unwrap().entries.is_empty());
+        assert_eq!(active.load(Ordering::SeqCst), 0);
     }
 
     #[test]

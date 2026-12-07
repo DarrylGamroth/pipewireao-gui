@@ -402,6 +402,9 @@ fn stale_observations_are_ignored_and_latest_delivery_has_capacity_one() {
             generation: ConnectionGeneration(1),
             sample: SampleSnapshot::Video(VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 source: source(1, 10),
                 sample_revision,
                 header: None,
@@ -416,6 +419,9 @@ fn stale_observations_are_ignored_and_latest_delivery_has_capacity_one() {
         generation: ConnectionGeneration(0),
         sample: SampleSnapshot::Video(VideoFrameSnapshot {
             metadata_records: Vec::new(),
+            trigger_classification: None,
+            optical_classification: None,
+            acquisition: None,
             source: source(0, 10),
             sample_revision: 100,
             header: None,
@@ -719,6 +725,9 @@ fn observation_invalidation_clears_old_frames_and_accepts_replacement_stream_rev
         let sample = |sample_revision| match kind {
             ObservationKind::Video => SampleSnapshot::Video(VideoFrameSnapshot {
                 metadata_records: Vec::new(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 source,
                 sample_revision,
                 header: None,

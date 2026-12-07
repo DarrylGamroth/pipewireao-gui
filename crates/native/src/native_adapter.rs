@@ -244,6 +244,9 @@ impl NativeAdapter {
                     generation,
                     sample: SampleSnapshot::Video(VideoFrameSnapshot {
                         metadata_records: frame.metadata_records,
+                        trigger_classification: frame.trigger_classification,
+                        optical_classification: frame.optical_classification,
+                        acquisition: frame.acquisition,
                         source,
                         sample_revision: frame.sample_revision,
                         header: frame.header,

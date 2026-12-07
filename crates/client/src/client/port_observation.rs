@@ -12,6 +12,9 @@ pub struct PortObservation {
     pub source: NodeIdentity,
     pub output: PortSnapshot,
     queue_input: Option<(NodeIdentity, PortSnapshot)>,
+    // Link registry ID and object serial for the selected producer route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<(u64, u64)>,
     queue_id: String,
 }
 
@@ -37,8 +40,8 @@ impl PortObservation {
         }))?;
         port.object_serial?;
 
-        let (source, queue_input) = if queue_output(selected) {
-            (selected, None)
+        let (source, queue_input, link) = if queue_output(selected) {
+            (selected, None, None)
         } else {
             let link = unique(snapshot.links.iter().filter(|link| {
                 link.output_node_id == node.object_id
@@ -49,6 +52,7 @@ impl PortObservation {
                             && candidate.media_class == "Data/Sink"
                     })
             }))?;
+            let link_serial = link.object_serial?;
             let input = unique(snapshot.nodes.iter().filter(|candidate| {
                 candidate.object_id() == link.input_node_id
                     && candidate.device_api == "pipewireao.queue"
@@ -69,7 +73,11 @@ impl PortObservation {
             let output = unique(snapshot.nodes.iter().filter(|candidate| {
                 queue_output(candidate) && candidate.queue_id == input.queue_id
             }))?;
-            (output, Some((input_node, input_port.clone())))
+            (
+                output,
+                Some((input_node, input_port.clone())),
+                Some((link.id, link_serial)),
+            )
         };
         // queue.id belongs to one module instance. Duplicate endpoints are ambiguous.
         let source =
@@ -92,6 +100,7 @@ impl PortObservation {
             source: source_identity,
             output: output.clone(),
             queue_input,
+            link,
             queue_id: source.queue_id.clone(),
         })
     }

@@ -290,6 +290,102 @@ fn retirement_invalidates_previous_sample() {
 }
 
 #[test]
+fn setup_failure_is_reported_before_the_first_sample_for_only_the_rejected_source() {
+    let mut samples = PipeWireWorker::for_test().sample_poll_snapshot();
+    assert!(
+        sample(samples.clone(), source(), ObservationKind::Video, None)
+            .unwrap()
+            .is_none()
+    );
+    let diagnostic = "invalid source metadata profile";
+    samples.invalidations.push((
+        (ObservationKind::Video, 3),
+        SampleInvalidation::Retired(Some(diagnostic.into())),
+    ));
+    assert_eq!(
+        sample(samples.clone(), source(), ObservationKind::Video, None).unwrap_err(),
+        diagnostic
+    );
+    let idle = NodeIdentity::with_object_serial(ConnectionGeneration(7), 4, Some(10));
+    assert!(
+        sample(samples, idle, ObservationKind::Video, None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn video_wire_round_trips_validated_facts_and_their_absence() {
+    use pipewireao_gui::{
+        client::{SampleAcquisition, SampleMetadataRecord},
+        operator_view::{OpticalClassification, TriggerClassification},
+    };
+    for present in [false, true] {
+        let acquisition = present.then_some(SampleAcquisition {
+            domain: [5; 16],
+            generation: u64::MAX - 1,
+            sequence: u64::MAX,
+        });
+        let metadata_records = acquisition
+            .map(|identity| SampleMetadataRecord {
+                type_id: spa::sys::SPA_META_AcquisitionIdentity,
+                name: "Acquisition identity".into(),
+                validity: Some(true),
+                fields: vec![],
+                bytes: [
+                    spa::sys::SPA_META_RECORD_VALID.to_ne_bytes().as_slice(),
+                    &[0; 4],
+                    &identity.domain,
+                    &identity.generation.to_ne_bytes(),
+                    &identity.sequence.to_ne_bytes(),
+                ]
+                .concat(),
+                timing: None,
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        let optical_classification = present.then_some(OpticalClassification::Fringed);
+        let trigger_classification = present.then_some(TriggerClassification::High);
+        let mut samples = PipeWireWorker::for_test().sample_poll_snapshot();
+        samples.video_frames.insert(
+            3,
+            crate::pipewire_worker::VideoFrameSnapshot {
+                metadata_records: metadata_records.clone(),
+                acquisition,
+                optical_classification,
+                trigger_classification,
+                node_id: 3,
+                sample_revision: 11,
+                header: None,
+                width: 2,
+                height: 1,
+                format: crate::pipewire_worker::VideoPixelFormat::Gray8,
+                pixels: Arc::new(crate::pipewire_worker::ReusableBytes::for_test(vec![2, 4])),
+            },
+        );
+        let (_, metadata, payload) = sample(samples, source(), ObservationKind::Video, None)
+            .unwrap()
+            .unwrap();
+        let fields = wire::fields(&metadata).unwrap();
+        assert_eq!(fields[9], Value::Bool(present));
+        if !present {
+            assert!(fields[10..13].iter().all(|field| *field == Value::None));
+        }
+        let SampleSnapshot::Video(frame) =
+            wire::project_sample_kind(&metadata, source(), ObservationKind::Video, payload)
+                .unwrap()
+        else {
+            panic!("wire sample should project to video");
+        };
+        assert_eq!(frame.acquisition, acquisition);
+        assert_eq!(frame.optical_classification, optical_classification);
+        assert_eq!(frame.trigger_classification, trigger_classification);
+        assert_eq!(frame.metadata_records, metadata_records);
+        assert_eq!(&**frame.pixels, &[2, 4]);
+    }
+}
+
+#[test]
 fn acquisition_identity_round_trips_without_electrical_fact_duplication() {
     use pipewireao_gui::client::{SampleAcquisition, SampleSnapshot};
     for acquisition in [
@@ -600,6 +696,9 @@ fn independent_record_list_preserves_reference_nanoseconds_empty_slots_and_opaqu
             3,
             crate::pipewire_worker::VideoFrameSnapshot {
                 metadata_records: records.clone(),
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
                 node_id: 3,
                 sample_revision: 11,
                 header: None,

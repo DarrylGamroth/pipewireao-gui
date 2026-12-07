@@ -157,9 +157,9 @@ pub(crate) fn sample_metadata(sample: &SampleSnapshot) -> Result<Vec<u8>, String
             0,
             String::new(),
             frame.header,
-            None,
-            None,
-            None,
+            frame.acquisition,
+            frame.optical_classification,
+            frame.trigger_classification,
         ),
         SampleSnapshot::NdArray(frame) => (
             frame.native_shape.iter().copied().map(id).collect(),

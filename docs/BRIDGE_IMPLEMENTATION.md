@@ -250,7 +250,11 @@ verification, source removal, serial replacement, and reconnect invalidation.
 Id; only SPA `PropInfo` and `Props` snapshots are returned. `Subscribe` carries
 the same source identity, observation-kind Id (`0` video, `1` ndarray), and
 period Int. The extended protocol appends its optional exact-port proof
-(String or None). Either version may then append a bounded JSON String containing
+(String or None). A producer-port proof includes the upstream Link ID and
+object serial as the two-element `link` array. A direct queue-output proof
+omits that field. A producer-port proof issued without a Link identity is
+stale and requires a current browser bundle to resolve it. Either version may
+then append a bounded JSON String containing
 `NdArraySelection` (`optical_classification`, `trigger_state`); omitted or null
 fields mean no filter. Omission of the entire selection means raw latest only.
 Only Fringed/Unfringed optical and Low/High electrical filters are admitted;

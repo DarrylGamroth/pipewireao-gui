@@ -170,7 +170,7 @@ impl Control {
             context_response: None,
             last_context: None,
             loops: CorrectionLoops::default(),
-            loop_graphs: BTreeMap::new(),
+            properties_graphs: BTreeMap::new(),
         })
     }
 }
@@ -192,7 +192,8 @@ pub(super) struct Attachment {
     context_response: Option<Response>,
     last_context: Option<String>,
     loops: CorrectionLoops,
-    loop_graphs: BTreeMap<String, NodeIdentity>,
+    /// Native graph identities verified by successful owner Properties reads.
+    properties_graphs: BTreeMap<String, NodeIdentity>,
 }
 
 struct PendingRequest {
@@ -214,8 +215,8 @@ impl Attachment {
     }
 
     pub(super) fn update_graph(&mut self, graph: &GraphSnapshot) {
-        let prior = self.loop_graphs.len();
-        self.loop_graphs
+        let prior = self.properties_graphs.len();
+        self.properties_graphs
             .retain(|name, identity| graph_identity(graph, name) == Some(*identity));
         if let Some(pending) = &mut self.pending
             && pending
@@ -225,7 +226,7 @@ impl Attachment {
         {
             pending.properties_graph = None;
         }
-        if graph.generation != self.graph.generation || self.loop_graphs.len() != prior {
+        if graph.generation != self.graph.generation || self.properties_graphs.len() != prior {
             if let Some(registry) = &self.control.registry {
                 registry.retire(self.generation);
             }
@@ -326,7 +327,7 @@ impl Attachment {
                 ..
             }) if request.id == pending.native_id && graph == name)
         {
-            self.loop_graphs.insert(name.clone(), *identity);
+            self.properties_graphs.insert(name.clone(), *identity);
         }
         let snapshot = self.update_loops(snapshot);
         if self.control.profile == rtc_bridge::Profile::Full {
@@ -429,11 +430,7 @@ impl Attachment {
                 self.require_graph(&binding.graph)?;
                 let node = exact_node(&self.graph, |node| node.name == binding.graph)?;
                 if node.object_serial != Some(graph_serial)
-                    || graph_identity(&self.graph, &binding.graph)
-                        .as_ref()
-                        .is_none_or(|identity| {
-                            self.loop_graphs.get(&binding.graph) != Some(identity)
-                        })
+                    || !self.has_current_properties(&binding.graph)
                     || node.property_error.is_some()
                 {
                     return Err("Loop graph changed; refresh owner observations before selecting the action again".into());
@@ -551,13 +548,19 @@ impl Attachment {
         Ok(())
     }
 
+    fn has_current_properties(&self, graph: &str) -> bool {
+        self.properties_graphs
+            .get(graph)
+            .is_some_and(|identity| graph_identity(&self.graph, graph) == Some(*identity))
+    }
+
     fn loop_snapshot(&self, mut snapshot: RtcSnapshot) -> RtcSnapshot {
         snapshot
             .properties
-            .retain(|graph, _| self.loop_graphs.contains_key(graph));
+            .retain(|graph, _| self.properties_graphs.contains_key(graph));
         if matches!(&snapshot.last, Some(RtcLastOutcome::Accepted {
             result: RtcResult::Properties { graph, .. }, ..
-        }) if !self.loop_graphs.contains_key(graph))
+        }) if !self.properties_graphs.contains_key(graph))
         {
             snapshot.last = None;
         }
@@ -568,7 +571,7 @@ impl Attachment {
         let mut controls =
             rtc_bridge::LoopControl::from_observations(&self.loops, snapshot, recovery_clock_ns());
         for (control, binding) in controls.iter_mut().zip(self.loops.bindings()) {
-            if let Some(identity) = self.loop_graphs.get(&binding.graph) {
+            if let Some(identity) = self.properties_graphs.get(&binding.graph) {
                 for choice in &mut control.choices {
                     choice.graph_serial = identity.object_serial;
                 }
@@ -594,7 +597,7 @@ impl Attachment {
                 && snapshot.fresh_status
             {
                 let graphs = self
-                    .loop_graphs
+                    .properties_graphs
                     .iter()
                     .filter_map(|(name, identity)| {
                         identity.object_serial.map(|serial| (name.clone(), serial))
@@ -703,6 +706,9 @@ impl Attachment {
                 let node = exact_node(&self.graph, |node| node.name == *graph)?;
                 if node.object_serial.is_none() || node.property_error.is_some() {
                     return Err("Native scalar metadata is unavailable".into());
+                }
+                if !self.has_current_properties(graph) {
+                    return Err("Fresh owner Properties are required".into());
                 }
                 let infos = node
                     .prop_info

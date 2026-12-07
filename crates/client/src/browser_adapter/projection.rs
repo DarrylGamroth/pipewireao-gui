@@ -692,6 +692,9 @@ impl Metadata {
         Ok(match self.kind {
             ObservationKind::Video => SampleSnapshot::Video(VideoFrameSnapshot {
                 metadata_records: self.metadata_records,
+                trigger_classification: self.trigger_classification,
+                optical_classification: self.optical_classification,
+                acquisition: self.acquisition,
                 source: self.source,
                 sample_revision: self.revision,
                 header: self.header,

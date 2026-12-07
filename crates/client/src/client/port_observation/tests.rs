@@ -59,7 +59,7 @@ pub(super) fn fixture() -> ClientSnapshot {
         ],
         links: vec![LinkSnapshot {
             id: 30,
-            object_serial: None,
+            object_serial: Some(3030),
             output_node_id: 10,
             output_port_id: 20,
             input_node_id: 11,
@@ -155,6 +155,59 @@ fn serial_generation_and_mapping_changes_invalidate_selection() {
     changed = snapshot;
     changed.links.clear();
     assert!(!selection.is_current(&changed));
+}
+
+#[test]
+fn replacement_link_invalidates_the_producer_route_only() {
+    let mut snapshot = fixture();
+    let producer = PortObservation::resolve(&snapshot, identity(10), 20).unwrap();
+    let direct = PortObservation::resolve(&snapshot, identity(12), 22).unwrap();
+    let mut encoded = serde_json::to_value(&producer).unwrap();
+    let roundtrip: PortObservation = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(roundtrip, producer);
+    encoded.as_object_mut().unwrap().remove("link");
+    let legacy_producer: PortObservation = serde_json::from_value(encoded).unwrap();
+    assert!(!legacy_producer.is_current(&snapshot));
+    let direct_proof = serde_json::to_value(&direct).unwrap();
+    assert!(direct_proof.get("link").is_none());
+    assert_eq!(
+        serde_json::from_value::<PortObservation>(direct_proof).unwrap(),
+        direct
+    );
+
+    snapshot.links[0].state = "paused".into();
+    assert!(producer.is_current(&snapshot));
+    let observation = ObservationId::new("producer-port", ViewBinding::Source);
+    let mut model = ClientModel::default();
+    model.reduce_event(graph_event(snapshot.clone(), 1));
+    assert!(matches!(
+        model
+            .reduce_intent(ClientIntent::RequestPortObservation {
+                observation,
+                port: Box::new(producer.clone()),
+            })
+            .as_slice(),
+        [AdapterRequest::RequestPortObservation { .. }]
+    ));
+
+    snapshot.links[0].object_serial = Some(3031);
+    assert!(!producer.is_current(&snapshot));
+    assert!(direct.is_current(&snapshot));
+    assert!(matches!(
+        model
+            .reduce_event(graph_event(snapshot.clone(), 2))
+            .as_slice(),
+        [AdapterRequest::StopObservation {
+            kind: ObservationKind::NdArray,
+            ..
+        }]
+    ));
+    snapshot.links[0].object_serial = Some(3030);
+    snapshot.links[0].id = 31;
+    assert!(!producer.is_current(&snapshot));
+    snapshot.links[0].object_serial = None;
+    assert!(PortObservation::resolve(&snapshot, identity(10), 20).is_none());
+    assert!(direct.is_current(&snapshot));
 }
 
 #[test]

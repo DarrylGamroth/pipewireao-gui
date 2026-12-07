@@ -24,6 +24,9 @@ pub enum VideoPixelFormat {
 #[derive(Clone, Debug)]
 pub struct VideoFrameSnapshot {
     pub metadata_records: Vec<pipewireao_gui::client::SampleMetadataRecord>,
+    pub trigger_classification: Option<pipewireao_gui::operator_view::TriggerClassification>,
+    pub optical_classification: Option<pipewireao_gui::operator_view::OpticalClassification>,
+    pub acquisition: Option<pipewireao_gui::client::SampleAcquisition>,
     #[cfg(any(test, feature = "test-support"))]
     pub node_id: u32,
     pub sample_revision: u64,
@@ -379,6 +382,9 @@ impl LatestSamples {
 
 pub(super) struct CapturedVideoFrame {
     pub(crate) metadata_records: super::metadata::CapturedMetadata,
+    pub(super) trigger_classification: Option<pipewireao_gui::operator_view::TriggerClassification>,
+    pub(super) optical_classification: Option<pipewireao_gui::operator_view::OpticalClassification>,
+    pub(super) acquisition: Option<pipewireao_gui::client::SampleAcquisition>,
     pub(super) sample_revision: u64,
     pub(super) header: Option<pipewireao_gui::client::SampleHeader>,
     pub(super) width: u32,

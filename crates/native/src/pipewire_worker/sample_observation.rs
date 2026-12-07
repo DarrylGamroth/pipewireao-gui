@@ -389,6 +389,9 @@ pub(super) fn update_sample_observations(
                             metadata::label_header_timeline(&mut records, source_properties);
                             records
                         },
+                        trigger_classification: frame.trigger_classification,
+                        optical_classification: frame.optical_classification,
+                        acquisition: frame.acquisition,
                         #[cfg(any(test, feature = "test-support"))]
                         node_id: *node_id,
                         sample_revision: frame.sample_revision,
@@ -683,21 +686,14 @@ fn reconcile_sample_observation_state(
         {
             continue;
         }
-        let loop_name = match &placements[&key] {
-            Ok(ObservationPlacement::Ready(loop_name)) => loop_name.clone(),
-            Ok(ObservationPlacement::Pending) => continue,
-            Err(placement_error) => {
-                error = Some(placement_error.clone());
+        let setup = match sample_observation_setup(samples, key, &placements[&key], &profiles[&key])
+        {
+            Ok(Some(setup)) => setup,
+            Ok(None) => continue,
+            Err(setup_error) => {
+                error = Some(setup_error);
                 continue;
             }
-        };
-        let (port, profile) = match &profiles[&key] {
-            SourceMetadataProfile::Missing | SourceMetadataProfile::Pending(_) => continue,
-            SourceMetadataProfile::Error(message) => {
-                error = Some(message.clone());
-                continue;
-            }
-            SourceMetadataProfile::Ready(port, profile) => (*port, profile.clone()),
         };
         let initial_revision = samples
             .lock()
@@ -712,9 +708,9 @@ fn reconcile_sample_observation_state(
             key.0,
             key.1,
             initial_revision,
-            loop_name,
+            setup.loop_name,
             byte_limit,
-            (port, profile),
+            (setup.port, setup.metadata),
         ) {
             Ok(observation) => {
                 let mask = if key.0 == ObservationKind::Video {
@@ -747,6 +743,39 @@ fn reconcile_sample_observation_state(
         trim_recycled_samples();
     }
     error.map_or(Ok(()), Err)
+}
+
+struct SampleObservationSetup {
+    loop_name: Option<String>,
+    port: SourceMetadataPort,
+    metadata: Vec<parameters::MetadataLayout>,
+}
+
+fn sample_observation_setup(
+    samples: &Mutex<LatestSamples>,
+    key: SampleKey,
+    placement: &Result<ObservationPlacement, String>,
+    profile: &SourceMetadataProfile,
+) -> Result<Option<SampleObservationSetup>, String> {
+    match (placement, profile) {
+        (Err(error), _) | (_, SourceMetadataProfile::Error(error)) => {
+            // Setup can fail before a stream exists to report its retirement.
+            samples
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retire_frame(key.0, key.1, Some(error.clone()));
+            Err(error.clone())
+        }
+        (
+            Ok(ObservationPlacement::Ready(loop_name)),
+            SourceMetadataProfile::Ready(port, metadata),
+        ) => Ok(Some(SampleObservationSetup {
+            loop_name: loop_name.clone(),
+            port: *port,
+            metadata: metadata.clone(),
+        })),
+        _ => Ok(None),
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]

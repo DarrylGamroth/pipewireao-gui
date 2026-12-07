@@ -554,6 +554,9 @@ pub(super) fn create_sample_observation(
                 let sample_revision = next_sample_revision(&mut capture.sample_revision);
                 let frame = CapturedSample::Video(CapturedVideoFrame {
                     metadata_records,
+                    trigger_classification,
+                    optical_classification,
+                    acquisition,
                     sample_revision,
                     header,
                     width: video_size.width,

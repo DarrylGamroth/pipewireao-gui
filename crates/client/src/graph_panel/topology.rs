@@ -1141,7 +1141,7 @@ mod tests {
         }
         snapshot.nodes[0].device_api = "pipewireao.queue".into();
         snapshot.links.push(LinkSnapshot {
-            object_serial: None,
+            object_serial: Some(3001),
             id: 1,
             output_node_id: 12,
             output_port_id: 22,

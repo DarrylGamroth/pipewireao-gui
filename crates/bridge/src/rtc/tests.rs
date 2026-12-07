@@ -54,7 +54,7 @@ fn fake_attachment() -> (
         context_response: None,
         last_context: None,
         loops: CorrectionLoops::default(),
-        loop_graphs: BTreeMap::new(),
+        properties_graphs: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -144,7 +144,7 @@ fn rejected_stale_disabled_and_forbidden_requests_have_no_native_effects() {
 }
 
 #[test]
-fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
+fn scalar_admission_requires_current_graph_readback_and_native_constraints() {
     let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
     let (mut attachment, arrival, release, commands) = fake_attachment();
     let control = Arc::get_mut(&mut attachment.control).unwrap();
@@ -246,35 +246,45 @@ fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
         prop_info: Arc::new(vec![(0, raw), (1, closed)]),
         ..Default::default()
     });
-    let query = attachment
-        .model
-        .request(RtcCommand::Properties {
-            graph: "graph".into(),
-        })
-        .unwrap();
-    attachment.model.apply(RtcEvent::Reply {
-        generation: 7,
-        reply: RtcReply {
-            id: query.id,
-            accepted: Some(true),
-            session_id: attachment
-                .selected
-                .as_ref()
-                .map(|s| s.record.session_id.clone()),
-            state: Some(RtcState::Running),
-            response: Ok((
-                RtcOutcome::Observed,
-                RtcResult::Properties {
+    let (adapter, peer) = RtcAdapter::test_peer(7);
+    let dispatch_adapter = attachment.adapter.replace(adapter).unwrap();
+    let queue_properties = |attachment: &mut Attachment, id| {
+        attachment
+            .request(browser(
+                id,
+                RtcCommand::Properties {
                     graph: "graph".into(),
-                    values: [
-                        ("gain".into(), RtcScalar::Float(0.5)),
-                        ("controller:closed".into(), RtcScalar::Bool(false)),
-                    ]
-                    .into(),
                 },
-            )),
-        },
-    });
+            ))
+            .unwrap();
+        let request = peer.take_request().expect("forwarded Properties read");
+        peer.send(RtcEvent::Reply {
+            generation: request.generation,
+            reply: RtcReply {
+                id: request.id,
+                accepted: Some(true),
+                session_id: request.session_id,
+                state: Some(RtcState::Running),
+                response: Ok((
+                    RtcOutcome::Observed,
+                    RtcResult::Properties {
+                        graph: "graph".into(),
+                        values: [
+                            ("gain".into(), RtcScalar::Float(0.5)),
+                            ("controller:closed".into(), RtcScalar::Bool(false)),
+                        ]
+                        .into(),
+                    },
+                )),
+            },
+        });
+    };
+    let poll_properties = |attachment: &mut Attachment, id| {
+        let reply = attachment.poll().expect("queued Properties reply");
+        assert_eq!(reply.id, id);
+        assert!(matches!(reply.event, Event::Rtc(RtcEvent::Reply { .. })));
+        assert!(matches!(attachment.poll().unwrap().event, Event::Loops(_)));
+    };
     let command = RtcCommand::PropertiesSet {
         graph: "graph".into(),
         values: [
@@ -283,8 +293,33 @@ fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
         ]
         .into(),
     };
+    queue_properties(&mut attachment, 1);
+    poll_properties(&mut attachment, 1);
     assert!(attachment.validate_command(&command).is_ok());
-    attachment.request(browser(1, command)).unwrap();
+
+    let mut replacement = attachment.graph.clone();
+    replacement.nodes[0].object_serial = Some(51);
+    attachment.update_graph(&replacement);
+    assert_eq!(
+        attachment.request(browser(2, command.clone())).unwrap_err(),
+        "Fresh owner Properties are required",
+    );
+    assert!(peer.take_request().is_none());
+
+    queue_properties(&mut attachment, 3);
+    replacement.generation += 1;
+    attachment.update_graph(&replacement);
+    poll_properties(&mut attachment, 3);
+    assert_eq!(
+        attachment.request(browser(4, command.clone())).unwrap_err(),
+        "Fresh owner Properties are required",
+    );
+    assert!(peer.take_request().is_none());
+
+    queue_properties(&mut attachment, 5);
+    poll_properties(&mut attachment, 5);
+    attachment.adapter = Some(dispatch_adapter);
+    attachment.request(browser(6, command)).unwrap();
     arrival.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(commands.load(Ordering::Acquire), 1);
     release.send(()).unwrap();
@@ -292,7 +327,7 @@ fn scalar_admission_uses_native_advertisement_storage_and_constraints() {
     loop {
         if let Some(response) = attachment.poll() {
             assert!(
-                matches!(response.event, Event::Rtc(RtcEvent::Unknown { id, .. }) if id == "gui-7-1")
+                matches!(response.event, Event::Rtc(RtcEvent::Unknown { id, .. }) if id == "gui-7-6")
             );
             assert!(!attachment.enabled);
             break;
@@ -517,7 +552,7 @@ fn full_loop_intent_never_rebinds_to_replacement_graph_serial() {
         name: "graph".into(),
         ..Default::default()
     });
-    attachment.loop_graphs.insert(
+    attachment.properties_graphs.insert(
         "graph".into(),
         NodeIdentity::with_object_serial(ConnectionGeneration(44), 33, Some(50)),
     );
@@ -545,7 +580,7 @@ fn full_loop_intent_never_rebinds_to_replacement_graph_serial() {
     );
     assert_eq!(commands.load(Ordering::Acquire), 0);
     attachment.update_graph(&attachment.graph.clone());
-    assert!(!attachment.loop_graphs.contains_key("graph"));
+    assert!(!attachment.properties_graphs.contains_key("graph"));
 }
 
 #[test]
@@ -621,7 +656,7 @@ fn full_loop_controls_require_a_read_on_the_current_graph_identity() {
         replacement.nodes[0].object_serial = Some(serial);
         attachment.update_graph(&replacement);
         assert!(poll_choices(&mut attachment, 1).is_empty());
-        assert!(!attachment.loop_graphs.contains_key("graph"));
+        assert!(!attachment.properties_graphs.contains_key("graph"));
 
         queue_read(&mut attachment, 2, false);
         let choices = poll_choices(&mut attachment, 2);

@@ -42,6 +42,12 @@ pub struct SampleHeader {
 pub struct VideoFrameSnapshot {
     /// Owned metadata copied before releasing the source buffer.
     pub metadata_records: Vec<SampleMetadataRecord>,
+    /// Validated electrical fact, independent of acquisition identity.
+    pub trigger_classification: Option<crate::operator_view::TriggerClassification>,
+    /// Validated optical fact, independent of electrical state.
+    pub optical_classification: Option<crate::operator_view::OpticalClassification>,
+    /// Owned validated physical acquisition identity.
+    pub acquisition: Option<SampleAcquisition>,
     pub source: NodeIdentity,
     /// Adapter-local ordering token for successive owned sample snapshots.
     ///
