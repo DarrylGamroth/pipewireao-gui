@@ -11,19 +11,19 @@ PipeWire nodes and ports, and the Event log.
 cargo run --locked -p pipewireao-tui
 ```
 
-The TUI opens on **Sessions**. Click a session and **Attach**, or select with
-the arrow keys and press Enter. Press `r` to discover sessions again, `s` to
-refresh RTC status, and `d` to disconnect. The **Graph** page shows PipeWire
-nodes and ports for troubleshooting.
+The TUI opens on **RTC → Session** and stays there when you attach or reconnect.
+Click a session and **Attach**, or select with the arrow keys and press Enter.
+Press `r` to discover sessions again, `s` to refresh RTC status, and `d` to
+disconnect. The **Graph** page shows PipeWire nodes and ports for troubleshooting.
 
-With a view configuration that declares correction loops, **Sessions** shows
+With a view configuration that declares correction loops, **Session** shows
 the loop state and offers **Open** or **Close** once the RTC has been verified.
 Use the left and right arrows to select a loop, then press `o` to open it or
 `l` to close it. The state updates after readback from the RTC.
 
 To inspect live deformable mirrors, pass the same view configuration you use
-in the GUI after `-- --view-config`. Attaching to the configured RTC opens
-**Mirrors** when the configuration declares mirror panels.
+in the GUI after `-- --view-config`. Open a mirror panel from **Workspace** or
+press `m` to open **Mirrors**.
 
 The **Workspace** shows the configured panels with their authored groups.
 Press `h` or click **Workspace** to show or hide it. Press `F2` to move

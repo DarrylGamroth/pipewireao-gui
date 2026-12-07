@@ -1549,3 +1549,20 @@ fn failed_verification_is_retained_without_displacing_the_active_session() {
     app.key(KeyCode::Esc);
     assert!(app.page == Page::Sessions);
 }
+
+#[test]
+fn observing_an_attached_session_keeps_the_session_panel_open() {
+    let (mut app, _peer) = app();
+    let runtime = tempfile::tempdir().unwrap();
+    let remote = runtime.path().join("unpublished-remote");
+    app.selected.as_mut().unwrap().record.remote = remote.to_str().unwrap().into();
+    app.observed_remote = None;
+    app.mirrors = crate::mirrors::tests::shape_fixture().0;
+
+    assert!(app.poll());
+    assert!(app.observation.is_some());
+    assert!(app.page == Page::Sessions);
+
+    app.key(KeyCode::Char('m'));
+    assert!(app.page == Page::Mirrors);
+}

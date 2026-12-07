@@ -439,12 +439,7 @@ impl App {
             let remote = selected.record.remote.clone();
             self.observed_remote = Some(remote.clone());
             match NativeAdapter::start(Arc::new(|| {}), remote) {
-                Ok(adapter) => {
-                    self.observation = Some(adapter);
-                    if self.page == Page::Sessions && session_matches && self.mirrors.has_panels() {
-                        self.page = Page::Mirrors;
-                    }
-                }
+                Ok(adapter) => self.observation = Some(adapter),
                 Err(error) => self.error(error),
             }
             changed = true;
