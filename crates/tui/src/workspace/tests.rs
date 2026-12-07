@@ -327,3 +327,50 @@ fn session_transaction_and_diagnostics_use_the_same_pins_as_data_panels() {
     assert_eq!(draw(&mut app, &mut narrow).1.tiles.len(), 1);
     assert!(app.workspace.pinned(Panel::Session));
 }
+
+#[test]
+fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
+    let mut app = app();
+    let pins = [
+        Panel::Session,
+        Panel::Transaction,
+        Panel::Graph,
+        Panel::EventLog,
+        Panel::Mirror(0),
+        Panel::Wfs(0),
+    ];
+    for panel in pins {
+        panel.focus(&mut app);
+        app.toggle_panel_pin();
+    }
+    Panel::Chart(0).focus(&mut app);
+    let mut terminal = Terminal::new(TestBackend::new(156, 30)).unwrap();
+
+    for (width, height, count, columns) in [
+        (156, 30, 6, 3),
+        (155, 30, 4, 2),
+        (155, 42, 6, 2),
+        (78, 23, 1, 1),
+        (198, 42, 8, 4),
+    ] {
+        terminal.backend_mut().resize(width, height);
+        let (_, mouse) = draw(&mut app, &mut terminal);
+        let shown: Vec<_> = mouse.tiles.iter().map(|(panel, _)| *panel).collect();
+        assert_eq!(shown.len(), count, "terminal {width} × {height}");
+        assert_eq!(
+            mouse
+                .tiles
+                .iter()
+                .take_while(|(_, cell)| cell.y == mouse.tiles[0].1.y)
+                .count(),
+            columns,
+            "terminal {width} × {height}"
+        );
+        assert!(shown.contains(&Panel::Chart(0)));
+        assert_eq!(
+            shown,
+            crate::view::displayed_panels(Rect::new(0, 0, width, height), &app)
+        );
+        assert!(pins.iter().all(|&panel| app.workspace.pinned(panel)));
+    }
+}

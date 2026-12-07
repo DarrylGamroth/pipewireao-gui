@@ -17,6 +17,9 @@ use crate::{
     workspace::{PIN_MARKER, Panel, focused_panel, pinned_tabs, visible_panels},
 };
 
+const MIN_PANEL_COLUMNS: u16 = 42;
+const MIN_PANEL_ROWS: u16 = 12;
+
 fn areas(area: Rect, app: &App) -> [Rect; 4] {
     Layout::vertical([
         Constraint::Length(header_rows(app)),
@@ -30,20 +33,14 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
 pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
     let browser = app.workspace.regions(areas(area, app)[2])[1];
     let [content, _] = data_regions(browser, app);
-    let rows = if content.height >= 24 { 2 } else { 1 };
-    let columns = data_columns(content);
-    visible_panels(
-        app,
-        if content.is_empty() {
-            0
-        } else {
-            columns * rows
-        },
-    )
+    panel_grid(content, app).0
 }
 
-fn data_columns(area: Rect) -> usize {
-    if area.width >= 84 { 2 } else { 1 }
+fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize) {
+    let columns = usize::from((area.width / MIN_PANEL_COLUMNS).max(1));
+    let rows = usize::from((area.height / MIN_PANEL_ROWS).max(1));
+    let slots = if area.is_empty() { 0 } else { columns * rows };
+    (visible_panels(app, slots), columns)
 }
 
 fn data_regions(area: Rect, app: &App) -> [Rect; 2] {
@@ -171,8 +168,8 @@ impl PanelStyle {
 }
 
 fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
-    let panels = displayed_panels(frame.area(), app);
     let [content, sidebar] = data_regions(area, app);
+    let (panels, columns) = panel_grid(content, app);
     if app.settings_open() {
         mouse.settings = match app.page {
             Page::Mirrors => {
@@ -203,7 +200,6 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
         return;
     }
     let focused = focused_panel(app);
-    let columns = data_columns(content);
     let rows =
         Layout::vertical(vec![Constraint::Fill(1); panels.len().div_ceil(columns)]).split(content);
     for (panels, row) in panels.chunks(columns).zip(rows.iter().copied()) {

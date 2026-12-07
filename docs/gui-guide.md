@@ -57,8 +57,9 @@ Click **Correction roles** or press `v` to colour the map by role.
 Press `p` or click **Pin** on any panel to keep it visible as you open other
 panels. A yellow diamond marks a pinned panel in its title and in
 **Workspace**. Click a panel or open it from **Workspace** to give it keyboard
-focus. Press `p` again or click **Unpin** to release it. The terminal displays
-up to four panels and gives the focused panel priority as space changes.
+focus. Press `p` again or click **Unpin** to release it. The grid adds rows and
+columns as space allows. The focused panel has priority, and pinned panels
+return as room opens up.
 
 Select **Shape control** to open its map and settings, then pin it if you want
 to keep it visible alongside other mirror panels. Press `s` or click
