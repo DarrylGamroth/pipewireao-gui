@@ -1,4 +1,39 @@
 use super::*;
+
+#[test]
+fn hiding_a_chart_from_its_panel_updates_the_arranged_layout() {
+    use pipewireao_gui::workspace::arrange::{Layout, Template};
+
+    let mut app = app();
+    let chart = LayoutPanel::Tab(PanelTab::View("rms".into()));
+    app.workspace.arrangement.current = Some(Layout {
+        template: Template::TwoColumns,
+        panels: vec![chart.clone(), LayoutPanel::Tab(PanelTab::RtcSession)],
+    });
+    Panel::Chart(0).focus(&mut app);
+    let mut terminal = Terminal::new(TestBackend::new(170, 48)).unwrap();
+    assert!(
+        draw(&mut app, &mut terminal)
+            .1
+            .tiles
+            .iter()
+            .any(|&(panel, _)| panel == Panel::Chart(0))
+    );
+
+    app.key(KeyCode::Enter);
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(mouse.tiles.len(), 1);
+    assert_eq!(mouse.tiles[0].0, Panel::Session);
+    assert!(!app.measurements.panel_open(0));
+    assert!(
+        !app.workspace
+            .arrangement
+            .current
+            .unwrap()
+            .panels
+            .contains(&chart)
+    );
+}
 use crate::{
     measurements::tests::measurements,
     mirrors::tests::shape_fixture,
@@ -561,4 +596,76 @@ fn shrinking_workspace_keeps_visible_pins_ahead_of_unpinned_tiles() {
 
     terminal.backend_mut().resize(180, 48);
     assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), 4);
+}
+
+#[test]
+fn arranged_templates_keep_live_tiles_nonempty_when_terminal_shrinks() {
+    use pipewireao_gui::workspace::arrange::{Layout, Template};
+    let mut app = app();
+    let panels = layout_catalog(&app)
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    app.workspace.arrangement.current = Some(Layout {
+        template: Template::MainAndSidebar,
+        panels,
+    });
+    for (width, height) in [(180, 42), (96, 30), (42, 20), (20, 12), (10, 8)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let (_, mouse) = draw(&mut app, &mut terminal);
+        assert!(
+            mouse
+                .tiles
+                .iter()
+                .all(|(_, rect)| rect.width > 0 && rect.height > 0)
+        );
+    }
+}
+
+#[test]
+fn arrange_is_discoverable_and_modal_mouse_targets_are_empty() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(130, 42)).unwrap();
+    app.key(KeyCode::F(2));
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|row| row.contains("A Arrange")));
+    app.key(KeyCode::Char('A'));
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|row| row.contains("Arrange layout")));
+    assert!(mouse.buttons.is_empty());
+    assert!(mouse.tiles.is_empty());
+    app.key(KeyCode::Esc);
+    assert!(!app.workspace.arrangement.editing());
+    assert!(app.workspace.focused);
+}
+
+#[test]
+fn arranged_navigation_reveals_focus_and_overflow_keeps_pins_in_order() {
+    use pipewireao_gui::workspace::arrange::{Layout, LayoutPanel, Template};
+    let mut app = app();
+    app.workspace.arrangement.current = Some(Layout {
+        template: Template::TwoColumns,
+        panels: vec![
+            LayoutPanel::Tab(PanelTab::Graph),
+            LayoutPanel::Tab(PanelTab::EventLog),
+            LayoutPanel::RequestHistory,
+        ],
+    });
+    app.show_page(Page::Graph);
+    app.key(KeyCode::Char('c'));
+    assert!(visible_panels(&app, 1).contains(&Panel::Session));
+    app.workspace.toggle_pin(Panel::RequestHistory);
+    assert_eq!(
+        visible_panels(&app, 2),
+        vec![Panel::RequestHistory, Panel::Session]
+    );
+    app.show_page(Page::Graph);
+    assert_eq!(
+        visible_panels(&app, 2),
+        vec![Panel::Graph, Panel::RequestHistory]
+    );
+    assert_eq!(
+        visible_panels(&app, 10),
+        vec![Panel::Graph, Panel::EventLog, Panel::RequestHistory]
+    );
 }

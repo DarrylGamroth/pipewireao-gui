@@ -40,6 +40,92 @@ const SIMPLIFICATION: SimplificationOptions = SimplificationOptions {
 };
 
 impl TileWorkspace {
+    /// Capture visible panel order for a new Arrange draft without changing geometry.
+    pub fn arrange_layout(&self) -> super::arrange::Layout {
+        fn collect(tiles: &Tiles<PanelTab>, id: TileId, output: &mut Vec<PanelTab>) {
+            match tiles.get(id) {
+                Some(Tile::Pane(tab)) => output.push(tab.clone()),
+                Some(Tile::Container(container)) => {
+                    for child in container.children() {
+                        collect(tiles, *child, output);
+                    }
+                }
+                None => {}
+            }
+        }
+        let mut ordered = Vec::new();
+        if let Some(root) = self.tree.root() {
+            collect(&self.tree.tiles, root, &mut ordered);
+        }
+        super::arrange::Layout {
+            template: super::arrange::Template::Auto,
+            panels: ordered
+                .into_iter()
+                .filter(|tab| self.visible(tab))
+                .map(super::arrange::LayoutPanel::Tab)
+                .collect(),
+        }
+    }
+
+    /// Apply an explicit template while retaining all registered panel identities.
+    pub fn apply_arrange_layout(&mut self, layout: &super::arrange::Layout) {
+        use super::arrange::{LayoutPanel, Template};
+        let mut tiles = Tiles::default();
+        let mut children = Vec::new();
+        let mut admitted = HashSet::new();
+        for panel in &layout.panels {
+            if let LayoutPanel::Tab(tab) = panel
+                && self.panels.iter().any(|known| known.tab == *tab)
+                && admitted.insert(tab.clone())
+            {
+                let pane = tiles.insert_pane(tab.clone());
+                children.push(tiles.insert_tab_tile(vec![pane]));
+            }
+        }
+        let selected = layout.panels.iter().find_map(|panel| match panel {
+            LayoutPanel::Tab(tab) if admitted.contains(tab) => Some(tab.clone()),
+            _ => None,
+        });
+        let columns = layout.template.columns(children.len()).max(1);
+        let mut hidden = Vec::new();
+        for panel in &mut self.panels {
+            panel.visible = admitted.contains(&panel.tab);
+            panel.detached = false;
+            if !panel.visible {
+                let pane = tiles.insert_pane(panel.tab.clone());
+                hidden.push(tiles.insert_tab_tile(vec![pane]));
+            }
+        }
+        let root = if layout.template == Template::MainAndSidebar && children.len() > 1 {
+            let main = children.remove(0);
+            let sidebar = tiles.insert_vertical_tile(children);
+            tiles.insert_container(egui_tiles::Container::Linear(
+                egui_tiles::Linear::new_binary(
+                    egui_tiles::LinearDir::Horizontal,
+                    [main, sidebar],
+                    2.0 / 3.0,
+                ),
+            ))
+        } else {
+            let root = tiles.insert_grid_tile(children);
+            if let Some(Tile::Container(egui_tiles::Container::Grid(grid))) = tiles.get_mut(root) {
+                grid.layout = egui_tiles::GridLayout::Columns(columns);
+            }
+            root
+        };
+        // Keep hidden registrations outside the template, so they cannot change its geometry.
+        if let Some(Tile::Container(container)) = tiles.get_mut(root) {
+            for child in hidden {
+                container.add_child(child);
+            }
+        }
+        self.tree = Tree::new(egui::Id::unique("pipewireao-tiles-workspace"), root, tiles);
+        self.selected = selected;
+        self.maximized = None;
+        self.pending_actions.clear();
+        self.sync_visibility();
+    }
+
     /// Add an inspector view beside the graph without replacing the saved layout.
     pub fn register(&mut self, tab: PanelTab) {
         if self.panels.iter().any(|panel| panel.tab == tab) {

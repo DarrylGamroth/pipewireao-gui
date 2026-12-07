@@ -188,7 +188,7 @@ def main():
     parser.add_argument('--case', choices=('all', 'rate', 'persistence', 'clock', 'deadlines',
                                            'dm-deadline', 'selection', 'workspace', 'artifact-hdus', 'inspection-hdus',
                                            'rtc-deadline', 'http-deadlines', 'management-receipts',
-                                           'batch-disconnect', 'connection'), default='all')
+                                           'batch-disconnect', 'connection', 'arrange-layout'), default='all')
     args = parser.parse_args()
     if not args.url.startswith('http://127.0.0.1:'):
         parser.error('serve a task-owned browser review build on loopback')
@@ -228,6 +228,11 @@ def main():
             from inspection_hdus_case import inspection_hdus
             context, page = new()
             report['inspection_hdus'] = inspection_hdus(page, args.url, attach)
+            context.close()
+        if args.case in ('all', 'arrange-layout'):
+            from arrange_layout_case import arranged_layout
+            context, page = new()
+            report['arrange_layout'] = arranged_layout(page, args.url, attach)
             context.close()
         if args.case in ('all', 'dm-deadline'):
             report['dm_deadline'] = []

@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    workspace::PanelTab,
+    workspace::{PanelTab, arrange::LayoutPanel},
     workspace_navigation::{Action, Group, Panel as WorkspacePanel, ViewGroups},
 };
 use ratatui::{
@@ -83,6 +83,7 @@ pub struct Workspace {
     opened: Vec<Panel>,
     pins: Vec<Panel>,
     retained_tiles: Vec<Panel>,
+    pub arrangement: crate::arrange::Arrangement,
 }
 
 impl Default for Workspace {
@@ -100,6 +101,7 @@ impl Default for Workspace {
             opened: Vec::new(),
             pins: Vec::new(),
             retained_tiles: Vec::new(),
+            arrangement: crate::arrange::Arrangement::default(),
         }
     }
 }
@@ -132,6 +134,7 @@ impl Workspace {
     }
 
     pub fn resize(&mut self, width: u16) {
+        self.arrangement.terminal_width = width;
         self.compact = width < SIDEBAR_WIDTH + MIN_CONTENT_WIDTH;
     }
 
@@ -286,14 +289,19 @@ impl Workspace {
         if !self.pins.is_empty() {
             block = block.title_top(Line::from("◆ Pinned".yellow()).right_aligned());
         }
-        let [search, list] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(block.inner(area));
+        let [search, arrange, list] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(block.inner(area));
+        frame.render_widget(Line::raw("[A] Arrange layout…").light_blue(), arrange);
         frame.render_widget(block, area);
         if let Some(input) = &self.searching {
             input.draw(frame, search, "Search  ", Style::new());
         } else {
             let prompt = if self.query.is_empty() {
-                "/ Search panels and bindings".to_owned()
+                "/ Search · A Arrange".to_owned()
             } else {
                 format!("/ {}", self.query)
             };
@@ -459,7 +467,7 @@ fn panel_path(items: &[TreeItem<'_, Item>], id: &Panel) -> Option<Vec<Item>> {
     )
 }
 
-pub fn groups(app: &App, displayed: &[Panel]) -> Vec<Group<Panel>> {
+fn catalog_groups(app: &App) -> Vec<Group<PanelTab>> {
     let document = app.mirrors.document();
     let mut views = ViewGroups::new(document.map_or(&[], |doc| doc.groups()));
     let authored_group = |id: &str| {
@@ -484,11 +492,39 @@ pub fn groups(app: &App, displayed: &[Panel]) -> Vec<Group<Panel>> {
             |_| "",
         );
     }
-    views
-        .finish_catalog(false, |_| false, |_| "")
+    views.finish_catalog(false, |_| false, |_| "")
+}
+
+pub fn groups(app: &App, displayed: &[Panel]) -> Vec<Group<Panel>> {
+    catalog_groups(app)
         .into_iter()
         .map(|group| terminal_group(app, group, displayed))
         .collect()
+}
+
+pub fn layout_catalog(app: &App) -> Vec<(LayoutPanel, Panel, String)> {
+    fn collect(
+        app: &App,
+        groups: Vec<Group<PanelTab>>,
+        out: &mut Vec<(LayoutPanel, Panel, String)>,
+    ) {
+        for group in groups {
+            for panel in group.panels {
+                if let Some(id) = catalog_panel(app, &panel.id) {
+                    out.push((LayoutPanel::Tab(panel.id), id, panel.title));
+                }
+            }
+            collect(app, group.groups, out);
+        }
+    }
+    let mut out = Vec::new();
+    collect(app, catalog_groups(app), &mut out);
+    out.push((
+        LayoutPanel::RequestHistory,
+        Panel::RequestHistory,
+        "Request history".into(),
+    ));
+    out
 }
 
 fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
@@ -592,6 +628,41 @@ fn reveal_tile(app: &mut App, panel: Panel, tiles: impl IntoIterator<Item = Pane
 }
 
 pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
+    if let Some(layout) = &app.workspace.arrangement.current {
+        let mut ordered: Vec<_> = layout
+            .panels
+            .iter()
+            .filter_map(|id| match id {
+                LayoutPanel::Tab(tab) => catalog_panel(app, tab),
+                LayoutPanel::RequestHistory => Some(Panel::RequestHistory),
+            })
+            .collect();
+        let focused = focused_panel(app);
+        if let Some(panel) = focused.filter(|panel| !ordered.contains(panel)) {
+            ordered.push(panel);
+        }
+        let mut selected = Vec::new();
+        for panel in focused
+            .into_iter()
+            .chain(
+                app.workspace
+                    .pins
+                    .iter()
+                    .copied()
+                    .filter(|panel| ordered.contains(panel)),
+            )
+            .chain(ordered.iter().copied())
+        {
+            if selected.len() == slots {
+                break;
+            }
+            if !selected.contains(&panel) {
+                selected.push(panel);
+            }
+        }
+        ordered.retain(|panel| selected.contains(panel));
+        return ordered;
+    }
     let charts = (0..app.measurements.views().len())
         .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
         .map(Panel::Chart);
@@ -625,6 +696,16 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
 }
 
 pub fn apply(app: &mut App, action: Action<Panel>) {
+    let (panel, visible) = match action {
+        Action::Reveal(panel) | Action::SetVisibility(panel, true) => (panel, true),
+        Action::SetVisibility(panel, false) => (panel, false),
+    };
+    if let Some((id, _, _)) = layout_catalog(app)
+        .into_iter()
+        .find(|(_, candidate, _)| *candidate == panel)
+    {
+        app.workspace.arrangement.set_visibility(id, visible);
+    }
     let displayed = app.workspace.displayed.clone();
     if matches!(action, Action::Reveal(_)) {
         app.focus_content();

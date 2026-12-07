@@ -14,6 +14,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod arrange;
+pub mod arrange_ui;
 pub mod panel_lifecycle;
 pub mod panel_routing;
 pub mod tiles;

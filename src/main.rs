@@ -159,6 +159,7 @@ struct PipeWireAoApp {
     view_groups: Vec<pipewireao_gui::operator_view::GroupSpec>,
     view_group_ids: std::collections::BTreeMap<String, String>,
     tiles_workspace: Option<tiles::TileWorkspace>,
+    arrange_ui: workspace::arrange_ui::ArrangeUi,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
     config_error: Option<String>,
@@ -269,6 +270,14 @@ impl PipeWireAoApp {
             view_groups,
             view_group_ids,
             tiles_workspace: Some(initial_tiles),
+            arrange_ui: workspace::arrange_ui::ArrangeUi::with_saved(
+                storage
+                    .and_then(|storage| storage.get_string(workspace::arrange::STORAGE_KEY))
+                    .and_then(|serialized| {
+                        workspace::arrange::SavedLayouts::decode(&serialized).ok()
+                    })
+                    .unwrap_or_default(),
+            ),
             settings_layout,
             settings_popup: None,
             config_error: config.error,
@@ -549,6 +558,7 @@ impl PipeWireAoApp {
                 },
             );
             self.workspace_layout = workspace_layout;
+            self.show_arrange_layout(ui.ctx());
             self.show_panel_settings_popup(ui.ctx());
             if let Some(tiles) = &mut self.tiles_workspace {
                 tiles.finish_frame();
@@ -712,7 +722,7 @@ impl eframe::App for PipeWireAoApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         pipewireao_gui::export::set_available(ui.ctx());
         self.poll_adapter();
         self.poll_rtc(ui.ctx());
@@ -727,6 +737,16 @@ impl eframe::App for PipeWireAoApp {
         self.connect_pending_session_graph(ui.ctx());
         self.update_event_log();
         self.show_workspace(ui);
+        if self.arrange_ui.take_save_request() {
+            if let Some(storage) = frame.storage_mut() {
+                self.save(storage);
+                storage.flush();
+            } else {
+                self.arrange_ui
+                    .storage_failed("Layout storage is unavailable");
+                self.workspace_notice = Some("Layout storage is unavailable".into());
+            }
+        }
         self.show_connection_dialog(ui);
         self.process_inspection_actions(ui.ctx());
         self.process_exports(ui.ctx());
@@ -749,6 +769,10 @@ impl eframe::App for PipeWireAoApp {
             .as_ref()
             .map(tiles::TileWorkspace::capture);
         eframe::set_value(storage, WORKSPACE_STORAGE_KEY, &workspace);
+        if let Err(error) = self.persist_arrange(storage) {
+            self.arrange_ui.storage_failed(error.clone());
+            self.workspace_notice = Some(error);
+        }
         eframe::set_value(
             storage,
             NAVIGATION_LAYOUT_STORAGE_KEY,

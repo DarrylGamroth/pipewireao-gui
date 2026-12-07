@@ -2,7 +2,10 @@ mod transaction;
 
 use std::borrow::Cow;
 
-use pipewireao_gui::rtc::{LoopIntent, RtcResult, SessionControl};
+use pipewireao_gui::{
+    rtc::{LoopIntent, RtcResult, SessionControl},
+    workspace::arrange::Template,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -40,6 +43,32 @@ fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize, usize) {
     let columns = usize::from((area.width / MIN_PANEL_COLUMNS).max(1));
     let rows = usize::from((area.height / MIN_PANEL_ROWS).max(1));
     let slots = if area.is_empty() { 0 } else { columns * rows };
+    let columns = app
+        .workspace
+        .arrangement
+        .current
+        .as_ref()
+        .filter(|layout| layout.template != Template::Auto)
+        .map_or(columns, |layout| {
+            layout
+                .template
+                .columns(layout.panels.len())
+                .min(columns)
+                .max(1)
+        });
+    let capacity = if app
+        .workspace
+        .arrangement
+        .current
+        .as_ref()
+        .is_some_and(|layout| layout.template == Template::MainAndSidebar)
+        && columns >= 2
+    {
+        rows + 1
+    } else {
+        columns * rows
+    };
+    let slots = slots.min(capacity);
     (visible_panels(app, slots), columns, rows)
 }
 
@@ -149,12 +178,21 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         mouse.workspace_search = app
             .workspace
             .draw(frame, workspace, &groups, active, displayed);
+        mouse.workspace_arrange = Rect {
+            y: mouse.workspace_search.y.saturating_add(1),
+            ..mouse.workspace_search
+        }
+        .intersection(workspace);
     }
 
     if app.shortcut_help.is_some() {
         draw_shortcut_help(frame, body, app);
     }
     draw_footer(frame, footer, app);
+    if app.workspace.arrangement.editing() {
+        crate::arrange::draw(frame, app);
+        return MouseTargets::default();
+    }
     mouse
 }
 
@@ -222,61 +260,70 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
         return;
     }
     let focused = focused_panel(app);
-    let row_count = panel_rows(content, panels.len(), max_columns, max_rows);
-    let rows = Layout::vertical(vec![Constraint::Fill(1); row_count]).split(content);
-    let columns_per_row = panels.len() / row_count;
-    let extra_panels = panels.len() % row_count;
-    let mut remaining = panels.as_slice();
-    for (index, row) in rows.iter().copied().enumerate() {
-        let columns = columns_per_row + usize::from(index < extra_panels);
-        let (panels, rest) = remaining.split_at(columns);
-        remaining = rest;
-        let cells = Layout::horizontal(vec![Constraint::Fill(1); panels.len()]).split(row);
-        for (&panel, cell) in panels.iter().zip(cells.iter().copied()) {
-            mouse.tiles.push((panel, cell));
-            let style = PanelStyle {
-                focused: Some(panel) == focused
-                    && !app.workspace.focused
-                    && !app.settings_focused(),
-                pinned: app.workspace.pinned(panel),
-            };
-            match panel {
-                Panel::Session => {
-                    draw_sessions(frame, cell, app, mouse, style.block("RTC session"))
-                }
-                Panel::Transaction => {
-                    transaction::draw(frame, cell, app, mouse, style.block("RTC transaction"))
-                }
-                Panel::Graph => draw_graph(frame, cell, app, mouse, style.block("PipeWire graph")),
-                Panel::EventLog => crate::diagnostics::draw_event_log(
-                    frame,
-                    cell,
-                    &app.log,
-                    &mut app.log_scroll,
-                    match app.edit.as_ref() {
-                        Some(Edit::ExportLog(path)) => Some(path),
-                        _ => None,
-                    },
-                    mouse,
-                    style.block("Event log"),
-                ),
-                Panel::RequestHistory => app.history.draw(
-                    frame,
-                    cell,
-                    app.rtc.snapshot_ref(),
-                    mouse,
-                    style.block("Local request history"),
-                ),
-                Panel::Mirror(index) => {
-                    let grid =
-                        crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, style);
-                    mouse.panels.push((index, cell, grid));
-                }
-                Panel::Chart(index) => app.measurements.draw_panel(frame, cell, index, style),
-                Panel::Wfs(index) => {
-                    app.wfs
-                        .draw_panel(frame, cell, index, app.graph.snapshot(), mouse, style)
-                }
+    let cells = if let Some(layout) = app
+        .workspace
+        .arrangement
+        .current
+        .as_ref()
+        .filter(|layout| layout.template != Template::Auto)
+    {
+        crate::arrange::cells(content, panels.len(), layout.template)
+    } else {
+        let row_count = panel_rows(content, panels.len(), max_columns, max_rows);
+        let rows = Layout::vertical(vec![Constraint::Fill(1); row_count]).split(content);
+        let columns_per_row = panels.len() / row_count;
+        let extra_panels = panels.len() % row_count;
+        rows.iter()
+            .enumerate()
+            .flat_map(|(index, &row)| {
+                Layout::horizontal(vec![
+                    Constraint::Fill(1);
+                    columns_per_row + usize::from(index < extra_panels)
+                ])
+                .split(row)
+                .to_vec()
+            })
+            .collect()
+    };
+    for (&panel, cell) in panels.iter().zip(cells) {
+        mouse.tiles.push((panel, cell));
+        let style = PanelStyle {
+            focused: Some(panel) == focused && !app.workspace.focused && !app.settings_focused(),
+            pinned: app.workspace.pinned(panel),
+        };
+        match panel {
+            Panel::Session => draw_sessions(frame, cell, app, mouse, style.block("RTC session")),
+            Panel::Transaction => {
+                transaction::draw(frame, cell, app, mouse, style.block("RTC transaction"))
+            }
+            Panel::Graph => draw_graph(frame, cell, app, mouse, style.block("PipeWire graph")),
+            Panel::EventLog => crate::diagnostics::draw_event_log(
+                frame,
+                cell,
+                &app.log,
+                &mut app.log_scroll,
+                match app.edit.as_ref() {
+                    Some(Edit::ExportLog(path)) => Some(path),
+                    _ => None,
+                },
+                mouse,
+                style.block("Event log"),
+            ),
+            Panel::RequestHistory => app.history.draw(
+                frame,
+                cell,
+                app.rtc.snapshot_ref(),
+                mouse,
+                style.block("Local request history"),
+            ),
+            Panel::Mirror(index) => {
+                let grid = crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, style);
+                mouse.panels.push((index, cell, grid));
+            }
+            Panel::Chart(index) => app.measurements.draw_panel(frame, cell, index, style),
+            Panel::Wfs(index) => {
+                app.wfs
+                    .draw_panel(frame, cell, index, app.graph.snapshot(), mouse, style)
             }
         }
     }
@@ -338,6 +385,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if app.confirming_release() => &[("Enter", "Release hold"), ("Esc", "Cancel")],
         _ if app.workspace.searching() => &[("Enter", "Use search"), ("Esc", "Cancel")],
         _ if app.workspace.focused => &[
+            ("A", "Arrange"),
             ("Enter", "Open"),
             ("Esc", "Return"),
             ("Space", "Show/Hide"),

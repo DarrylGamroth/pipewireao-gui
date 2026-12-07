@@ -40,7 +40,7 @@ use super::{
 pub struct TimeSeriesPresentation {
     /// Visibility of each declared channel, in declaration order.
     pub selected_channels: Vec<bool>,
-    /// Width of the trailing visible interval in source seconds.
+    /// Maximum width of the trailing visible interval in source seconds.
     pub time_window_seconds: f64,
     /// Keep collecting bounded history while this chart is an inactive open tab.
     #[serde(default)]
@@ -191,7 +191,11 @@ impl TimeSeriesPanel {
             .history
             .back()
             .map_or(0., |point| point.elapsed_seconds);
-        let start = (latest - self.presentation.time_window_seconds).max(0.);
+        let oldest = self
+            .history
+            .front()
+            .map_or(0., |point| point.elapsed_seconds);
+        let start = (latest - self.presentation.time_window_seconds).max(oldest);
         [start, latest.max(start + 0.001)]
     }
 

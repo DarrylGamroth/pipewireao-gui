@@ -1,0 +1,282 @@
+//! Presentation-only layouts and slot editing shared by the desktop, browser, and TUI.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::{PanelTab, panel_routing::PanelRoute};
+
+const VERSION: u16 = 1;
+const MAX_NAMED_LAYOUTS: usize = 32;
+pub const MAX_LAYOUT_NAME_BYTES: usize = 96;
+const MAX_PANEL_ID_BYTES: usize = 256;
+const MAX_PANELS: usize = 384;
+pub const MAX_LAYOUT_BYTES: usize = 4 * 1024 * 1024;
+pub const STORAGE_KEY: &str = "pipewireao-gui-arranged-layouts";
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+pub enum LayoutPanel {
+    Tab(PanelTab),
+    RequestHistory,
+}
+
+impl LayoutPanel {
+    fn valid(&self) -> bool {
+        match self {
+            Self::RequestHistory => true,
+            Self::Tab(tab) => match tab.route() {
+                PanelRoute::Removed => false,
+                PanelRoute::View(id, _) => !id.is_empty() && id.len() <= MAX_PANEL_ID_BYTES,
+                _ => true,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+pub enum Template {
+    #[default]
+    Auto,
+    TwoColumns,
+    ThreeColumns,
+    MainAndSidebar,
+}
+
+impl Template {
+    pub const ALL: [Self; 4] = [
+        Self::Auto,
+        Self::TwoColumns,
+        Self::ThreeColumns,
+        Self::MainAndSidebar,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto grid",
+            Self::TwoColumns => "Two columns",
+            Self::ThreeColumns => "Three columns",
+            Self::MainAndSidebar => "Main panel + side stack",
+        }
+    }
+
+    pub fn columns(self, count: usize) -> usize {
+        let count = count.max(1);
+        match self {
+            Self::Auto => {
+                let side = count.isqrt();
+                side + usize::from(side * side < count)
+            }
+            Self::TwoColumns | Self::MainAndSidebar => count.min(2),
+            Self::ThreeColumns => count.min(3),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub template: Template,
+    /// Configured panel identities, in reading order. The first panel is the main panel
+    /// in the side-stack template.
+    pub panels: Vec<LayoutPanel>,
+}
+
+impl Layout {
+    pub fn retain_available(&mut self, mut available: impl FnMut(&LayoutPanel) -> bool) {
+        let mut seen = HashSet::new();
+        self.panels
+            .retain(|panel| available(panel) && seen.insert(panel.clone()));
+    }
+
+    fn valid(&self) -> bool {
+        let mut seen = HashSet::new();
+        self.panels.len() <= MAX_PANELS
+            && self
+                .panels
+                .iter()
+                .all(|panel| panel.valid() && seen.insert(panel))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedLayouts {
+    version: u16,
+    pub current: Option<Layout>,
+    pub named: BTreeMap<String, Layout>,
+}
+
+impl Default for SavedLayouts {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            current: None,
+            named: BTreeMap::new(),
+        }
+    }
+}
+
+impl SavedLayouts {
+    pub fn decode(serialized: &str) -> Result<Self, &'static str> {
+        if serialized.len() > MAX_LAYOUT_BYTES {
+            return Err("Saved layouts exceed the storage limit.");
+        }
+        let layouts: Self =
+            serde_json::from_str(serialized).map_err(|_| "Could not read saved layouts.")?;
+        if layouts.version != VERSION {
+            return Err("Saved layouts use an unsupported version.");
+        }
+        if layouts.named.len() > MAX_NAMED_LAYOUTS
+            || layouts
+                .current
+                .as_ref()
+                .is_some_and(|layout| !layout.valid())
+            || layouts
+                .named
+                .iter()
+                .any(|(name, layout)| !valid_name(name) || !layout.valid())
+        {
+            return Err("Saved layouts contain an invalid entry.");
+        }
+        Ok(layouts)
+    }
+
+    pub fn save(&mut self, name: &str, layout: &Layout) -> Result<(), &'static str> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return Err("Enter a layout name of up to 96 bytes.");
+        }
+        if !layout.valid() {
+            return Err("The layout contains an invalid panel.");
+        }
+        if self.named.len() == MAX_NAMED_LAYOUTS && !self.named.contains_key(name) {
+            return Err("Up to 32 layouts can be saved.");
+        }
+        self.named.insert(name.to_owned(), layout.clone());
+        Ok(())
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.len() <= MAX_LAYOUT_NAME_BYTES
+        && !name.chars().any(char::is_control)
+}
+
+#[derive(Clone, Copy)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+pub struct Arrange {
+    draft: Layout,
+    cursor: usize,
+    picked: Option<usize>,
+}
+
+impl Arrange {
+    pub fn new(draft: Layout) -> Self {
+        Self {
+            draft,
+            cursor: 0,
+            picked: None,
+        }
+    }
+
+    pub fn draft(&self) -> &Layout {
+        &self.draft
+    }
+
+    pub fn into_layout(self) -> Layout {
+        self.draft
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        *self = Self::new(layout);
+    }
+
+    pub fn set_template(&mut self, template: Template) {
+        self.draft.template = template;
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn picked(&self) -> Option<usize> {
+        self.picked
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.cursor = index.min(self.draft.panels.len().saturating_sub(1));
+    }
+
+    pub fn move_slot(&mut self, direction: Direction) {
+        use Direction::*;
+        let count = self.draft.panels.len();
+        if count < 2 {
+            return;
+        }
+        let cursor = self.cursor;
+        let target = if self.draft.template == Template::MainAndSidebar {
+            match direction {
+                Left => 0,
+                Right => cursor.max(1),
+                Up if cursor > 1 => cursor - 1,
+                Down if cursor > 0 => cursor + 1,
+                _ => cursor,
+            }
+        } else {
+            let columns = self.draft.template.columns(count);
+            let column = cursor % columns;
+            match direction {
+                Left if column > 0 => cursor - 1,
+                Right if column + 1 < columns => cursor + 1,
+                Up if cursor >= columns => cursor - columns,
+                Down if cursor / columns < (count - 1) / columns => cursor + columns,
+                _ => cursor,
+            }
+        };
+        self.select(target);
+    }
+
+    pub fn place(&mut self) {
+        if self.draft.panels.is_empty() {
+            return;
+        }
+        if let Some(source) = self.picked.take() {
+            self.draft.panels.swap(source, self.cursor);
+        } else {
+            self.picked = Some(self.cursor);
+        }
+    }
+
+    pub fn cancel_placement(&mut self) -> bool {
+        self.picked.take().is_some()
+    }
+
+    pub fn add(&mut self, panel: LayoutPanel) {
+        if let Some(index) = self.draft.panels.iter().position(|entry| *entry == panel) {
+            self.cursor = index;
+        } else if self.draft.panels.len() < MAX_PANELS {
+            self.cursor = self.draft.panels.len();
+            self.draft.panels.push(panel);
+        }
+        self.cancel_placement();
+    }
+
+    pub fn remove(&mut self) {
+        if self.cursor < self.draft.panels.len() {
+            self.draft.panels.remove(self.cursor);
+            self.select(self.cursor);
+        }
+        self.cancel_placement();
+    }
+}
+
+#[cfg(test)]
+mod tests;

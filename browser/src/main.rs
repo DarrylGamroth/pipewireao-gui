@@ -103,6 +103,7 @@ struct PipeWireAoApp {
     tiles_workspace: Option<tiles::TileWorkspace>,
     navigation: Navigation<PanelTab>,
     workspace_layout: ShelfLayout,
+    arrange_ui: workspace::arrange_ui::ArrangeUi,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
     event_log: pipewireao_gui::event_log::EventLog,
@@ -179,6 +180,7 @@ impl PipeWireAoApp {
             tiles_workspace: None,
             navigation: Navigation::default(),
             workspace_layout: ShelfLayout::new(220.0),
+            arrange_ui: Default::default(),
             settings_layout: SettingsLayout::default(),
             settings_popup: None,
             event_log: Default::default(),
@@ -1485,7 +1487,7 @@ impl eframe::App for PipeWireAoApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if let Err(error) = persistence::save(self, &self.persistence_context, storage) {
+        if let Err(error) = persistence::save(self, &self.persistence_context.clone(), storage) {
             self.diagnostic = Some(error);
         }
     }
@@ -1493,7 +1495,7 @@ impl eframe::App for PipeWireAoApp {
         false
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll(ui.ctx());
         if !self.page_visible {
             self.release_background_observations();
@@ -1576,6 +1578,7 @@ impl eframe::App for PipeWireAoApp {
                 },
             );
             self.workspace_layout = workspace_layout;
+            self.show_arrange_layout(ui.ctx());
             self.show_panel_settings_popup(ui.ctx());
             if let Some(tiles) = &mut self.tiles_workspace {
                 tiles.finish_frame();
@@ -1583,6 +1586,21 @@ impl eframe::App for PipeWireAoApp {
             self.rtc_graph_controls_panel
                 .finish_frame(ui.ctx().cumulative_frame_nr());
         });
+        if self.arrange_ui.take_save_request() {
+            if let Some(storage) = frame.storage_mut() {
+                if let Err(error) =
+                    persistence::save(self, &self.persistence_context.clone(), storage)
+                {
+                    self.arrange_ui.storage_failed(error.clone());
+                    self.diagnostic = Some(error);
+                }
+                storage.flush();
+            } else {
+                self.arrange_ui
+                    .storage_failed("Layout storage is unavailable");
+                self.diagnostic = Some("Layout storage is unavailable".into());
+            }
+        }
         export::process(ui.ctx(), self.client_model.snapshot());
         self.schedule_poll(ui.ctx());
         // Read-only paint evidence compiled only for browser acceptance: coordinates are actual rendered glyph

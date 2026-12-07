@@ -32,6 +32,7 @@ pub(super) struct PendingWorkspace {
     workspace: Option<WorkspaceState>,
     graph_only: Option<WorkspaceState>,
     navigation_layout: Option<ShelfLayout>,
+    arranged: Option<workspace::arrange::SavedLayouts>,
 }
 
 /// Restore appearance immediately; workspace preferences await configured views.
@@ -50,6 +51,9 @@ pub(super) fn read(storage: Option<&dyn Storage>, context: &egui::Context) -> Pe
         graph_only: read_value::<WorkspaceState>(storage, GRAPH_ONLY_STORAGE_KEY)
             .filter(WorkspaceState::is_supported),
         navigation_layout: read_value(storage, NAVIGATION_LAYOUT_STORAGE_KEY),
+        arranged: storage
+            .and_then(|storage| storage.get_string(workspace::arrange::STORAGE_KEY))
+            .and_then(|serialized| workspace::arrange::SavedLayouts::decode(&serialized).ok()),
     }
 }
 
@@ -61,6 +65,9 @@ pub(super) fn apply(
 ) -> Option<PendingWorkspace> {
     if !app.configuration_ready || app.tiles_workspace.is_none() {
         return Some(pending);
+    }
+    if let Some(saved) = pending.arranged.take() {
+        app.arrange_ui.saved = saved;
     }
     if let Some(layout) = pending.navigation_layout.take() {
         // The shared shelf renderer validates dimensions against its navigation
@@ -99,7 +106,7 @@ pub(super) fn apply(
 /// Capture only existing workspace presentations, shelves and explicit appearance.
 /// Authentication, native identities, session selection and pending work are absent.
 pub(super) fn save(
-    app: &PipeWireAoApp,
+    app: &mut PipeWireAoApp,
     context: &egui::Context,
     storage: &mut dyn Storage,
 ) -> Result<(), String> {
@@ -137,6 +144,7 @@ pub(super) fn save(
     } else {
         GRAPH_ONLY_STORAGE_KEY
     };
+    app.persist_arrange(storage)?;
     write_value(storage, key, &workspace)
 }
 

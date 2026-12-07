@@ -346,8 +346,20 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, groups: &[Group<K>]) -> Vec<Action<K>> {
+        self.show_with_header(ui, groups, |_| {})
+    }
+
+    pub fn show_with_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: &[Group<K>],
+        header: impl FnOnce(&mut egui::Ui),
+    ) -> Vec<Action<K>> {
         self.reconcile(groups);
-        ui.strong("Workspace");
+        ui.horizontal(|ui| {
+            ui.strong("Workspace");
+            header(ui);
+        });
         ui.add(
             egui::TextEdit::singleline(&mut self.search).hint_text("Search panels and bindings"),
         )

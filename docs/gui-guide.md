@@ -45,6 +45,8 @@ show or hide it. `[x]` means the panel is in the current grid. `[ ]` means
 it is outside the grid, and choosing it brings it into view. On a narrow
 terminal, Workspace overlays the grid, and Esc returns to the panels.
 Use **RTC → Session** for **Attach** and **Disconnect**.
+Use [Arrange and save layouts](#arrange-and-save-layouts) to place panels
+and keep an arrangement for the next launch.
 
 Open a mirror product in Workspace, then click an actuator to see its value. Products for the
 same mirror share the selected actuator, including Shape control. Repeated clicks
@@ -100,6 +102,8 @@ to select a plot and Enter to show or hide it.
 Press `s` to open **Settings** for the selected chart. Use `/` to search,
 Enter to edit or apply a setting, and the left or right arrow to cycle choices.
 Keep history in background continues collecting for open charts off screen.
+The time window sets the maximum span. Time-series axes fit the samples
+still retained within it.
 X–Y plots mark the latest sample. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
@@ -164,6 +168,26 @@ cargo run --locked -p pipewireao-tui -- --view-config views.yaml --edit GRAPH NO
 
 If the connection drops before the reply, reconnect and read the value
 before deciding whether to submit another change.
+
+## Arrange and save layouts
+
+Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
+`F2` and press Shift+A. Choose **Auto grid**, **Two columns**, **Three
+columns**, or **Main panel + side stack**. The first slot is the main panel in
+the side-stack template. The terminal fits the arrangement to the available
+rows and columns.
+
+Use the arrow keys to select a slot and Space to pick up its panel. Move to
+another slot and press Space again to swap them. In egui you can also click
+the source and destination slots. Add or remove panels in the editor to
+choose what the layout shows. **Apply layout** commits the preview.
+
+Use **Save named layout** to keep a copy, then **Load named layout** to bring
+it back into the preview. Apply the preview to change the current workspace.
+The desktop and browser save the applied dock placement and keep the usual
+drag and split controls. The TUI restores the last applied arrangement for
+the same view configuration. Layouts refer to view and product IDs, so loading
+one skips panels unavailable in the current configuration.
 
 ## Operator-view configuration
 

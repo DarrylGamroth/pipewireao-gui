@@ -132,3 +132,51 @@ fn unsupported_workspace_schema_keeps_safe_defaults() {
     assert!(restored.panel_visible(&PanelTab::Graph));
     assert!(restored.workspace_notice.is_none());
 }
+
+#[test]
+fn named_arrange_catalog_restores_without_overwriting_later_manual_dock_edits() {
+    use crate::workspace::arrange::{Layout, LayoutPanel, Template};
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, true);
+    let layout = Layout {
+        template: Template::MainAndSidebar,
+        panels: vec![
+            LayoutPanel::Tab(PanelTab::RtcSession),
+            LayoutPanel::Tab(PanelTab::Graph),
+        ],
+    };
+    app.arrange_ui
+        .save_named("Session layout", &layout)
+        .unwrap();
+    app.arrange_ui.saved.current = Some(layout.clone());
+    app.tiles_workspace
+        .as_mut()
+        .unwrap()
+        .apply_arrange_layout(&layout);
+    // Exact dock edits made after applying a template remain authoritative at startup.
+    app.set_panel_visibility(PanelTab::Graph, false);
+    app.tiles_workspace
+        .as_mut()
+        .unwrap()
+        .detach(&PanelTab::RtcSession);
+    let mut storage = crate::tests::TestStorage::default();
+    eframe::App::save(&mut app, &mut storage);
+    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), true);
+    assert_eq!(restored.arrange_ui.saved.named["Session layout"], layout);
+    assert!(!restored.panel_visible(&PanelTab::Graph));
+    assert!(
+        restored
+            .tiles_workspace
+            .as_ref()
+            .unwrap()
+            .selected_target()
+            .is_none()
+    );
+    let exact = serde_json::to_value(restored.tiles_workspace.as_ref().unwrap().capture()).unwrap();
+    assert!(
+        exact["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|panel| panel["tab"] == "RtcSession" && panel["detached"] == true)
+    );
+}

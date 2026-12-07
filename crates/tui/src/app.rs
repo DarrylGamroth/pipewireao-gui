@@ -234,6 +234,17 @@ impl App {
 
     pub fn toggle_measurement(&mut self) {
         let index = self.measurements.selected;
+        if self.workspace.arrangement.current.is_some() {
+            let visible = !self.measurements.selected_is_open();
+            crate::workspace::apply(
+                self,
+                pipewireao_gui::workspace_navigation::Action::SetVisibility(
+                    Panel::Chart(index),
+                    visible,
+                ),
+            );
+            return;
+        }
         if self.measurements.selected_is_open() {
             self.workspace.forget_panel(Panel::Chart(index));
         }
@@ -1362,6 +1373,10 @@ impl App {
             KeyCode::Tab if event.modifiers.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
             key => key,
         };
+        if self.workspace.arrangement.editing() {
+            crate::arrange::key(self, key);
+            return false;
+        }
         let press = event.kind == KeyEventKind::Press;
         let plain_press = press && event.modifiers.is_empty();
         if key == KeyCode::F(1) && plain_press {
@@ -1464,6 +1479,10 @@ impl App {
                 _ => self.edit = Some(check),
             },
             None => {}
+        }
+        if self.workspace.focused && !self.workspace.searching() && key == KeyCode::Char('A') {
+            crate::arrange::begin(self);
+            return false;
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab)
             && !self.workspace.searching()

@@ -55,6 +55,7 @@ pub struct MouseTargets {
     pub settings: Rect,
     pub workspace: Rect,
     pub workspace_search: Rect,
+    pub workspace_arrange: Rect,
     pub wfs_maps: Vec<Rect>,
     pub event_log: Rect,
     pub history_details: Rect,
@@ -111,6 +112,9 @@ impl MouseTargets {
     }
 
     pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
+        if app.workspace.arrangement.editing() {
+            return false;
+        }
         let position = Position::new(event.column, event.row);
         let step = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
@@ -131,6 +135,11 @@ impl MouseTargets {
         }
         if app.editing_settings() {
             return false;
+        }
+        if step.is_none() && self.workspace_arrange.contains(position) {
+            app.workspace.focused = true;
+            crate::arrange::begin(app);
+            return true;
         }
         if self.workspace.contains(position) {
             let action = if let Some(forward) = step {

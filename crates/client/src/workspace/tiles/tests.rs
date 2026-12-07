@@ -794,3 +794,51 @@ fn displayed_tracks_active_tabs_detached_windows_and_maximization() {
     workspace.reveal(&a);
     assert!(workspace.displayed(&a));
 }
+
+#[test]
+fn arranged_templates_roundtrip_exact_tiles_and_follow_current_tree_order() {
+    use crate::workspace::arrange::{Layout, LayoutPanel, Template};
+    let (mut workspace, _) = fixture();
+    let registered = workspace.panels.len();
+    let panels = vec![
+        LayoutPanel::Tab(PanelTab::RtcSession),
+        LayoutPanel::Tab(PanelTab::Graph),
+        LayoutPanel::Tab(PanelTab::FitsInspection),
+    ];
+    for template in Template::ALL {
+        let layout = Layout {
+            template,
+            panels: panels.clone(),
+        };
+        workspace.apply_arrange_layout(&layout);
+        assert_eq!(workspace.arrange_layout().panels, panels);
+        assert_eq!(workspace.panels.len(), registered);
+        assert_unique_ownership(&workspace);
+        let root = workspace.tree.root().unwrap();
+        if template == Template::MainAndSidebar {
+            let Some(Tile::Container(egui_tiles::Container::Linear(main))) =
+                workspace.tree.tiles.get(root)
+            else {
+                panic!("main and sidebar split");
+            };
+            assert_eq!(main.dir, egui_tiles::LinearDir::Horizontal);
+            assert_eq!(
+                active_panel(&workspace.tree.tiles, main.children[0]),
+                Some(PanelTab::RtcSession)
+            );
+            let Some(Tile::Container(egui_tiles::Container::Linear(sidebar))) =
+                workspace.tree.tiles.get(main.children[1])
+            else {
+                panic!("vertical sidebar");
+            };
+            assert_eq!(sidebar.dir, egui_tiles::LinearDir::Vertical);
+            assert_eq!(sidebar.children.len(), 2);
+        }
+        let json = serde_json::to_string(&workspace.capture()).unwrap();
+        let (mut restored, _) = fixture();
+        restored.restore(serde_json::from_str(&json).unwrap(), |_| true);
+        assert_eq!(restored.arrange_layout().panels, panels);
+        assert_eq!(topology(&restored), topology(&workspace));
+        assert_unique_ownership(&restored);
+    }
+}

@@ -306,6 +306,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     sample(&mut model, slopes, 1, &[0.25, -0.25]);
     measurements.ingest(model.snapshot(), &[0, 1]);
     let plot = measurements.views[0].measurement_plot().unwrap();
+    assert_eq!(plot.time_bounds, [1., 2.]);
     assert_eq!(
         plot.points().collect::<Vec<_>>(),
         [(1., &[2., 4.][..]), (2., &[3., 4.][..])]

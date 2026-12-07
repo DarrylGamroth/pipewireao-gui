@@ -16,8 +16,56 @@ use pipewireao_gui::{
 impl PipeWireAoApp {
     pub(super) fn show_panel_navigation(&mut self, ui: &mut egui::Ui) {
         let groups = self.navigation_groups();
-        let actions = self.navigation.show(ui, &groups);
+        let mut arrange = false;
+        let actions = self.navigation.show_with_header(ui, &groups, |ui| {
+            arrange = ui.small_button("Arrange layout…").clicked();
+        });
+        if arrange && let Some(tiles) = &self.tiles_workspace {
+            self.arrange_ui
+                .open(tiles, &super::workspace::panel_choices(&self.views));
+        }
         self.process_navigation_actions(actions);
+    }
+
+    pub(super) fn persist_arrange(
+        &mut self,
+        storage: &mut dyn eframe::Storage,
+    ) -> Result<(), String> {
+        let existing = storage.get_string(super::workspace::arrange::STORAGE_KEY);
+        let Some(merged) = self
+            .arrange_ui
+            .prepare_save(existing.as_deref())
+            .map_err(str::to_owned)?
+        else {
+            return Ok(());
+        };
+        let serialized = serde_json::to_string(&merged).map_err(|error| error.to_string())?;
+        if serialized.len() > super::workspace::arrange::MAX_LAYOUT_BYTES {
+            return Err("Named layouts exceed the storage limit".into());
+        }
+        storage.set_string(super::workspace::arrange::STORAGE_KEY, serialized.clone());
+        if storage
+            .get_string(super::workspace::arrange::STORAGE_KEY)
+            .as_deref()
+            != Some(serialized.as_str())
+        {
+            return Err("Storage did not retain named layouts".into());
+        }
+        self.arrange_ui.storage_succeeded(merged);
+        Ok(())
+    }
+
+    pub(super) fn show_arrange_layout(&mut self, context: &egui::Context) {
+        let choices = super::workspace::panel_choices(&self.views);
+        if let Some(layout) = self.arrange_ui.show(context, &choices)
+            && let Some(tiles) = &mut self.tiles_workspace
+        {
+            tiles.apply_arrange_layout(&layout);
+            context.request_repaint();
+            if let Some(target) = tiles.selected_target() {
+                self.navigation.select(target);
+            }
+        }
     }
 
     fn process_navigation_actions(&mut self, actions: Vec<Action<PanelTab>>) {
