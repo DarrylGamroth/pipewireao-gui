@@ -410,3 +410,109 @@ fn pipewire_status_uses_model_evidence_not_adapter_or_remote_draft() {
         assert_connection_status(&app, &context, "Disconnected", label);
     }
 }
+
+#[test]
+fn reconnect_verifies_the_retained_rtc_while_pipewire_is_connected() {
+    use pipewireao_gui::{
+        client::{AdapterEvent, ConnectionGeneration, GraphSnapshot},
+        rtc::RtcSessionRecord,
+    };
+
+    let mut app = app(false);
+    let context = egui::Context::default();
+    let sockets = tempfile::tempdir().unwrap();
+    app.remote = sockets.path().join("fixture-remote").display().to_string();
+    app.connect(&context);
+    assert!(app.adapter.is_some());
+    app.client_model.reduce_event(AdapterEvent::Graph {
+        generation: ConnectionGeneration(1),
+        revision: 2,
+        snapshot: GraphSnapshot {
+            connection_status: ConnectionStatus::Connected,
+            ..GraphSnapshot::default()
+        },
+    });
+    let generation = app.rtc_model.connect();
+    let (rtc, _peer) = crate::rtc_adapter::RtcAdapter::test_peer(generation);
+    app.rtc_session.active = Some(rtc);
+    let record = RtcSessionRecord {
+        label: "fixture".into(),
+        session_id: "fixture-session".into(),
+        owner_pid: 1,
+        incarnation: 7,
+        remote: app.remote.clone(),
+        node_name: "fixture-session".into(),
+    };
+    app.last_rtc_session = Some(record.clone());
+    app.connection_dialog = Some(ConnectionDialog::Session);
+    assert!(!app.can_reconnect());
+
+    app.apply_rtc_event(RtcEvent::ConnectionLost {
+        generation,
+        detail: "fixture request connection lost".into(),
+    });
+    assert!(app.can_reconnect());
+    assert!(!app.rtc_model.snapshot_ref().connected);
+    let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+    let position = text_position(&output, "Reconnect");
+    let _ = context.run_test_ui(click(position), |ui| app.show_connection_dialog(ui));
+    assert_eq!(
+        app.rtc_selection_pending.as_deref(),
+        Some(record.session_id.as_str())
+    );
+    assert!(app.rtc_attach_pending && app.rtc_session.selecting());
+    assert!(!app.can_reconnect());
+    assert_eq!(app.rtc_model.snapshot_ref().generation, generation);
+    assert!(!app.rtc_model.snapshot_ref().connected);
+    assert!(app.adapter.is_some());
+    assert_eq!(
+        app.client_model.snapshot().connection_status,
+        ConnectionStatus::Connected
+    );
+}
+
+#[test]
+fn reconnect_repairs_pipewire_without_reselecting_a_connected_rtc() {
+    use pipewireao_gui::rtc::RtcSessionRecord;
+
+    let mut app = app(false);
+    let context = egui::Context::default();
+    let sockets = tempfile::tempdir().unwrap();
+    app.remote = sockets.path().join("fixture-remote").display().to_string();
+    app.connect(&context);
+    assert!(app.adapter.is_some());
+    assert_eq!(
+        app.client_model.snapshot().connection_status,
+        ConnectionStatus::Disconnected
+    );
+    for connected_rtc in [false, true] {
+        if connected_rtc {
+            let generation = app.rtc_model.connect();
+            let (rtc, _peer) = crate::rtc_adapter::RtcAdapter::test_peer(generation);
+            app.rtc_session.active = Some(rtc);
+            app.last_rtc_session = Some(RtcSessionRecord {
+                label: "fixture".into(),
+                session_id: "fixture-session".into(),
+                owner_pid: 1,
+                incarnation: 7,
+                remote: app.remote.clone(),
+                node_name: "fixture-session".into(),
+            });
+            app.rtc_graph_remote = Some(app.remote.clone());
+        }
+        let rtc = app.rtc_model.snapshot();
+        let graph_remote = app.rtc_graph_remote.clone();
+        app.open_connection_dialog(ConnectionDialog::PipeWire);
+        let _ = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+        let output = context.run_test_ui(input(), |ui| app.show_connection_dialog(ui));
+        let position = text_position(&output, "Reconnect");
+        let _ = context.run_test_ui(click(position), |ui| app.show_connection_dialog(ui));
+        assert!(app.connection_dialog.is_none());
+        assert!(app.adapter.is_some());
+        assert_eq!(app.rtc_model.snapshot(), rtc);
+        assert_eq!(app.rtc_session.active.is_some(), connected_rtc);
+        assert_eq!(app.rtc_graph_remote, graph_remote);
+        assert!(!app.rtc_attach_pending && !app.rtc_session.selecting());
+    }
+}

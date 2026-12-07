@@ -398,46 +398,32 @@ fn observation_refresh_does_not_change_operator_drafts() {
 }
 
 #[test]
-fn hidden_session_panel_revokes_access_after_disconnect() {
+fn losing_verification_retires_a_deferred_operator_action() {
     let mut panel = RtcPanel::default();
-    panel.update(&observed());
-    panel.allow_updates = true;
-    panel.update(&RtcSnapshot::default());
-    assert!(!panel.allow_updates);
-    panel.update(&observed());
-    assert!(!panel.allow_updates);
-}
-
-#[test]
-fn update_opt_in_resets_for_new_session_generation_or_unknown_status() {
-    let mut panel = RtcPanel::default();
-    let snapshot = observed();
-    assert!(render(&mut panel, &snapshot, egui::vec2(900.0, 600.0)).is_empty());
-    panel.allow_updates = true;
-    assert!(render(&mut panel, &snapshot, egui::vec2(900.0, 600.0)).is_empty());
-    assert!(
-        panel.allow_updates,
-        "same fresh session preserves explicit opt-in"
+    let mut snapshot = observed();
+    panel.update(&snapshot);
+    snapshot.pending = Some(crate::rtc::RtcRequest {
+        id: "status".into(),
+        generation: snapshot.generation,
+        session_id: snapshot.session_id.clone(),
+        command: RtcCommand::Status,
+    });
+    snapshot.pending_observation = true;
+    let mut actions = Vec::new();
+    panel.issue_action(
+        &snapshot,
+        RtcPanelAction::Command(RtcCommand::SessionStop),
+        &mut actions,
     );
+    assert!(actions.is_empty());
+    assert!(panel.pending_action.is_some());
 
-    panel.allow_updates = true;
-    let mut new_session = snapshot.clone();
-    new_session.session_id = Some("session-b".into());
-    assert!(render(&mut panel, &new_session, egui::vec2(320.0, 240.0)).is_empty());
-    assert!(!panel.allow_updates);
-
-    panel.allow_updates = true;
-    let mut new_generation = new_session.clone();
-    new_generation.generation += 1;
-    assert!(render(&mut panel, &new_generation, egui::vec2(900.0, 600.0)).is_empty());
-    assert!(!panel.allow_updates);
-
-    panel.allow_updates = true;
-    let mut unknown = new_generation;
-    unknown.fresh_status = false;
-    unknown.session_id = None;
-    assert!(render(&mut panel, &unknown, egui::vec2(320.0, 240.0)).is_empty());
-    assert!(!panel.allow_updates);
+    snapshot.fresh_status = false;
+    panel.update(&snapshot);
+    snapshot.pending = None;
+    snapshot.fresh_status = true;
+    panel.update(&snapshot);
+    assert!(panel.take_action(&snapshot).is_none());
 }
 
 #[test]
@@ -507,7 +493,6 @@ fn shared_connection_editor_requires_explicit_click_and_trims_endpoint() {
     assert!(
         matches!(&actions[0], RtcPanelAction::Connect(path) if path == "/explicit-deployment/control.json")
     );
-    assert!(!panel.allow_updates);
 }
 
 #[test]

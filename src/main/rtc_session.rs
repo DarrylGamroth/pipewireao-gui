@@ -1,5 +1,6 @@
 use super::PipeWireAoApp;
 use pipewireao_gui::{
+    client::ConnectionStatus,
     rtc::{
         MAX_RTC_SESSION_ENTRIES, RtcCommand, RtcSessionEntry, RtcSessionLifecycle,
         RtcSessionRecord, clear_session_verification, record_session_verification,
@@ -214,6 +215,10 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn disconnect_rtc(&mut self) {
+        self.detach_rtc(false);
+    }
+
+    fn detach_rtc(&mut self, keep_observer: bool) {
         self.rtc_session.detach(
             &mut self.rtc_model,
             &mut self.event_log,
@@ -226,13 +231,15 @@ impl PipeWireAoApp {
         self.rtc_graph_pending = None;
         self.rtc_queries.clear();
         self.rtc_refresh = Default::default();
-        if self.rtc_graph_remote.take().is_some() {
+        if self.rtc_graph_remote.is_some() {
+            self.direct_engineering_access = false;
+        }
+        if !keep_observer && self.rtc_graph_remote.take().is_some() {
             self.adapter = None;
             self.client_model = pipewireao_gui::client::ClientModel::default();
             self.retire_stale_port_inspectors();
             self.graph_panel.update(self.client_model.snapshot());
             self.connection_error = None;
-            self.direct_engineering_access = false;
         }
         self.rtc_selection_pending = None;
         self.rtc_attach_pending = false;
@@ -505,8 +512,7 @@ impl PipeWireAoApp {
         let remote = selected.record.remote.clone();
         if self.rtc_graph_remote.as_ref() != Some(&remote)
             || self.adapter.is_none()
-            || self.client_model.snapshot().connection_status
-                == pipewireao_gui::client::ConnectionStatus::Disconnected
+            || self.client_model.snapshot().connection_status == ConnectionStatus::Disconnected
         {
             self.remote = remote.clone();
             self.connect(context);
@@ -577,7 +583,17 @@ impl PipeWireAoApp {
         match result {
             Ok((adapter, session)) => {
                 let generation = self.rtc_model.snapshot().generation.wrapping_add(1);
-                self.disconnect_rtc();
+                let keep_observer = self.adapter.is_some()
+                    && self.client_model.snapshot().connection_status
+                        == ConnectionStatus::Connected
+                    && self.remote == session.record.remote
+                    && self.rtc_graph_remote.as_ref() == Some(&session.record.remote)
+                    && self.rtc_selected_session.as_ref().is_some_and(|old| {
+                        old.record == session.record
+                            && old.global_id == session.global_id
+                            && old.object_serial == session.object_serial
+                    });
+                self.detach_rtc(keep_observer);
                 self.set_panel_preview(false);
                 record_session_verification(
                     &mut self.rtc_session_entries,
@@ -648,22 +664,6 @@ impl PipeWireAoApp {
             );
             return;
         }
-        if command.is_mutation() {
-            // Property/parameter writes preserve the verified instrument and
-            // observations. Only lifecycle commands invalidate lifecycle status;
-            // transport loss and identity changes retain their existing fences.
-            if matches!(
-                command,
-                RtcCommand::SessionStart
-                    | RtcCommand::SessionStop
-                    | RtcCommand::Reset
-                    | RtcCommand::StartGroup { .. }
-                    | RtcCommand::StopGroup { .. }
-            ) {
-                self.rtc_selected_status_fresh = false;
-            }
-            self.rtc_queries.clear();
-        }
         match self.rtc_session.submit(
             &mut self.rtc_model,
             &mut self.event_log,
@@ -673,6 +673,22 @@ impl PipeWireAoApp {
             observation,
         ) {
             Ok(request) => {
+                if request.command.is_mutation() {
+                    // Property/parameter writes preserve the verified instrument and
+                    // observations. Only lifecycle commands invalidate lifecycle status;
+                    // transport loss and identity changes retain their existing fences.
+                    if matches!(
+                        request.command,
+                        RtcCommand::SessionStart
+                            | RtcCommand::SessionStop
+                            | RtcCommand::Reset
+                            | RtcCommand::StartGroup { .. }
+                            | RtcCommand::StopGroup { .. }
+                    ) {
+                        self.rtc_selected_status_fresh = false;
+                    }
+                    self.rtc_queries.clear();
+                }
                 if let Some(view) =
                     view_id.and_then(|id| self.views.iter_mut().find(|view| view.id() == id))
                 {

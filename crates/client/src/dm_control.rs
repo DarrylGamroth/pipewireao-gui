@@ -561,21 +561,7 @@ impl ShapeControl {
         else {
             return;
         };
-        let outcome = snapshot
-            .last
-            .iter()
-            .chain(snapshot.history.iter().rev())
-            .find(|outcome| {
-                let issued = match outcome {
-                    RtcLastOutcome::Accepted { request, .. }
-                    | RtcLastOutcome::Rejected { request, .. }
-                    | RtcLastOutcome::Unknown { request, .. } => request,
-                };
-                issued.id == request.id
-                    && issued.generation == request.generation
-                    && issued.session_id == request.session_id
-            });
-        match outcome {
+        match snapshot.request_outcome(request) {
             Some(RtcLastOutcome::Accepted { .. }) => {
                 if let Some(issue) = &mut self.issued {
                     issue.accepted = true;

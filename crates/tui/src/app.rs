@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use pipewireao_gui::{
     client::{AdapterConfiguration, AdapterRequest, ClientAdapter, ClientModel, PropertyKey},
     event_log::EventLog,
@@ -874,7 +874,8 @@ impl App {
         match intent {
             LoopIntent::Set(false) => "o",
             LoopIntent::Set(true) => "l",
-            LoopIntent::Reconcile { .. } | LoopIntent::Release { .. } => "v",
+            LoopIntent::Reconcile { .. } => "v",
+            LoopIntent::Release { .. } => "u",
             LoopIntent::Restore { .. } => "x",
         }
     }
@@ -988,7 +989,7 @@ impl App {
             unreachable!("edit was awaiting a read");
         };
         if !matches!(
-            self.outcome(&request),
+            self.rtc.snapshot_ref().request_outcome(&request),
             Some(RtcLastOutcome::Accepted {
                 result: RtcResult::Properties { .. },
                 ..
@@ -1064,25 +1065,6 @@ impl App {
         }
     }
 
-    fn outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
-        self.rtc
-            .snapshot_ref()
-            .history
-            .iter()
-            .rev()
-            .find(|entry| match entry {
-                RtcLastOutcome::Accepted {
-                    request: recorded, ..
-                }
-                | RtcLastOutcome::Rejected {
-                    request: recorded, ..
-                }
-                | RtcLastOutcome::Unknown {
-                    request: recorded, ..
-                } => recorded == request,
-            })
-    }
-
     fn finish_write(&mut self) -> bool {
         let Some(mut write) = self.write.take() else {
             return false;
@@ -1093,7 +1075,7 @@ impl App {
             return false;
         }
         let batch_total = write.batch_total;
-        let status = match self.outcome(&write.request) {
+        let status = match rtc.request_outcome(&write.request) {
             Some(RtcLastOutcome::Accepted {
                 result: RtcResult::Properties { graph, values },
                 ..
@@ -1168,7 +1150,15 @@ impl App {
         true
     }
 
+    pub fn key_event(&mut self, key: KeyEvent) -> bool {
+        key.kind != KeyEventKind::Release && self.handle_key(key.code, key.kind)
+    }
+
     pub fn key(&mut self, key: KeyCode) -> bool {
+        self.handle_key(key, KeyEventKind::Press)
+    }
+
+    fn handle_key(&mut self, key: KeyCode, kind: KeyEventKind) -> bool {
         match self.edit.take() {
             Some(Edit::ExportLog(mut path)) => {
                 match key {
@@ -1328,6 +1318,9 @@ impl App {
             }
             KeyCode::Char(key @ ('o' | 'l' | 'v' | 'x')) if self.page == Page::Sessions => {
                 self.loop_key(key);
+            }
+            KeyCode::Char('u') if self.page == Page::Sessions && kind == KeyEventKind::Press => {
+                self.loop_key('u');
             }
             KeyCode::Char('v') if self.page == Page::Mirrors => {
                 self.mirrors.toggle_correction_roles()

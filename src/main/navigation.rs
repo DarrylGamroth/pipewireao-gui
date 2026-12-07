@@ -120,7 +120,7 @@ impl PipeWireAoApp {
                 } else if !snapshot.fresh_status {
                     "RTC endpoint selected · status required"
                 } else {
-                    "RTC status observed · updates require opt-in"
+                    "RTC status observed"
                 }
             }
             PanelTab::View(id)

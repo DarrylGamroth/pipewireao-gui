@@ -83,7 +83,6 @@ pub enum RtcPanelAction {
 #[derive(Clone, Default)]
 pub struct RtcPanel {
     socket_path: String,
-    allow_updates: bool,
     group: String,
     pub(crate) loops: CorrectionLoops,
     error: Option<String>,
@@ -116,8 +115,8 @@ impl RtcPanel {
         );
     }
 
+    /// Forget operator actions and notices belonging to the previous attachment.
     pub fn reset_access(&mut self) {
-        self.allow_updates = false;
         self.error = None;
         self.pending_refresh = None;
         self.pending_action = None;
@@ -215,11 +214,11 @@ impl RtcPanel {
         }
     }
 
-    /// Reconcile access even when the panel is hidden.
+    /// Retire deferred gestures when verification is lost, even while hidden.
     pub fn update(&mut self, snapshot: &RtcSnapshot) {
         let changed = self.loops.update_session(snapshot);
         if changed || !snapshot.fresh_status {
-            self.allow_updates = false;
+            self.pending_action = None;
         }
         if changed {
             self.remote_loops = None;

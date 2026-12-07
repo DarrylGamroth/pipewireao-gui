@@ -282,7 +282,7 @@ fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
     app.poll();
     assert!(!app.session_control_available(SessionControl::Refresh));
     assert!(matches!(
-        app.outcome(&request),
+        app.rtc.snapshot_ref().request_outcome(&request),
         Some(RtcLastOutcome::Unknown { .. })
     ));
     assert!(peer.take_request().is_none());
@@ -294,6 +294,83 @@ fn open_scalar_proposal(app: &mut App) {
     app.key(KeyCode::Enter);
     app.key(KeyCode::Enter);
     assert!(matches!(&app.edit, Some(Edit::Property(_))));
+}
+
+fn fill_history_with_rejections(app: &mut App, count: usize) {
+    for _ in 0..count {
+        let request = app.rtc.request(RtcCommand::Groups).unwrap();
+        app.rtc.apply(RtcEvent::Reply {
+            generation: request.generation,
+            reply: RtcReply {
+                accepted: Some(false),
+                id: request.id,
+                session_id: request.session_id,
+                state: None,
+                response: Err(pipewireao_gui::rtc::RtcRejection {
+                    field: "fixture".into(),
+                    message: "fixture rejection".into(),
+                }),
+            },
+        });
+    }
+}
+
+#[test]
+fn full_history_preserves_transaction_preflight() {
+    let (mut app, peer) = app();
+    app.target = None;
+    app.show_page(Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    fill_history_with_rejections(&mut app, 8);
+    let history = app.rtc.snapshot().history;
+    assert_eq!(history.len(), 8);
+    assert!(
+        history
+            .iter()
+            .all(|outcome| matches!(outcome, RtcLastOutcome::Rejected { .. }))
+    );
+
+    open_scalar_proposal(&mut app);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('a'));
+    app.key(KeyCode::Char('u'));
+    assert_properties(&peer, 2);
+    app.poll();
+    assert_eq!(app.rtc.snapshot_ref().history, history);
+    assert_eq!(
+        peer.take_request().expect("preflight completed").command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
+        }
+    );
+}
+
+#[test]
+fn full_history_preserves_acknowledged_write_readback() {
+    let (mut app, peer) = app();
+    fill_history_with_rejections(&mut app, 7);
+    let write = request_write(&mut app, &peer);
+    reply(
+        &peer,
+        write,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: Default::default(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    let history = app.rtc.snapshot().history;
+    assert_eq!(history.len(), 8);
+    assert_properties(&peer, 4);
+    app.poll();
+    assert_eq!(app.rtc.snapshot_ref().history, history);
+    assert_eq!(app.status, "filter:count set to 4");
+    assert!(peer.take_request().is_none());
 }
 
 #[test]
@@ -732,7 +809,7 @@ fn loss_after_submission_leaves_an_unknown_outcome_without_replay() {
     app.poll();
     assert!(app.status.starts_with("Write outcome unknown"));
     assert!(matches!(
-        app.outcome(&request),
+        app.rtc.snapshot_ref().request_outcome(&request),
         Some(RtcLastOutcome::Unknown { .. })
     ));
     assert!(!app.poll());
@@ -755,7 +832,7 @@ fn queued_write_ack_is_preserved_when_readback_cannot_start() {
     app.disconnect();
     assert_eq!(app.status, "Write acknowledged. Readback unavailable");
     assert!(matches!(
-        app.outcome(&request),
+        app.rtc.snapshot_ref().request_outcome(&request),
         Some(RtcLastOutcome::Accepted { .. })
     ));
     assert!(peer.take_request().is_none());
@@ -912,6 +989,155 @@ fn correction_loop_close_is_disabled_until_recovery_evidence_arrives() {
     );
     app.key(KeyCode::Char('l'));
     assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn correction_loop_reconcile_key_cannot_release_the_qualified_hold() {
+    use crossterm::event::KeyModifiers;
+
+    let (mut app, peer) = app();
+    app.target = None;
+    app.binding
+        .as_mut()
+        .unwrap()
+        .correction_loops
+        .push(CorrectionLoopBinding {
+            id: "correction".into(),
+            title: "Correction".into(),
+            graph: GRAPH.into(),
+            property: "controller:closed".into(),
+        });
+    let read = RtcCommand::Properties {
+        graph: GRAPH.into(),
+    };
+    let observe_hold = |app: &mut App, sequence| {
+        let request = peer.take_request().expect("a recovery properties read");
+        assert_eq!(request.command, read);
+        let values = [
+            ("pipewireao.correction-control.version", RtcScalar::Int(1)),
+            (
+                "pipewireao.correction-control.owner-instance",
+                RtcScalar::Long(501),
+            ),
+            (
+                "pipewireao.correction-control.controller:closed.state",
+                RtcScalar::String("Open".into()),
+            ),
+            (
+                "pipewireao.correction-control.controller:closed.fault",
+                RtcScalar::String(String::new()),
+            ),
+            (
+                "pipewireao.correction-control.controller:closed.requested",
+                RtcScalar::Bool(false),
+            ),
+            (
+                "pipewireao.run-control.actual-state",
+                RtcScalar::String("running".into()),
+            ),
+            ("controller:closed", RtcScalar::Bool(false)),
+            ("controller:requested-generation", RtcScalar::Long(4)),
+            ("controller:active-generation", RtcScalar::Long(4)),
+            ("pipewireao-recovery:version", RtcScalar::Int(1)),
+            (
+                "pipewireao-recovery:controller",
+                RtcScalar::String("controller".into()),
+            ),
+            (
+                "pipewireao-recovery:state",
+                RtcScalar::String("applied".into()),
+            ),
+            ("pipewireao-recovery:request-token", RtcScalar::Long(8)),
+            ("pipewireao-recovery:release-token", RtcScalar::Long(0)),
+            (
+                "pipewireao-recovery:requested-generation",
+                RtcScalar::Long(9),
+            ),
+            ("pipewireao-recovery:active-generation", RtcScalar::Long(9)),
+            (
+                "pipewireao-recovery:recovery-generation",
+                RtcScalar::Long(3),
+            ),
+            (
+                "pipewireao-recovery:closure-inhibited",
+                RtcScalar::Bool(true),
+            ),
+            ("pipewireao-recovery:close-guarded", RtcScalar::Bool(false)),
+            (
+                "pipewireao-recovery:reference-reached",
+                RtcScalar::Bool(true),
+            ),
+            (
+                "pipewireao-recovery:observation-sequence",
+                RtcScalar::Long(sequence),
+            ),
+            (
+                "pipewireao-recovery:observation-monotonic-nanoseconds",
+                RtcScalar::Long(recovery_clock_ns().unwrap().try_into().unwrap()),
+            ),
+            (
+                "pipewireao-recovery:reference-timeout-ms",
+                RtcScalar::Int(60_000),
+            ),
+        ];
+        reply(
+            &peer,
+            request,
+            RtcResult::Properties {
+                graph: GRAPH.into(),
+                values: values
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value))
+                    .collect(),
+            },
+        );
+        app.poll();
+    };
+    let release_offered = |app: &App| {
+        app.loop_actions(0)
+            .any(|action| matches!(action.intent, Ok(LoopIntent::Release { .. })))
+    };
+    app.submit(read.clone()).unwrap();
+    observe_hold(&mut app, 42);
+    assert!(
+        app.loop_actions(0)
+            .any(|action| matches!(action.intent, Ok(LoopIntent::Reconcile { .. })))
+    );
+    assert!(!release_offered(&app));
+
+    let key = |code, kind| KeyEvent::new_with_kind(KeyCode::Char(code), KeyModifiers::NONE, kind);
+    app.key_event(key('v', KeyEventKind::Press));
+    observe_hold(&mut app, 42);
+    app.submit(read.clone()).unwrap();
+    observe_hold(&mut app, 43);
+    assert!(!release_offered(&app));
+    app.submit(read.clone()).unwrap();
+    observe_hold(&mut app, 44);
+    assert!(release_offered(&app));
+
+    app.key_event(key('v', KeyEventKind::Repeat));
+    assert!(
+        peer.take_request().is_none(),
+        "held Reconcile key released the hold"
+    );
+    app.key_event(key('u', KeyEventKind::Repeat));
+    app.key_event(key('u', KeyEventKind::Release));
+    assert!(
+        peer.take_request().is_none(),
+        "release requires a new press"
+    );
+    app.key_event(key('u', KeyEventKind::Press));
+    assert_eq!(
+        peer.take_request().expect("deliberate release").command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(
+                "pipewireao-recovery:release-token".into(),
+                RtcScalar::Long(3)
+            )]
+            .into(),
+        },
+    );
 }
 
 #[test]

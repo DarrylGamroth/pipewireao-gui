@@ -3,6 +3,7 @@
 use super::{PipeWireAoApp, egui};
 use pipewireao_gui::{
     client::ConnectionStatus,
+    rtc::RtcSessionRecord,
     view_panel::{RtcPanelAction, RtcSessionPickerAction},
     workstation_menu,
 };
@@ -10,6 +11,11 @@ use pipewireao_gui::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ConnectionDialog {
     Session,
+    PipeWire,
+}
+
+enum ReconnectTarget<'a> {
+    Rtc(&'a RtcSessionRecord),
     PipeWire,
 }
 
@@ -24,9 +30,24 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn can_reconnect(&self) -> bool {
-        !self.rtc_attach_pending
+        self.reconnect_target().is_some()
+    }
+
+    fn reconnect_target(&self) -> Option<ReconnectTarget<'_>> {
+        if self.rtc_attach_pending {
+            return None;
+        }
+        if !self.rtc_model.snapshot_ref().connected
+            && let Some(record) = self.last_rtc_session.as_ref()
+        {
+            Some(ReconnectTarget::Rtc(record))
+        } else if self.adapter.is_some()
             && self.client_model.snapshot().connection_status == ConnectionStatus::Disconnected
-            && (self.last_rtc_session.is_some() || self.adapter.is_some())
+        {
+            Some(ReconnectTarget::PipeWire)
+        } else {
+            None
+        }
     }
 
     pub(super) fn show_connection_dialog(&mut self, ui: &mut egui::Ui) {
@@ -117,11 +138,15 @@ impl PipeWireAoApp {
             self.disconnect();
             self.connection_dialog = None;
         } else if reconnect {
-            if let Some(record) = self.last_rtc_session.clone() {
-                self.select_rtc_session(record);
-            } else {
-                self.connect(ui.ctx());
-                self.connection_dialog = None;
+            match self.reconnect_target() {
+                Some(ReconnectTarget::Rtc(record)) => self.select_rtc_session(record.clone()),
+                Some(ReconnectTarget::PipeWire) => {
+                    let graph_remote = self.rtc_graph_remote.take();
+                    self.connect(ui.ctx());
+                    self.rtc_graph_remote = graph_remote;
+                    self.connection_dialog = None;
+                }
+                None => {}
             }
         } else if observe {
             self.disconnect_rtc();

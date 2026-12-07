@@ -525,6 +525,16 @@ pub struct RtcSnapshot {
     pub retired_outcomes: u64,
 }
 
+impl RtcSnapshot {
+    /// Find the outcome of this exact request, including the latest read when omitted from history.
+    pub fn request_outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
+        self.last
+            .iter()
+            .chain(self.history.iter().rev())
+            .find(|outcome| request_history::request(outcome) == request)
+    }
+}
+
 /// Deterministic RTC state model; only one request may be pending.
 mod model;
 pub use model::RtcModel;

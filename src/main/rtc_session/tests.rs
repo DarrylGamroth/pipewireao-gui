@@ -436,6 +436,232 @@ fn observation_disconnect_preserves_independent_selected_rtc_status() {
 }
 
 #[test]
+fn rtc_reverification_keeps_only_the_same_healthy_observer_and_fences_old_writes() {
+    use crate::rtc_adapter::RtcAdapter;
+    use pipewireao_gui::client::ConnectionStatus;
+
+    for changed in [None, Some("incarnation"), Some("remote"), Some("endpoint")] {
+        let (mut app, _) = ready_app();
+        let context = egui::Context::default();
+        let sockets = tempfile::tempdir().unwrap();
+        let remote = |name| sockets.path().join(name).display().to_string();
+        app.remote = remote("observed-remote");
+        let observer = std::mem::take(&mut app.client_model);
+        app.connect(&context);
+        app.client_model = observer;
+        app.rtc_graph_remote = Some(app.remote.clone());
+        let previous = app.rtc_selected_session.as_mut().unwrap();
+        previous.record.remote.clone_from(&app.remote);
+        app.last_rtc_session = Some(previous.record.clone());
+        let mut next = previous.clone();
+        next.query_token += 1;
+        match changed {
+            Some("incarnation") => next.record.incarnation += 1,
+            Some("remote") => next.record.remote = remote("replacement-remote"),
+            Some("endpoint") => next.object_serial += 1,
+            _ => {}
+        }
+
+        app.direct_engineering_access = true;
+        let generation = app.rtc_model.snapshot_ref().generation;
+        let (old_adapter, old_peer) = RtcAdapter::test_peer(generation);
+        app.rtc_session.active = Some(old_adapter);
+        app.process_rtc_actions(vec![RtcPanelAction::Command(RtcCommand::SessionStop)]);
+        let old_write = old_peer.take_request().expect("old attachment sent Stop");
+        app.apply_rtc_event(RtcEvent::ConnectionLost {
+            generation,
+            detail: "fixture control transport lost".into(),
+        });
+        let observer_generation = app.client_model.snapshot().connection_generation;
+        let observer_revision = app.client_model.snapshot().revision;
+        let (mut candidate, new_peer) = RtcAdapter::test_peer(generation + 1);
+        candidate.queue_test_selection(next.clone());
+        app.stage_rtc_selection(Ok(candidate), Some(next.record.clone()));
+        app.poll_rtc(&context);
+        app.connect_pending_session_graph(&context);
+
+        let status = new_peer
+            .take_request()
+            .expect("new attachment starts with Status");
+        assert_eq!(status.command, RtcCommand::Status);
+        assert_eq!(status.generation, generation + 1);
+        assert!(!app.rtc_model.snapshot_ref().fresh_status);
+        assert!(!app.graph_session_matches());
+        assert!(!app.direct_engineering_access);
+        let preserve = changed.is_none();
+        assert_eq!(app.adapter.is_some(), preserve, "{changed:?}");
+        if preserve {
+            assert_eq!(
+                app.client_model.snapshot().connection_generation,
+                observer_generation
+            );
+            assert_eq!(app.client_model.snapshot().revision, observer_revision);
+        } else {
+            assert!(app.rtc_graph_remote.is_none());
+            assert!(app.client_model.snapshot().nodes.is_empty());
+        }
+
+        app.apply_rtc_event(RtcEvent::Reply {
+            generation,
+            reply: RtcReply {
+                id: old_write.id.clone(),
+                accepted: Some(true),
+                session_id: Some(next.record.session_id.clone()),
+                state: Some(RtcState::Ready),
+                response: Ok((
+                    RtcOutcome::Completed,
+                    RtcResult::Session {
+                        state: RtcState::Ready,
+                    },
+                )),
+            },
+        });
+        assert_eq!(app.rtc_model.snapshot_ref().pending.as_ref(), Some(&status));
+        assert!(matches!(
+            app.rtc_model.snapshot_ref().request_outcome(&old_write),
+            Some(RtcLastOutcome::Unknown { .. })
+        ));
+        new_peer.send(RtcEvent::Reply {
+            generation: status.generation,
+            reply: RtcReply {
+                id: status.id,
+                accepted: Some(true),
+                session_id: Some(next.record.session_id.clone()),
+                state: Some(RtcState::Running),
+                response: Ok((
+                    RtcOutcome::Observed,
+                    RtcResult::Status {
+                        lifecycle_state: RtcState::Running,
+                        running: true,
+                        owned_nodes: 0,
+                        owned_links: 0,
+                        discarded_buffers: 0,
+                    },
+                )),
+            },
+        });
+        app.poll_rtc(&context);
+        app.connect_pending_session_graph(&context);
+        assert_eq!(
+            app.rtc_graph_remote.as_deref(),
+            Some(next.record.remote.as_str())
+        );
+        assert!(app.rtc_model.snapshot_ref().fresh_status);
+        assert!(app.adapter.is_some());
+        assert_eq!(app.graph_session_matches(), preserve);
+        if preserve {
+            assert_eq!(
+                app.client_model.snapshot().connection_status,
+                ConnectionStatus::Connected
+            );
+            assert_eq!(app.client_model.snapshot().revision, observer_revision);
+        } else {
+            assert_ne!(
+                app.client_model.snapshot().connection_generation,
+                observer_generation
+            );
+        }
+        let read = new_peer
+            .take_request()
+            .expect("fresh attachment reads its configured graph");
+        assert_eq!(
+            read.command,
+            RtcCommand::Properties {
+                graph: "fixture".into()
+            }
+        );
+        assert_eq!(read.generation, status.generation);
+        assert!(new_peer.take_request().is_none());
+    }
+}
+
+#[test]
+fn native_session_dispatch_requires_an_operator_gesture_in_the_verified_attachment() {
+    use crate::rtc_adapter::RtcAdapter;
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    use pipewireao_gui::view_panel::PanelContent;
+
+    let (mut app, _) = ready_app();
+    let render = |app: &mut PipeWireAoApp, click: bool| {
+        let mut ui = Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let mut actions = Vec::new();
+                app.rtc_panel.show_content(
+                    ui,
+                    app.rtc_model.snapshot_ref(),
+                    PanelContent::Display,
+                    &mut actions,
+                );
+                app.process_rtc_actions(actions);
+            });
+        if click {
+            ui.get_by_role_and_label(egui::accesskit::Role::Button, "Stop")
+                .click();
+        }
+        ui.run();
+    };
+    let (adapter, first) = RtcAdapter::test_peer(app.rtc_model.snapshot_ref().generation);
+    app.rtc_session.active = Some(adapter);
+    render(&mut app, false);
+    assert!(first.take_request().is_none());
+    render(&mut app, true);
+    assert_eq!(
+        first.take_request().unwrap().command,
+        RtcCommand::SessionStop
+    );
+    assert!(first.take_request().is_none());
+
+    app.disconnect_rtc();
+    let generation = app.rtc_model.connect();
+    let (adapter, replacement) = RtcAdapter::test_peer(generation);
+    app.rtc_session.active = Some(adapter);
+    app.process_rtc_actions(vec![RtcPanelAction::Command(RtcCommand::SessionStop)]);
+    assert!(
+        replacement.take_request().is_none(),
+        "fresh Status is required"
+    );
+    app.submit_rtc_observation(RtcCommand::Status);
+    let status = replacement.take_request().unwrap();
+    assert_eq!(status.command, RtcCommand::Status);
+    replacement.send(RtcEvent::Reply {
+        generation,
+        reply: RtcReply {
+            id: status.id,
+            accepted: Some(true),
+            session_id: Some("session-b".into()),
+            state: Some(RtcState::Running),
+            response: Ok((
+                RtcOutcome::Observed,
+                RtcResult::Status {
+                    lifecycle_state: RtcState::Running,
+                    running: true,
+                    owned_nodes: 0,
+                    owned_links: 0,
+                    discarded_buffers: 0,
+                },
+            )),
+        },
+    });
+    for event in app.rtc_session.poll(generation) {
+        app.apply_rtc_event(event);
+    }
+    assert!(app.rtc_model.snapshot_ref().fresh_status);
+    app.submit_rtc_observation(RtcCommand::SessionStop);
+    render(&mut app, false);
+    assert!(
+        replacement.take_request().is_none(),
+        "observing and reconnecting never replay Stop"
+    );
+    render(&mut app, true);
+    let request = replacement.take_request().unwrap();
+    assert_eq!(request.command, RtcCommand::SessionStop);
+    assert_eq!(request.session_id.as_deref(), Some("session-b"));
+    assert!(replacement.take_request().is_none());
+}
+
+#[test]
 fn open_transaction_reveals_workspace_without_contacting_rtc() {
     let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
     app.enable_tiles_preview();

@@ -32,6 +32,40 @@ fn fresh_direct_session_status_establishes_exact_identity_and_lifecycle() {
 }
 
 #[test]
+fn request_outcome_uses_exact_request_and_falls_back_to_history() {
+    let mut model = RtcModel::new();
+    let generation = model.connect();
+    let retained = model.request(RtcCommand::Status).unwrap();
+    model.apply(status(retained.id.clone(), generation, "runner"));
+    let latest = model.request_observation(RtcCommand::Status).unwrap();
+    model.apply(status(latest.id.clone(), generation, "runner"));
+
+    let snapshot = model.snapshot_ref();
+    assert_eq!(snapshot.request_outcome(&retained), snapshot.history.last());
+    assert_eq!(snapshot.request_outcome(&latest), snapshot.last.as_ref());
+    for different in [
+        RtcRequest {
+            generation: generation + 1,
+            ..latest.clone()
+        },
+        RtcRequest {
+            session_id: Some("another".into()),
+            ..latest.clone()
+        },
+        RtcRequest {
+            command: RtcCommand::Groups,
+            ..latest.clone()
+        },
+        RtcRequest {
+            id: "another".into(),
+            ..latest
+        },
+    ] {
+        assert!(snapshot.request_outcome(&different).is_none());
+    }
+}
+
+#[test]
 fn native_rejection_preserves_observations_and_failed_mutation_requires_refresh() {
     let mut model = RtcModel::new();
     let generation = model.connect();

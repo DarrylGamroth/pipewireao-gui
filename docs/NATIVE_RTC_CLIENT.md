@@ -7,8 +7,11 @@ session discovery, request, completion and readback contracts.
 ## Listing, selection and controls
 
 A discovery entry describes a candidate. Before submitting a write, the GUI
-verifies the exact session on its native endpoint and requires an explicit
-operator opt-in. Connection generations prevent cached node IDs and replies
+verifies the exact session on its native endpoint. Choosing a lifecycle or loop
+action, applying a mirror edit, or submitting a staged transaction authorizes
+that operation in the desktop and terminal clients. Attaching, editing a draft,
+and background polling do not authorize writes. A deferred action expires on
+loss of verification. Connection generations prevent cached node IDs and replies
 from being rebound to a replacement session. Timeout and disconnect preserve
 unknown mutation outcomes. Completion and readback are correlated to the
 original request and session.

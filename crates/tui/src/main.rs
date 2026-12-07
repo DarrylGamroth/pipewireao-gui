@@ -133,7 +133,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     {
                         break;
                     }
-                    if app.key(key.code) {
+                    if app.key_event(key) {
                         break;
                     }
                     redraw = true;
