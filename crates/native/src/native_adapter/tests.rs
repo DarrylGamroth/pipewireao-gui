@@ -457,29 +457,96 @@ fn observations_match_fixture(snapshot: &ClientSnapshot, width: u32, height: u32
             .is_some_and(|frame| [frame.rows, frame.columns] == [width, height])
 }
 
+fn prepare_fixture_observations(
+    snapshot: &ClientSnapshot,
+    panels: &mut [ViewPanel; 3],
+    intents: &mut Vec<ClientIntent>,
+) -> bool {
+    intents.clear();
+    if snapshot.connection_status != ConnectionStatus::Connected {
+        return false;
+    }
+    // A registry global can identify a node before NodeInfo supplies its media name.
+    for panel in panels.iter_mut() {
+        panel.update(snapshot);
+        panel.request_observations(intents);
+    }
+    intents.len() == panels.len()
+        && intents
+            .iter()
+            .all(|intent| matches!(intent, ClientIntent::RequestObservation { .. }))
+}
+
+#[test]
+fn fixture_waits_for_ndarray_source_metadata() {
+    let video = NodeIdentity {
+        connection_generation: ConnectionGeneration(1),
+        object_id: 39,
+        object_serial: Some(40),
+    };
+    let ndarray = NodeIdentity {
+        object_id: 43,
+        object_serial: Some(44),
+        ..video
+    };
+    let mut snapshot = ClientSnapshot::default();
+    snapshot.connection_status = ConnectionStatus::Connected;
+    snapshot.nodes = vec![
+        NodeSnapshot {
+            identity: Some(video),
+            name: VIDEO_NODE.into(),
+            media_class: "Video/Source".into(),
+            media_name: VIDEO_MEDIA_NAME.into(),
+            ..Default::default()
+        },
+        NodeSnapshot {
+            identity: Some(ndarray),
+            name: NDARRAY_NODE.into(),
+            media_class: "Data/Source".into(),
+            ..Default::default()
+        },
+    ];
+    let mut panels = [
+        video_panel("video-a"),
+        video_panel("video-b"),
+        ndarray_panel("matrix"),
+    ];
+    let mut intents = Vec::new();
+    assert!(!prepare_fixture_observations(
+        &snapshot,
+        &mut panels,
+        &mut intents
+    ));
+
+    snapshot.nodes[1].media_name = NDARRAY_MEDIA_NAME.into();
+    assert!(prepare_fixture_observations(
+        &snapshot,
+        &mut panels,
+        &mut intents
+    ));
+    assert!(matches!(
+        intents.as_slice(),
+        [
+            ClientIntent::RequestObservation { source: first, kind: ObservationKind::Video, .. },
+            ClientIntent::RequestObservation { source: second, kind: ObservationKind::Video, .. },
+            ClientIntent::RequestObservation { source: matrix, kind: ObservationKind::NdArray, .. },
+        ] if *first == video && *second == video && *matrix == ndarray
+    ));
+}
+
 fn establish_observations(
     adapter: &mut NativeAdapter,
     model: &mut ClientModel,
     panels: &mut [ViewPanel; 3],
     dimensions: (u32, u32),
 ) -> Result<(), String> {
+    let mut intents = Vec::new();
     wait_for_snapshot(
         adapter,
         model,
-        "the fixture observation nodes",
-        |snapshot| {
-            snapshot.connection_status == ConnectionStatus::Connected
-                && node_identity(snapshot, VIDEO_NODE).is_some()
-                && node_identity(snapshot, NDARRAY_NODE).is_some()
-        },
+        "the fixture observation bindings",
+        |snapshot| prepare_fixture_observations(snapshot, panels, &mut intents),
     )?;
-    for panel in &mut *panels {
-        panel.update(model.snapshot());
-    }
-    let mut intents = Vec::new();
-    for panel in &*panels {
-        panel.request_observations(&mut intents);
-    }
     process_intents(adapter, model, intents);
     wait_for_snapshot(
         adapter,
