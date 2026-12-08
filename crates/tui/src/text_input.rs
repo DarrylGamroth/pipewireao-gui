@@ -94,15 +94,20 @@ impl TextInput {
             return;
         }
         let prefix = Line::raw(label);
-        let label_width = prefix.width().min(usize::from(area.width / 2)) as u16;
-        frame.render_widget(
-            prefix,
-            Rect {
-                width: label_width,
-                ..area
-            },
-        );
-        let field = Rect::new(area.x + label_width, area.y, area.width - label_width, 1);
+        // Keep a short value editable while letting the prompt use spare columns.
+        let min_field_width = area.width.div_ceil(2).min(8);
+        let label_width = prefix
+            .width()
+            .min(usize::from(area.width - min_field_width)) as u16;
+        let mut prompt = Rect::new(area.x, area.y, label_width, 1);
+        let field = Rect::new(prompt.right(), area.y, area.width - label_width, 1);
+        if prefix.width() > usize::from(label_width) {
+            prompt.width = label_width.saturating_sub(2);
+            if label_width >= 2 {
+                frame.render_widget("… ", Rect::new(prompt.right(), area.y, 2, 1));
+            }
+        }
+        frame.render_widget(prefix, prompt);
         let text = Line::raw(self.text()).style(if self.selected {
             style.reversed()
         } else {
@@ -118,6 +123,46 @@ impl TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amplitude_prompt_leaves_space_between_its_unit_and_the_editable_value() {
+        use ratatui::{Terminal, backend::TestBackend, layout::Position};
+
+        let mut input = TextInput::from("0");
+        input.select_all();
+        let mut terminal = Terminal::new(TestBackend::new(36, 1)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, input: &TextInput, width| {
+            terminal
+                .draw(|frame| {
+                    input.draw(
+                        frame,
+                        Rect::new(1, 0, width, 1),
+                        "Amplitude (nm OPD)  ",
+                        Style::new(),
+                    );
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+
+        assert!(draw(&mut terminal, &input, 34).starts_with(" Amplitude (nm OPD)  0"));
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(22, 0)
+        );
+        assert!(input.key(KeyCode::Char('5'), 20));
+        assert!(draw(&mut terminal, &input, 34).starts_with(" Amplitude (nm OPD)  5"));
+        assert!(draw(&mut terminal, &input, 12).starts_with(" Ampl… 5"));
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(8, 0));
+        draw(&mut terminal, &input, 1);
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(1, 0));
+    }
 
     #[test]
     fn edits_in_place_and_replaces_prefilled_text_on_utf8_boundaries() {
