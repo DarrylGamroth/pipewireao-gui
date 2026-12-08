@@ -55,7 +55,13 @@ def run(page, url):
     assert ax_property(ax_node(cdp, 'dialog', 'Connection'), 'modal') is True
     expect(connect).to_have_count(0)
     expect(page.get_by_role('navigation', name='Workspace')).to_have_count(0)
-    expect(dialog.get_by_role('button', name='Connect', exact=True)).to_be_focused()
+    confirm = dialog.get_by_role('button', name='Connect', exact=True)
+    cancel = dialog.get_by_role('button', name='Cancel', exact=True)
+    expect(confirm).to_be_focused()
+    page.keyboard.press('Shift+Tab')
+    expect(cancel).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(confirm).to_be_focused()
     token_details = dialog.get_by_role('button', name='Bridge token (if required)', exact=True)
     assert ax_property(ax_node(cdp, 'button', 'Bridge token (if required)'), 'expanded') is False
     token_details.press('Space')
@@ -73,12 +79,14 @@ def run(page, url):
     fixture_token = 'a' + fixture_token
     expect(token).to_have_value(fixture_token)
 
+    clear_token = dialog.get_by_role('button', name='Clear token', exact=True)
+    expect(clear_token).to_be_visible()
     # An Enter intended for the text edit must never activate the next button
     # if a browser frame is delayed while the user tabs away.
     page.evaluate('window.deferUiFrame = true')
     page.keyboard.press('Enter')
     page.keyboard.press('Tab')
-    expect(dialog.get_by_role('button', name='Cancel', exact=True)).to_be_focused()
+    expect(clear_token).to_be_focused()
     page.evaluate('''async () => {
         window.deferUiFrame = false;
         await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -87,6 +95,44 @@ def run(page, url):
     page.keyboard.press('Escape')
     expect(dialog).to_have_count(0)
     expect(connect).to_be_focused()
+
+    # This local setting exercises native numeric commits without sending any writes.
+    preferences = button('Preferences')
+    preferences.press('Enter')
+    rate = button('30 Hz')
+    expect(rate).to_be_visible()
+    page.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    rate.press('Enter')
+    number = page.get_by_role('spinbutton', name='ms', exact=True)
+    expect(number).to_be_visible()
+    number.press('ControlOrMeta+a')
+    page.keyboard.type('80')
+    expect(number).to_have_value('80')
+    # Click the workstation canvas outside the popup, without choosing a preset.
+    viewport = page.viewport_size
+    assert viewport is not None
+    page.mouse.click(viewport['width'] / 2, viewport['height'] - 40)
+    expect(number).to_have_count(0)
+    preferences.press('Enter')
+    custom_rate = button('80 ms')
+    expect(custom_rate).to_be_visible()
+    page.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    custom_rate.press('Enter')
+
+    number.press('ControlOrMeta+a')
+    page.keyboard.type('90')
+    expect(number).to_have_value('90')
+    page.evaluate('window.deferUiFrame = true')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Tab')
+    expect(number).not_to_be_focused()
+    page.evaluate('''async () => {
+        window.deferUiFrame = false;
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    }''')
+    expect(button('80 ms')).to_be_visible()
+    expect(button('90 ms')).to_have_count(0)
+    page.keyboard.press('Escape')
 
     connect.press('Enter')
     dialog.get_by_role('button', name='Connect', exact=True).press('Enter')
@@ -137,8 +183,26 @@ def run(page, url):
     assert ax_property(ax_node(cdp, 'dialog', 'Panel help'), 'modal') is True
     close = help_dialog.get_by_role('button', name='Close', exact=True)
     expect(close).to_be_focused()
+    # The modal can receive DOM focus during its sizing pass.
+    page.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
     close.press('Enter')
     expect(help_dialog).to_have_count(0, timeout=15000)
+    connection.press('Enter')
+    dialog.get_by_role('button', name='Disconnect', exact=True).press('Enter')
+    connect.press('Enter')
+    if token_details.get_attribute('aria-expanded') != 'true':
+        token_details.press('Space')
+    clear = dialog.get_by_role('button', name='Clear token', exact=True)
+    expect(clear).to_be_visible()
+    clear.press('Enter')
+    expect(clear).to_have_count(0)
+    expect(token).to_have_value('')
+    authorization.clear()
+    confirm.press('Enter')
+    expect(connection).to_be_visible(timeout=15000)
+    connection.press('Enter')
+    expect(select).to_be_enabled(timeout=15000)
+    assert authorization and all(value is None for value in authorization)
     assert fixture.writes == [], fixture.writes
 
 

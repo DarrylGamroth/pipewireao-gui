@@ -69,4 +69,32 @@ Used real pointer and keyboard input in Chromium at 1440×900, 900×650 and 800�
 
 A new general workspace starts on Session when no authored display has initial focus. Saved layouts retain their selected panel. Transaction and Event log reclaim the empty Settings shelf and preserve the operator's preference for the next panel. The GUI labels application-wide settings **Preferences**. Human task timings and screen-reader coverage of every instrument-specific control remain open evaluation questions.
 
-The native coverage run reached **90.62% line coverage** (78,632 of 86,770 lines) with the workspace tests, private-core lifecycle checks and browser streams. Native and WASM Clippy passed. The Chromium checks covered screen-reader semantics, pointer and keyboard layout placement, named save/restore, reconnect and transaction receipts. The live CPU browser and TUI observed a 242×240 detector, four pupil fluxes, 97 woofer commands, 2,304 tweeter commands and two tip/tilt coefficients.
+The initial native coverage run reached **90.62% line coverage** (78,632 of 86,770 lines) with the workspace tests, private-core lifecycle checks and browser streams. Native and WASM Clippy passed. The Chromium checks covered screen-reader semantics, pointer and keyboard layout placement, named save/restore, reconnect and transaction receipts. The live CPU browser and TUI observed a 242×240 detector, four pupil fluxes, 97 woofer commands, 2,304 tweeter commands and two tip/tilt coefficients.
+
+### Follow-up regression checks
+
+Chromium exercised the browser client against an isolated bridge fixture. Clicking the canvas committed an edited display period. Escape followed by Tab restored the accepted value. Tab and Shift+Tab kept focus inside the Connection dialog. Clearing a retained token removed the authorization header from the next connection.
+
+The reconnect fixture exercised both a short interruption and a bridge restart that retired the selected attachment. After the restart the picker waited for a fresh selection. In the previous build a late configuration reply opened a new observer after Cancel. The same test now verifies that both temporary attachments are released and the current RTC stays attached. Separate transaction tests checked acknowledged, rejected and unknown outcomes across a disconnect.
+
+Accepting the displayed mirror limit preserved the original native value in both editors. The GUI test used 0.01049 µm OPD and the TUI test used 1.234567 µm OPD. Plot tests checked custom and automatic X–Y ranges, hidden series, published units and the viewport after changing units on equal-scale axes.
+
+The follow-up native coverage run passed at **90.63%** (78,700 of 86,837 lines). It exercised all 105 changed native lines counted by LCOV. Native and WASM Clippy passed. Browser checks used synthetic RTC endpoints and a private PipeWire core for the live module tests.
+
+### X–Y chart range after changing source
+
+In the regression fixture, turning off Autoscale after a source switch applied
+the original source’s X and Y limits of ±1,000 and ±2,000. The same operation
+now gives ±0.012 and ±0.017 from the visible samples of the selected source.
+Older samples outside the time window do not affect the result.
+
+Save-and-restore tests cover a range locked before the first sample, limits
+entered by hand, and older layouts that inherited configured limits. Channel
+tests verify that limits follow named signals when their published order
+changes and that selecting a different axis pair clears the previous limits.
+
+On the usability review branch at `69ef165` with the working changes, all
+63 shared chart tests and 11 TUI measurement tests passed. The native
+workspace coverage run passed at **90.66%** (78,762 of 86,875 lines),
+including 66 of the 69 instrumented lines changed by this chart fix.
+Workspace Clippy, the shared WASM check and the browser release build passed.

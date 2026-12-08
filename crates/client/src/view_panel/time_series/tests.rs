@@ -1331,6 +1331,9 @@ fn xy_chart_pairs_owned_values_and_uses_bounded_trail_and_latest_marker() {
 fn xy_source_override_uses_raw_pair_and_restores_configured_units_and_period() {
     let mut spec = xy_spec();
     spec.sample_period_seconds = Some(0.002);
+    let configured_axes = spec.xy_axes.as_mut().unwrap();
+    configured_axes.x_range = Some([-1.0, 1.0]);
+    configured_axes.y_range = Some([-1.0, 1.0]);
     let mut panel = TimeSeriesPanel::new(&spec);
     let snapshot = snapshot(frame(1, 0, 0));
     let criteria = SourceMatchCriteria::from_node(&snapshot.nodes[0]);
@@ -1339,10 +1342,83 @@ fn xy_source_override_uses_raw_pair_and_restores_configured_units_and_period() {
     assert_eq!([axes.x_index, axes.y_index], [0, 1]);
     assert_eq!(axes.x_units, "raw value");
     assert_eq!(panel.channels(&spec).len(), 2);
+    let mut axes = axes.clone();
+    axes.x_units = "V".into();
+    axes.y_units = "V".into();
+    assert!(panel.set_xy_axes(&spec, axes));
+    panel.history.back_mut().unwrap().values = vec![0.012, 0.017];
+    assert!(panel.xy_range(&spec).is_none());
+    let MeasurementAxes::Xy { x_unit, .. } = panel.measurement_plot(&spec).unwrap().axes else {
+        panic!("expected an X–Y plot");
+    };
+    assert_eq!(x_unit.label(), "mV");
     panel.select_source(None, &spec, &snapshot);
     assert!(panel.presentation.xy_axes.is_none());
     assert_eq!(panel.channels(&spec), spec.channels);
+    assert_eq!(panel.xy_range(&spec), Some([[-1., 1.]; 2]));
     assert_eq!(spec.xy_axes.unwrap().x_units, "pixel");
+}
+
+#[test]
+fn xy_lock_uses_the_selected_sources_visible_samples_and_survives_restore() {
+    let mut spec = xy_spec();
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_range = Some([-1000., 1000.]);
+    axes.y_range = Some([-2000., 2000.]);
+    let mut panel = TimeSeriesPanel::new(&spec);
+    let mut current = snapshot(frame(1, 0, 0));
+    current.nodes[0].name = "alternate measurement source".into();
+    let criteria = SourceMatchCriteria::from_node(&current.nodes[0]);
+    panel.select_source(Some(criteria), &spec, &current);
+    // Keep an older, larger sample outside the visible time window.
+    panel.history.back_mut().unwrap().values = vec![100., 200.];
+    panel.history.push_back(Measurement {
+        elapsed_seconds: 30.,
+        values: vec![-0.012, 0.017],
+    });
+    let mut controls = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    controls.activate(ChartSetting::Autoscale);
+    let captured = [[-0.012, 0.012], [-0.017, 0.017]];
+    assert_eq!(controls.range(), Some(captured));
+    let mut saved = panel.presentation();
+    let mut restored = TimeSeriesPanel::new(&spec);
+    assert!(restored.restore(&saved, &spec));
+    assert_eq!(restored.xy_range(&spec), Some(captured));
+
+    // Older layouts could save "fixed" for an alternate source without its bounds.
+    saved.xy_range = None;
+    assert!(restored.restore(&saved, &spec));
+    assert!(restored.presentation().xy_range.is_none());
+    assert_eq!(restored.presentation().xy_auto_scale, Some(false));
+    assert_eq!(
+        restored.presentation().selected_source,
+        saved.selected_source
+    );
+    let mut controls = ChartSettings {
+        panel: &mut restored,
+        spec: &spec,
+    };
+    assert_eq!(controls.toggle_state(ChartSetting::Autoscale), Some(false));
+    controls.activate(ChartSetting::CenterOnZero);
+    assert!(restored.presentation().xy_range.is_none());
+    restored.update(&current, &spec);
+    let first_sample = [[-1.25, 1.25], [-0.5, 0.5]];
+    assert_eq!(restored.xy_range(&spec), Some(first_sample));
+
+    // An explicit range entered while waiting takes precedence over the first sample.
+    assert!(restored.restore(&saved, &spec));
+    assert!(restored.set_xy_range(captured));
+    restored.update(&current, &spec);
+    assert_eq!(restored.xy_range(&spec), Some(captured));
+
+    restored.select_source(None, &spec, &current);
+    assert_eq!(
+        restored.xy_range(&spec),
+        Some([[-1000., 1000.], [-2000., 2000.]])
+    );
 }
 
 #[test]
@@ -1630,6 +1706,92 @@ fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label(
 }
 
 #[test]
+fn legend_hidden_series_do_not_set_plot_units() {
+    let (mut spec, mut panel, details) = interaction_fixture();
+    spec.units = "V".into();
+    for point in &mut panel.history {
+        point.values = vec![0.012, 9000.0];
+    }
+    let context = egui::Context::default();
+    let id = egui::Id::unique("legend-hidden-prefix");
+    let key = id.with("measurement-series");
+    interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let mut memory = egui_plot::PlotMemory::load(&context, key).unwrap();
+    memory.hidden_items.insert(egui_plot::ItemId::new(1_usize));
+    memory.store(&context, key);
+
+    let output = interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let label = format!("{} (mV)", spec.y_axis_title);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+    }));
+}
+
+#[test]
+fn xy_prefix_uses_fixed_override_then_autoscaled_samples() {
+    let mut spec = xy_spec();
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_units = "m OPD".into();
+    axes.y_units = "m OPD".into();
+    axes.x_range = Some([-1.0, 1.0]);
+    axes.y_range = Some([-1.0, 1.0]);
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.history.push_back(Measurement {
+        elapsed_seconds: 0.0,
+        values: vec![8e-7, -8e-7],
+    });
+    let unit = |panel: &TimeSeriesPanel| {
+        let MeasurementAxes::Xy { x_unit, .. } = panel.measurement_plot(&spec).unwrap().axes else {
+            panic!("expected an X–Y plot");
+        };
+        x_unit.label().to_owned()
+    };
+    assert_eq!(unit(&panel), "m OPD");
+
+    let custom_bounds = [[-1e-9, 1e-9]; 2];
+    assert!(panel.set_xy_range(custom_bounds));
+    assert_eq!(unit(&panel), "nm OPD");
+    assert_eq!(panel.xy_range(&spec), Some(custom_bounds));
+    panel.set_xy_autoscale(&spec, true);
+    assert_eq!(unit(&panel), "µm OPD");
+}
+
+#[test]
+fn editing_xy_units_resets_viewport_when_coordinates_change() {
+    let (mut spec, mut panel, details) = interaction_fixture();
+    spec.xy_axes = xy_spec().xy_axes;
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_units = "m".into();
+    axes.y_units = "m".into();
+    let mut axes = axes.clone();
+    let context = egui::Context::default();
+    let id = egui::Id::unique("xy-unit-viewport");
+    let key = id.with("measurement-xy");
+    for _ in 0..3 {
+        interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    }
+    let mut memory = egui_plot::PlotMemory::load(&context, key).unwrap();
+    memory.auto_bounds = false.into();
+    memory.set_bounds(egui_plot::PlotBounds::from_min_max([3., 4.], [5., 6.]));
+    memory.store(&context, key);
+
+    axes.x_axis_title = "New X title".into();
+    assert!(panel.set_xy_axes(&spec, axes.clone()));
+    interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let memory = egui_plot::PlotMemory::load(&context, key).unwrap();
+    assert!(!memory.auto_bounds.x);
+
+    axes.x_units = "nm".into();
+    assert!(panel.set_xy_axes(&spec, axes));
+    interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let memory = egui_plot::PlotMemory::load(&context, key).unwrap();
+    assert!(memory.auto_bounds.x);
+    assert!(memory.bounds().min()[0] <= 2e-9);
+    assert!(memory.bounds().max()[0] >= 7e-9);
+    assert_eq!(panel.history.len(), 3);
+}
+
+#[test]
 fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
     for equal in [false, true] {
         let mut spec = xy_spec();
@@ -1712,7 +1874,7 @@ fn xy_range_configuration_requires_both_finite_ordered_min_max_pairs() {
         panic!()
     };
     assert_eq!(
-        configured_xy_range(spec),
+        TimeSeriesPanel::new(spec).xy_range(spec),
         Some([[-1e-6, 1e-6], [-2e-6, 2e-6]])
     );
     for changed in [

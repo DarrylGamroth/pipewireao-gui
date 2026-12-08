@@ -197,6 +197,28 @@ impl TimeSeriesPanel {
                 .to_owned();
             xy_names = Some(names);
         }
+        if let Some(next) = &axes {
+            let changed = if let Some(previous) = &self.presentation.xy_channels {
+                Some(previous) != xy_names.as_ref()
+            } else {
+                self.axes(spec).is_some_and(|previous| {
+                    previous.x_index != next.x_index || previous.y_index != next.y_index
+                })
+            };
+            if changed {
+                if self.presentation.xy_channels.is_some() || self.presentation.xy_range.is_some() {
+                    self.presentation.xy_range = None;
+                    self.presentation.xy_auto_scale = Some(true);
+                }
+            } else if self.presentation.xy_range.is_none()
+                && (self.presentation.xy_channels.is_none()
+                    || self.presentation.xy_auto_scale.is_none())
+            {
+                // Bind positional defaults on first resolution or when restoring a
+                // layout that inherited them. An explicit range lock waits for data.
+                self.presentation.xy_range = self.configured_xy_range_for(spec, next);
+            }
+        }
         self.resolved_channels = channels;
         self.presentation
             .selected_channels

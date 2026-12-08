@@ -577,9 +577,16 @@ impl View {
                 element.set_attribute("step", &step)?;
                 if let (Some(input), Some(number)) =
                     (element.dyn_ref::<HtmlInputElement>(), self.number)
-                    && input.value_as_number() != number
                 {
-                    input.set_value_as_number(number);
+                    if self.kind == Kind::Input("number") {
+                        let accepted = number.to_string();
+                        if input.default_value() != accepted {
+                            input.set_default_value(&accepted);
+                            input.set_value(&accepted);
+                        }
+                    } else if input.value_as_number() != number {
+                        input.set_value_as_number(number);
+                    }
                 }
                 attr(element, "readonly", (!self.editable).then_some(""))?;
             }

@@ -538,6 +538,48 @@ fn terminal_displays_metre_opd_mirror_in_metric_units_and_edits_in_native_metres
     }
 }
 
+#[test]
+fn terminal_editable_mirror_limit_preserves_native_value() {
+    use crossterm::event::KeyCode;
+
+    let mut mirrors = mirror_fixture_with_demanded(
+        2,
+        2,
+        "[[2, 2], [2, 1], [1, 1]]",
+        "",
+        ("m OPD", ACTUATOR_COMMAND_OPD_M_V1),
+    );
+    let (mut model, [demanded, _]) = model();
+    let native_limit = 1.234567e-6_f32;
+    apply_intents(&mut mirrors, &mut model, true);
+    publish(
+        &mut model,
+        demanded,
+        ACTUATOR_COMMAND_OPD_M_V1,
+        1,
+        [native_limit; 3],
+    );
+    apply_intents(&mut mirrors, &mut model, true);
+    mirrors.toggle_settings();
+    use_setting(&mut mirrors, "Range");
+    assert_eq!(
+        mirrors.display(0).presentation.symmetric_limit,
+        Some(native_limit)
+    );
+
+    use_setting(&mut mirrors, "Display limit (µm OPD)");
+    // A trailing zero changes the input text without changing its numeric value.
+    setting_keys(
+        &mut mirrors,
+        [KeyCode::End, KeyCode::Char('0'), KeyCode::Enter],
+    );
+    assert!(mirrors.settings.as_ref().unwrap().input_mode().is_none());
+    assert_eq!(
+        mirrors.display(0).presentation.symmetric_limit,
+        Some(native_limit)
+    );
+}
+
 fn setting_keys(mirrors: &mut Mirrors, keys: impl IntoIterator<Item = crossterm::event::KeyCode>) {
     let (settings, view, display) = mirrors.settings_parts().unwrap();
     let rtc = pipewireao_gui::rtc::RtcSnapshot::default();

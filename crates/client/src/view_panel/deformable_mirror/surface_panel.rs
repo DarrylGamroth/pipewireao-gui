@@ -939,8 +939,8 @@ impl SurfacePanel {
                                 )
                                 .speed(speed)
                                 .update_while_editing(false)
-                                .custom_formatter(|value, _| {
-                                    crate::array_display::format_level(value)
+                                .custom_formatter(move |value, _| {
+                                    unit.format_f32(unit.to_native(value) as f32)
                                 })
                                 .prefix("±")
                                 .suffix(format!(" {}", unit.label())),
@@ -1597,6 +1597,50 @@ mod tests {
         let _ = frame(&context, &mut panel, &data, PanelContent::Settings, vec![]);
         assert_eq!(panel.presentation.symmetric_limit, Some(1.2e-6));
         assert_eq!(data.values, [8e-7; 3]);
+    }
+
+    #[test]
+    fn accepting_custom_display_limit_preserves_native_value() {
+        let context = egui::Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let mut data = live_data();
+        data.binding.units = "m OPD".into();
+        data.binding.limiter = Some(
+            crate::operator_view::NativeDeformableMirrorLimiter::Amplitude {
+                lower: vec![-2e-6; 3],
+                upper: vec![2e-6; 3],
+            },
+        );
+        let mut panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
+        let native_limit = 1.049e-8_f32;
+        panel.presentation.symmetric_limit = Some(native_limit);
+        let output = frame(&context, &mut panel, &data, PanelContent::Settings, vec![]);
+        let output = click(&context, &mut panel, &data, &output, "Colour scale");
+        let text = ["0.01049", "0.01"]
+            .into_iter()
+            .find(|text| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| text_position(&shape.shape, text).is_some())
+            })
+            .expect("display limit is visible");
+        let _ = click(&context, &mut panel, &data, &output, text);
+        let _ = frame(
+            &context,
+            &mut panel,
+            &data,
+            PanelContent::Settings,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = frame(&context, &mut panel, &data, PanelContent::Settings, vec![]);
+        assert_eq!(panel.presentation.symmetric_limit, Some(native_limit));
     }
 
     #[test]

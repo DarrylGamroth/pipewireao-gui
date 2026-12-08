@@ -47,7 +47,21 @@ impl TimeSeriesPanel {
         let channels = self.channels(spec);
         let (time_axis, x_unit) = self.time_display_axis(spec, time_bounds);
         let (_, y_axis) = self.time_labels(spec);
-        let y_unit = self.time_value_unit(spec, start);
+        let selected_channels = &self.presentation.selected_channels;
+        let visible_channels = if hidden.is_empty() {
+            Cow::Borrowed(selected_channels.as_slice())
+        } else {
+            Cow::Owned(
+                selected_channels
+                    .iter()
+                    .enumerate()
+                    .map(|(index, selected)| {
+                        *selected && !hidden.contains(&egui_plot::ItemId::new(index))
+                    })
+                    .collect(),
+            )
+        };
+        let y_unit = self.time_value_unit(spec, start, &visible_channels);
         plot.legend(egui_plot::Legend::default().grouping(egui_plot::LegendGrouping::ById))
             .allow_scroll(false)
             .show_crosshair(false)
@@ -66,9 +80,7 @@ impl TimeSeriesPanel {
                 let elapsed = hover_value(x_unit.to_display(point.elapsed_seconds));
                 let mut lines = vec![format!("{time_axis}: {elapsed}")];
                 for (index, channel) in channels.iter().enumerate() {
-                    if self.presentation.selected_channels[index]
-                        && !hidden.contains(&egui_plot::ItemId::new(index))
-                    {
+                    if visible_channels[index] {
                         let (value, units) = if y_unit.label() == "mixed units" {
                             (point.values[index], self.channel_units(channel.index, spec))
                         } else {
@@ -99,7 +111,7 @@ impl TimeSeriesPanel {
                     .flatten()
                     .and_then(|position| self.nearest_measurement(position.x, start));
                 for (index, channel) in channels.iter().enumerate() {
-                    if self.presentation.selected_channels[index] {
+                    if selected_channels[index] {
                         let color = egui::Color32::from(egui::ecolor::Hsva::new(
                             (index as f32 * 0.618_034).fract(),
                             0.7,
@@ -116,9 +128,7 @@ impl TimeSeriesPanel {
                                 .color(color)
                                 .allow_hover(false),
                         );
-                        if let Some(point) =
-                            cursor.filter(|_| !hidden.contains(&egui_plot::ItemId::new(index)))
-                        {
+                        if let Some(point) = cursor.filter(|_| visible_channels[index]) {
                             plot.points(
                                 egui_plot::Points::new(
                                     "",
@@ -132,11 +142,8 @@ impl TimeSeriesPanel {
                         }
                     }
                 }
-                if self.presentation.selected_channels.iter().enumerate().any(
-                    |(index, selected)| {
-                        *selected && !hidden.contains(&egui_plot::ItemId::new(index))
-                    },
-                ) && let Some(point) = cursor
+                if visible_channels.contains(&true)
+                    && let Some(point) = cursor
                 {
                     plot.vline(egui_plot::VLine::new("", point.elapsed_seconds).allow_hover(false));
                 }
@@ -161,7 +168,7 @@ impl TimeSeriesPanel {
         let fixed_range = self.xy_range(spec);
         let reset_plot = std::mem::take(&mut self.reset_plot);
         let [x_unit, y_unit] = self.xy_display_units(spec, axes, fixed_range);
-        let equal_axes_aspect = self.equal_axes_aspect(axes, [x_unit, y_unit]);
+        let equal_axes_aspect = self.equal_axes_aspect(axes);
         // For equal axes with different input prefixes, draw X in Y's input unit.
         // egui_plot uses an absolute tolerance when comparing data aspect ratios.
         let x_aspect = equal_axes_aspect.unwrap_or(1.0);

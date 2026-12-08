@@ -265,6 +265,19 @@ fn source_titles_and_units_override_configured_labels_without_converting_values(
         panel.presentation().channel_names,
         Some(vec!["first_value".into(), "second_value".into()])
     );
+    for (visible, expected) in [
+        ([true, true], "mixed units"),
+        ([true, false], "source count"),
+        ([false, true], "units not published"),
+        ([false, false], "mixed units"),
+    ] {
+        panel.presentation.selected_channels = visible.to_vec();
+        let MeasurementAxes::Time { y_unit, .. } = panel.measurement_plot(&spec).unwrap().axes
+        else {
+            panic!("expected a time-series plot");
+        };
+        assert_eq!(y_unit.label(), expected);
+    }
 }
 
 #[test]
@@ -489,13 +502,19 @@ fn exploratory_partial_catalog_initializes_from_published_channels() {
             .collect(),
     ));
     let mut panel = TimeSeriesPanel::new(&spec);
+    let mut waiting = snapshot.clone();
+    waiting.ndarray_frames.clear();
     panel.select_source(
         Some(crate::client::SourceMatchCriteria::from_node(
             &snapshot.nodes[0],
         )),
         &spec,
-        &snapshot,
+        &waiting,
     );
+    panel.set_xy_autoscale(&spec, false);
+    assert!(panel.set_xy_range([[-1., 1.]; 2]));
+    panel.update(&snapshot, &spec);
+    assert!(panel.xy_range(&spec).is_none());
     assert!(panel.error.is_none(), "{:?}", panel.error);
     assert_eq!(
         panel
@@ -616,6 +635,84 @@ fn configured_xy_titles_offer_channel_choices_before_source_metadata_arrives() {
         panel.presentation().xy_channels.unwrap(),
         ["first_value", "second_value"]
     );
+}
+
+#[test]
+fn replacing_xy_channels_drops_bounds_from_the_previous_pair() {
+    let mut spec = spec(true);
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_range = Some([-10., 10.]);
+    axes.y_range = Some([-20., 20.]);
+    for described in [false, true] {
+        let mut panel = TimeSeriesPanel::new(&spec);
+        panel.update(&snapshot(1, 1, described), &spec);
+        let mut controls = ChartSettings {
+            panel: &mut panel,
+            spec: &spec,
+        };
+        controls.set_range([[-0.01, 0.01]; 2]).unwrap();
+        if described {
+            let [x, y] = controls.presentation().xy_channels.clone().unwrap();
+            controls
+                .set_named_channels(vec![x.clone(), y.clone()], Some([y, x]))
+                .unwrap();
+        } else {
+            let mut axes = controls.axes().unwrap().clone();
+            std::mem::swap(&mut axes.x_index, &mut axes.y_index);
+            controls.set_axes(axes).unwrap();
+        }
+        assert_eq!(controls.range(), None);
+        panel.update(&snapshot(1, 2, described), &spec);
+        let mut controls = ChartSettings {
+            panel: &mut panel,
+            spec: &spec,
+        };
+        controls.activate(ChartSetting::Autoscale);
+        assert_eq!(controls.range(), Some([[-5., 5.], [-2., 2.]]));
+    }
+}
+
+#[test]
+fn configured_xy_bounds_follow_the_published_pair_across_reordering() {
+    let mut spec = spec(true);
+    let configured = [[-10., 10.], [-20., 20.]];
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_range = Some(configured[0]);
+    axes.y_range = Some(configured[1]);
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(1, 1, true), &spec);
+    let mut next = snapshot(2, 2, true);
+    let mut reordered = catalog(false);
+    reordered["outputs"][0]["channels"][0]["index"] = json!(1);
+    reordered["outputs"][0]["channels"][1]["index"] = json!(0);
+    publish(&mut next, &reordered);
+    let mut restored = TimeSeriesPanel::new(&spec);
+    assert!(restored.restore(&panel.presentation(), &spec));
+    restored.update(&next, &spec);
+    assert_eq!(restored.axes(&spec).unwrap().x_index, 1);
+    assert_eq!(restored.xy_range(&spec), Some(configured));
+
+    // Older layouts stored the resolved names and inherited the configured range.
+    let mut legacy = panel.presentation();
+    legacy.xy_range = None;
+    assert_eq!(legacy.xy_auto_scale, None);
+    assert!(restored.restore(&legacy, &spec));
+    restored.update(&snapshot(1, 1, true), &spec);
+    assert_eq!(restored.xy_range(&spec), Some(configured));
+
+    // After the swap this different named pair lands on the authored indices.
+    let mut settings = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    let [x, y] = settings.presentation().xy_channels.clone().unwrap();
+    settings
+        .set_named_channels(vec![x.clone(), y.clone()], Some([y, x]))
+        .unwrap();
+    settings.activate(ChartSetting::Autoscale);
+    assert!(restored.restore(&panel.presentation(), &spec));
+    restored.update(&next, &spec);
+    assert_eq!(restored.xy_range(&spec), Some([[-2., 2.], [-5., 5.]]));
 }
 
 #[test]

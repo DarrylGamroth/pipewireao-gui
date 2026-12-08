@@ -62,6 +62,7 @@ pub struct TimeSeriesPresentation {
     #[serde(default)]
     pub xy_auto_scale: Option<bool>,
     /// User-selected fixed X and Y min/max pairs in the input units.
+    /// A fixed plot without applicable bounds captures its first sample.
     #[serde(default)]
     pub xy_range: Option<[[f64; 2]; 2]>,
     /// Saved axis choices for an X/Y chart.
@@ -263,18 +264,28 @@ impl TimeSeriesPanel {
         (title, unit)
     }
 
-    fn time_value_unit<'a>(&'a self, spec: &'a TimeSeriesView, start: f64) -> DisplayUnit<'a> {
+    fn time_value_unit<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+        start: f64,
+        visible_channels: &[bool],
+    ) -> DisplayUnit<'a> {
         let magnitude = self
             .visible_history(start)
             .flat_map(|point| {
                 point
                     .values
                     .iter()
-                    .zip(&self.presentation.selected_channels)
+                    .zip(visible_channels)
+                    .filter_map(|(value, visible)| visible.then_some(value.abs()))
             })
-            .filter_map(|(value, selected)| selected.then_some(value.abs()))
             .fold(0.0, f64::max);
-        DisplayUnit::for_range(self.units(spec), magnitude)
+        let units = if visible_channels.contains(&true) {
+            self.units_for_channels(spec, |index| visible_channels.get(index) == Some(&true))
+        } else {
+            self.units(spec)
+        };
+        DisplayUnit::for_range(units, magnitude)
     }
 
     fn xy_display_units<'a>(
@@ -283,10 +294,7 @@ impl TimeSeriesPanel {
         axes: &'a crate::operator_view::XyAxes,
         fixed_range: Option<[[f64; 2]; 2]>,
     ) -> [DisplayUnit<'a>; 2] {
-        let magnitudes = if let Some(range) = configured_xy_range(spec)
-            .filter(|_| self.presentation.selected_source.is_none())
-            .or(fixed_range)
-        {
+        let magnitudes = if let Some(range) = fixed_range {
             range.map(|[min, max]| min.abs().max(max.abs()))
         } else if let Some([x, y]) = self.xy_indices(spec, axes) {
             let [start, _] = self.time_bounds();
@@ -308,15 +316,13 @@ impl TimeSeriesPanel {
         }
     }
 
-    fn equal_axes_aspect(
-        &self,
-        axes: &crate::operator_view::XyAxes,
-        [x, y]: [DisplayUnit<'_>; 2],
-    ) -> Option<f64> {
+    fn equal_axes_aspect(&self, axes: &crate::operator_view::XyAxes) -> Option<f64> {
         self.presentation
             .xy_equal_axes
             .unwrap_or(axes.equal_axes)
             .then(|| {
+                // Label prefixes can change as the visible data changes.
+                let [x, y] = DisplayUnit::for_pair([&axes.x_units, &axes.y_units], [0.0; 2]);
                 if x.label() == y.label() {
                     y.factor() / x.factor()
                 } else {
@@ -348,7 +354,7 @@ impl TimeSeriesPanel {
                 x_unit,
                 y_unit,
                 indices,
-                equal_axes_aspect: self.equal_axes_aspect(axes, [x_unit, y_unit]),
+                equal_axes_aspect: self.equal_axes_aspect(axes),
                 range,
             }
         } else {
@@ -358,7 +364,11 @@ impl TimeSeriesPanel {
                 x_title,
                 y_title,
                 x_unit,
-                y_unit: self.time_value_unit(spec, time_bounds[0]),
+                y_unit: self.time_value_unit(
+                    spec,
+                    time_bounds[0],
+                    &self.presentation.selected_channels,
+                ),
                 channels: self.channels(spec),
                 selected: &self.presentation.selected_channels,
             }
@@ -617,6 +627,9 @@ impl TimeSeriesPanel {
             elapsed_seconds,
             values,
         });
+        if self.history.len() == 1 {
+            self.capture_xy_range(spec);
+        }
         Ok(())
     }
 
@@ -687,8 +700,6 @@ impl TimeSeriesPanel {
             .xy_range
             .is_some_and(|range| !spec.is_xy() || !valid_xy_range(range))
             || saved.xy_auto_scale.is_some() && !spec.is_xy()
-            || saved.xy_auto_scale == Some(false)
-                && saved.xy_range.or(configured_xy_range(spec)).is_none()
         {
             return false;
         }
@@ -948,11 +959,6 @@ impl TimeSeriesPanel {
             },
         );
     }
-}
-
-fn configured_xy_range(spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
-    let axes = spec.xy_axes.as_ref()?;
-    Some([axes.x_range?, axes.y_range?])
 }
 
 fn valid_xy_range(ranges: [[f64; 2]; 2]) -> bool {

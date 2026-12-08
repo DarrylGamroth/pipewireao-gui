@@ -16,12 +16,10 @@ pub(super) struct PendingAttachment {
 
 impl PipeWireAoApp {
     pub(super) fn poll_sessions(&mut self, context: &egui::Context) {
-        if self.rtc_full_profile
-            && self.configuration_ready
-            && self.adapter.is_some()
-            && self.session_client.is_none()
-            && !self.sessions_attempted
-        {
+        let discover =
+            (self.rtc_full_profile && self.configuration_ready && self.adapter.is_some())
+                || (self.choosing_replacement && self.connection_dialog);
+        if discover && self.session_client.is_none() && !self.sessions_attempted {
             self.sessions_attempted = true;
             let origin = web_sys::window()
                 .and_then(|window| window.location().origin().ok())
@@ -39,16 +37,11 @@ impl PipeWireAoApp {
                         self.session_action(Action::Refresh);
                     }
                     Event::Selected { selection } => {
-                        if self.bridge_lost || self.cancelled_selection == Some(response.id) {
-                            if self.cancelled_selection == Some(response.id) {
-                                self.cancelled_selection = None;
-                            }
+                        if self.selection_request != Some(response.id) {
                             self.release_candidate(selection);
                             continue;
                         }
-                        if self.selection_request == Some(response.id) {
-                            self.selection_request = None;
-                        }
+                        self.selection_request = None;
                         if let Some(candidate) = self.pending_view_config.take() {
                             if failure.is_none() {
                                 self.configuration_label = Some(candidate.label);
@@ -68,9 +61,6 @@ impl PipeWireAoApp {
                         if self.selection_request == Some(response.id) {
                             self.selection_request = None;
                         }
-                        if self.cancelled_selection == Some(response.id) {
-                            self.cancelled_selection = None;
-                        }
                         self.pending_view_config = None;
                         self.diagnostic = Some(detail);
                     }
@@ -80,7 +70,6 @@ impl PipeWireAoApp {
             if let Some(error) = failure {
                 self.session_client = None;
                 self.selection_request = None;
-                self.cancelled_selection = None;
                 self.pending_view_config = None;
                 self.diagnostic = Some(error);
             }
@@ -140,7 +129,8 @@ impl PipeWireAoApp {
         }
     }
 
-    fn session_action(&mut self, mut action: Action) -> Option<u64> {
+    fn session_action(&mut self, mut action: Action) {
+        let selects_attachment = matches!(action, Action::Select { .. } | Action::Configure { .. });
         if let Action::Select {
             current_attachment, ..
         } = &mut action
@@ -153,11 +143,14 @@ impl PipeWireAoApp {
             .ok_or_else(|| "Session discovery is disconnected".to_owned())
             .and_then(|client| client.submit(action));
         match result {
-            Ok(id) => Some(id),
+            Ok(id) => {
+                if selects_attachment {
+                    self.selection_request = Some(id);
+                }
+            }
             Err(error) => {
                 self.pending_view_config = None;
                 self.diagnostic = Some(error);
-                None
             }
         }
     }
@@ -187,11 +180,23 @@ impl PipeWireAoApp {
                     deadline: eframe::web::now_sec() + 15.0,
                 });
             }
-            Err(error) => {
-                self.release_candidate(selection);
-                self.diagnostic = Some(error);
-            }
+            Err(error) => self.attachment_failed(selection, error),
         }
+    }
+
+    fn attachment_failed(&mut self, selection: Selected, error: String) {
+        if self.bridge_lost && self.attachment.as_ref() == Some(&selection.attachment) {
+            // A restarted bridge has a new catalogue and cannot resolve the old attachment.
+            // Read fresh choices without attaching to the bridge's default RTC.
+            self.disconnect();
+            self.bridge_lost = true;
+            self.connection_failed = true;
+            self.choosing_replacement = true;
+            self.connection_dialog = true;
+        } else {
+            self.release_candidate(selection);
+        }
+        self.diagnostic = Some(error);
     }
 
     fn release_candidate(&mut self, selection: Selected) {
@@ -201,14 +206,18 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn cancel_pending_connection(&mut self) {
-        self.cancelled_selection = self.selection_request.take().or(self.cancelled_selection);
+        self.selection_request = None;
+        self.pending_view_config = None;
         if let Some(pending) = self.pending_attachment.take() {
             self.release_candidate(pending.selection);
         }
     }
 
     fn reconnect_bridge(&mut self, context: &egui::Context) {
-        if let Some(selected) = self.selected_attachment.clone() {
+        if self.choosing_replacement {
+            self.connection_dialog = true;
+            self.sessions_attempted = false;
+        } else if let Some(selected) = self.selected_attachment.clone() {
             self.switch_attachment(selected, context);
         } else {
             self.connect(context);
@@ -285,8 +294,7 @@ impl PipeWireAoApp {
                 .pending_attachment
                 .take()
                 .expect("candidate is pending");
-            self.release_candidate(candidate.selection);
-            self.diagnostic = Some(error.into());
+            self.attachment_failed(candidate.selection, error.to_owned());
         } else if events.iter().any(|event| {
             matches!(event, AdapterEvent::Graph { snapshot, .. }
             if snapshot.connection_status == ConnectionStatus::Connected)
@@ -305,6 +313,7 @@ impl PipeWireAoApp {
             }
             self.generation += 1;
             self.connection_failed = false;
+            self.choosing_replacement = false;
             self.sessions_attempted = self.session_client.is_some();
             self.rtc_auto_attach = candidate.selection.session.is_some();
             self.selected_attachment = Some(candidate.selection);
@@ -328,10 +337,12 @@ impl PipeWireAoApp {
                     self.connection_failed,
                 ),
                 fits: self.management_state.fits_available(),
-                view_configuration: if self
-                    .session_client
-                    .as_ref()
-                    .is_some_and(|client| !client.busy())
+                view_configuration: if self.client_model.snapshot().connection_status
+                    == ConnectionStatus::Connected
+                    && self
+                        .session_client
+                        .as_ref()
+                        .is_some_and(|client| !client.busy())
                     && !self.view_config.busy()
                     && self.pending_attachment.is_none()
                 {
@@ -388,7 +399,9 @@ impl PipeWireAoApp {
             if self.pending_attachment.is_some() || self.selection_request.is_some() {
                 ui.spinner();
                 ui.label("Checking connection…");
-            } else if self.adapter.is_none() || self.connection_failed {
+            } else if !self.choosing_replacement
+                && (self.adapter.is_none() || self.connection_failed)
+            {
                 if self.bridge_lost {
                     ui.strong("Lost connection to the bridge");
                     ui.label("RTC state unknown");
@@ -411,16 +424,12 @@ impl PipeWireAoApp {
                             .fill(selection.bg_fill),
                     )
                     .clicked();
-                ui.collapsing("Bridge token (if required)", |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.token)
-                            .password(true)
-                            .hint_text("Bridge token"),
-                    )
-                    .accessible_name("Bridge token");
-                });
+                bridge_token(ui, &mut self.token);
             } else if let Some(client) = self.session_client.as_mut() {
-                if !self.rtc_controls_available {
+                if self.choosing_replacement {
+                    ui.label("Select a session to reconnect.");
+                }
+                if !self.choosing_replacement && !self.rtc_controls_available {
                     ui.weak("RTC controls are disabled on this bridge.");
                 }
                 if let Some(error) = self
@@ -437,15 +446,23 @@ impl PipeWireAoApp {
                     snapshot.fresh_status,
                     snapshot.state,
                 );
-            } else if self.rtc_full_profile && self.configuration_ready {
+            } else if self.choosing_replacement
+                || (self.rtc_full_profile && self.configuration_ready)
+            {
                 ui.label("Session discovery is unavailable.");
+                if self.choosing_replacement {
+                    if let Some(error) = &self.diagnostic {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    bridge_token(ui, &mut self.token);
+                }
                 if ui.button("Refresh").clicked() {
                     self.sessions_attempted = false;
                 }
             } else {
                 ui.label("Connecting to the bridge…");
             }
-            if self.adapter.is_some() {
+            if self.adapter.is_some() || self.choosing_replacement {
                 disconnect = ui
                     .button("Disconnect")
                     .on_hover_text("Detach the GUI without stopping the RTC.")
@@ -462,11 +479,26 @@ impl PipeWireAoApp {
         } else if connect {
             self.reconnect_bridge(context);
         } else if let Some(action) = action {
-            let selecting = matches!(action, Action::Select { .. });
-            let request = self.session_action(action);
-            if selecting {
-                self.selection_request = request;
-            }
+            self.session_action(action);
         }
     }
+}
+
+fn bridge_token(ui: &mut egui::Ui, token: &mut String) {
+    ui.collapsing("Bridge token (if required)", |ui| {
+        ui.add(
+            egui::TextEdit::singleline(token)
+                .password(true)
+                .hint_text("Bridge token"),
+        )
+        .accessible_name("Bridge token");
+        if !token.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Token set");
+                if ui.button("Clear token").clicked() {
+                    token.clear();
+                }
+            });
+        }
+    });
 }

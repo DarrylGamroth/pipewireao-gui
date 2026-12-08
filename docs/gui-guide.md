@@ -104,7 +104,10 @@ Enter to edit or apply a setting, and the left or right arrow to cycle choices.
 Keep history in background continues collecting for open charts off screen.
 The time window sets the maximum span. Time-series axes fit the samples
 still retained within it.
-X–Y plots mark the latest sample. Hiding a plot releases its
+X–Y plots mark the latest sample. Turning off **Autoscale** uses the fixed
+limits for the selected source and axis pair, if available. Otherwise it fits
+the visible samples, or waits for the first sample if the history is empty.
+You can also enter limits before a sample arrives. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
@@ -467,7 +470,7 @@ rate stays at the value set by its owner. The default display rate is about
 Choose **Help → Panel help…**, press F1, or use the panel’s **?** button for its current controls. Narrow tab bars put Help under **…**. Right-click a detector image to open its panel Settings. In **Arrange layout**, **Keyboard help** or F1 describes keyboard placement. Escape cancels a pick before dismissing Arrange.
 In the browser, Tab and Shift+Tab move between controls. A screen reader can navigate the named Workspace, find the selected panel tab and open Panel help from the Help menu.
 
-The workspace header shows connection status. Each panel shows whether it has data. If the browser loses its bridge connection, RTC state becomes unknown. Choose **Reconnect** to reopen the bridge connection. The browser reuses the selected session attachment when available. The Event log retains the disconnect details.
+The workspace header shows connection status. Each panel shows whether it has data. If the browser loses its bridge connection, RTC state becomes unknown. Choose **Reconnect** to reopen the bridge connection. The browser reuses the selected session attachment when available. If the bridge has retired that attachment, choose the RTC again in **Connection**. To remove a retained bridge token, expand **Bridge token** and select **Clear token**. The Event log retains the disconnect details.
 
 ## Build and test
 

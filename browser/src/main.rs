@@ -72,8 +72,8 @@ struct PipeWireAoApp {
     connection_dialog: bool,
     connection_failed: bool,
     bridge_lost: bool,
+    choosing_replacement: bool,
     selection_request: Option<u64>,
-    cancelled_selection: Option<u64>,
     pending_attachment: Option<session_ui::PendingAttachment>,
     selected_attachment: Option<pipewireao_gui::session_bridge::Selected>,
     attachment: Option<String>,
@@ -152,8 +152,8 @@ impl PipeWireAoApp {
             connection_dialog: false,
             connection_failed: false,
             bridge_lost: false,
+            choosing_replacement: false,
             selection_request: None,
-            cancelled_selection: None,
             pending_attachment: None,
             selected_attachment: None,
             attachment: None,
@@ -400,8 +400,8 @@ impl PipeWireAoApp {
         self.session_releases.clear();
         self.connection_failed = false;
         self.bridge_lost = false;
+        self.choosing_replacement = false;
         self.selection_request = None;
-        self.cancelled_selection = None;
         self.pending_attachment = None;
         self.selected_attachment = None;
         self.view_config.cancel();
@@ -492,7 +492,6 @@ impl PipeWireAoApp {
                         self.diagnostic = None;
                         self.cancel_pending_connection();
                         self.view_config.cancel();
-                        self.pending_view_config = None;
                     } else if snapshot.connection_generation != Some(*generation) {
                         // An early close can precede the graph's first generation.
                         self.diagnostic = diagnostic.clone();

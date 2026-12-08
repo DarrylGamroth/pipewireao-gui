@@ -239,14 +239,9 @@ impl Settings {
             } else {
                 format!("Display limit ({})", unit.label())
             };
-            let display_limit = unit.to_display(limit.into());
-            let value = if display_limit <= f64::from(f32::MAX) {
-                (display_limit as f32).to_string()
-            } else {
-                display_limit.to_string()
-            };
             scale.push(
-                Row::new(Field::DisplayLimit, label, value).editable(range == ColourRange::Custom),
+                Row::new(Field::DisplayLimit, label, unit.format_f32(limit))
+                    .editable(range == ColourRange::Custom),
             );
         }
         sections.push((Group::ColourScale, "Colour scale", scale));

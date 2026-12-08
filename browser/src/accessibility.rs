@@ -159,6 +159,17 @@ impl Accessibility {
                     return;
                 }
                 let name = key.key();
+                if name == "Escape"
+                    && let Some(input) = element.dyn_ref::<HtmlInputElement>()
+                    && input.type_() == "number"
+                {
+                    // Cancellation must take effect before Tab can commit the browser edit.
+                    input.set_value(&input.default_value());
+                    queue
+                        .borrow_mut()
+                        .edits
+                        .retain(|edit| edit.target_node != id);
+                }
                 let shortcut = if name == " " { "Space" } else { &name };
                 let group_shortcut = element.get_attribute("role").as_deref() == Some("group")
                     && element
@@ -218,32 +229,49 @@ impl Accessibility {
                 let Some(element) = event_element(&event) else {
                     return;
                 };
-                if element != canvas && text_agent.as_ref() != Some(&element) {
+                let eframe_surface = element == canvas || text_agent.as_ref() == Some(&element);
+                let modal = root.query_selector("[aria-modal='true']").ok().flatten();
+                if !eframe_surface && modal.is_none() {
                     return;
                 }
-                // eframe would consume Tab on both of its input surfaces.
-                // Stop it here and enter the browser's ordinary tab order.
-                let selector = "[data-widget][tabindex='0']";
-                let Ok(controls) = root.query_selector_all(selector) else {
+                let scope = modal.as_ref().unwrap_or(&root);
+                let Ok(controls) = scope.query_selector_all("[data-widget][tabindex='0']") else {
                     return;
                 };
-                let focused = context.memory(|memory| memory.focused().map(|id| id.accesskit_id()));
-                let current = focused.and_then(|id| {
-                    (0..controls.length()).find(|index| {
-                        controls
-                            .item(*index)
-                            .and_then(|node| node.dyn_into::<Element>().ok())
-                            .as_ref()
-                            .and_then(dom::widget_id)
-                            == Some(id)
-                    })
-                });
-                let index = if key.shift_key() {
-                    current
-                        .and_then(|index| index.checked_sub(1))
-                        .unwrap_or_else(|| controls.length().saturating_sub(1))
+                let Some(last) = controls.length().checked_sub(1) else {
+                    return;
+                };
+                let index = if eframe_surface {
+                    // eframe consumes Tab on its input surfaces. Continue from its current widget.
+                    let focused =
+                        context.memory(|memory| memory.focused().map(|id| id.accesskit_id()));
+                    let current = focused.and_then(|id| {
+                        (0..controls.length()).find(|index| {
+                            controls
+                                .item(*index)
+                                .and_then(|node| node.dyn_into::<Element>().ok())
+                                .as_ref()
+                                .and_then(dom::widget_id)
+                                == Some(id)
+                        })
+                    });
+                    if key.shift_key() {
+                        current
+                            .and_then(|index| index.checked_sub(1))
+                            .unwrap_or(last)
+                    } else {
+                        current.map_or(0, |index| (index + 1) % controls.length())
+                    }
                 } else {
-                    current.map_or(0, |index| (index + 1) % controls.length())
+                    let (edge, opposite) = if key.shift_key() {
+                        (0, last)
+                    } else {
+                        (last, 0)
+                    };
+                    if controls.item(edge).as_ref() != Some(element.as_ref()) {
+                        return;
+                    }
+                    opposite
                 };
                 if let Some(control) = controls.item(index).and_then(|node| node.dyn_into().ok()) {
                     event.prevent_default();
@@ -261,16 +289,16 @@ impl Accessibility {
 
     pub(super) fn input(&self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        // A physical click can switch a canvas panel before a queued DOM action runs.
-        // Let the current canvas interaction take precedence in that case.
-        if input
+        let pointer_button = input
             .events
             .iter()
-            .any(|event| matches!(event, egui::Event::PointerButton { .. }))
-        {
-            return;
-        }
-        let focused = self.dom.focused_widget();
+            .any(|event| matches!(event, egui::Event::PointerButton { .. }));
+        // A canvas click can switch panels before queued DOM activation runs.
+        let focused = if pointer_button {
+            None
+        } else {
+            self.dom.focused_widget()
+        };
         if focused.is_some() {
             input.focused = true;
             input
@@ -313,11 +341,18 @@ impl Accessibility {
                 }
             }
         }
-        let click = pending.click.map(|id| request(id, Action::Click, None));
+        let click = pending
+            .click
+            .filter(|_| !pointer_button)
+            .map(|id| request(id, Action::Click, None));
         input.events.extend(
             pending
                 .edits
                 .into_iter()
+                // Blurring a number input commits its value during a canvas click.
+                .filter(|edit| {
+                    !pointer_button || matches!(edit.data, Some(ActionData::NumericValue(_)))
+                })
                 .chain(click)
                 .filter(|action| self.dom.accepts(ctx, action))
                 .map(egui::Event::AccessKitActionRequest),

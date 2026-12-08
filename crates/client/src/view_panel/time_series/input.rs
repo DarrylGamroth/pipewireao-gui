@@ -53,13 +53,26 @@ impl TimeSeriesPanel {
     }
 
     pub(super) fn units<'a>(&'a self, spec: &'a TimeSeriesView) -> &'a str {
+        self.units_for_channels(spec, |_| true)
+    }
+
+    pub(super) fn units_for_channels<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+        visible: impl Fn(usize) -> bool,
+    ) -> &'a str {
         if let Some(description) = &self.source_channels {
-            let mut values = self.channels(spec).iter().filter_map(|channel| {
-                description
-                    .channels
-                    .iter()
-                    .find(|value| value.index == channel.index)
-            });
+            let mut values = self
+                .channels(spec)
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| visible(*index))
+                .filter_map(|(_, channel)| {
+                    description
+                        .channels
+                        .iter()
+                        .find(|value| value.index == channel.index)
+                });
             let units = |channel: &'a crate::client::ChannelDescription| {
                 channel.units.as_deref().map(crate::units::display_units)
             };
@@ -384,60 +397,87 @@ impl TimeSeriesPanel {
         if !valid_channels(&channels) {
             return false;
         }
-        let changed_indices = self
-            .axes(spec)
+        let previous = self.axes(spec);
+        let changed_indices = previous
             .is_none_or(|before| before.x_index != axes.x_index || before.y_index != axes.y_index);
+        self.reset_plot |= previous.and_then(|before| self.equal_axes_aspect(before))
+            != self.equal_axes_aspect(&axes);
         self.presentation
             .selected_channels
             .resize(channels.len(), true);
         self.presentation.channels = Some(channels);
         self.presentation.xy_axes = Some(axes);
         if changed_indices {
+            self.presentation.xy_range = None;
+            self.presentation.xy_auto_scale = Some(true);
             self.channel_graph_revision = None;
             self.clear();
         }
         true
     }
 
+    pub(super) fn configured_xy_range_for(
+        &self,
+        spec: &TimeSeriesView,
+        axes: &crate::operator_view::XyAxes,
+    ) -> Option<[[f64; 2]; 2]> {
+        let configured = spec.xy_axes.as_ref()?;
+        if self.presentation.selected_source.is_some()
+            || configured.x_index != axes.x_index
+            || configured.y_index != axes.y_index
+        {
+            return None;
+        }
+        Some([configured.x_range?, configured.y_range?])
+    }
+
+    fn fixed_xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
+        self.presentation.xy_range.or_else(|| {
+            if self.presentation.xy_channels.is_some() {
+                return None;
+            }
+            self.configured_xy_range_for(spec, self.axes(spec)?)
+        })
+    }
+
     pub(in crate::view_panel) fn xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
         if self.presentation.xy_auto_scale == Some(true) {
-            None
-        } else {
-            self.presentation.xy_range.or(configured_xy_range(spec))
+            return None;
         }
+        self.fixed_xy_range(spec).or_else(|| {
+            // Allow manual edits while a range lock is waiting for its first sample.
+            (self.presentation.xy_auto_scale == Some(false)).then_some([[-1., 1.]; 2])
+        })
+    }
+
+    pub(super) fn capture_xy_range(&mut self, spec: &TimeSeriesView) {
+        if self.presentation.xy_auto_scale != Some(false)
+            || self.history.is_empty()
+            || self.fixed_xy_range(spec).is_some()
+        {
+            return;
+        }
+        let Some(indices) = self.axes(spec).and_then(|axes| self.xy_indices(spec, axes)) else {
+            return;
+        };
+        let [start, _] = self.time_bounds();
+        self.presentation.xy_range = Some(indices.map(|index| {
+            let radius = self
+                .visible_history(start)
+                .map(|point| point.values[index].abs())
+                .fold(0., f64::max);
+            let radius = if radius > 0. && (2. * radius).is_finite() {
+                radius
+            } else {
+                1.
+            };
+            [-radius, radius]
+        }));
     }
 
     fn lock_xy_range(&mut self, spec: &TimeSeriesView) {
-        if self
-            .presentation
-            .xy_range
-            .or(configured_xy_range(spec))
-            .is_none()
-        {
-            // Capture the current samples once; later samples never move fixed bounds.
-            let axes = self.axes(spec);
-            let channels = self.channels(spec);
-            let ranges = axes
-                .map(|axes| {
-                    [axes.x_index, axes.y_index].map(|axis| {
-                        let position = channels.iter().position(|channel| channel.index == axis);
-                        let radius = self
-                            .history
-                            .iter()
-                            .filter_map(|point| position.map(|index| point.values[index].abs()))
-                            .fold(0., f64::max);
-                        let radius = if radius > 0. && (2. * radius).is_finite() {
-                            radius
-                        } else {
-                            1.
-                        };
-                        [-radius, radius]
-                    })
-                })
-                .unwrap_or([[-1., 1.]; 2]);
-            self.presentation.xy_range = Some(ranges);
-        }
         self.presentation.xy_auto_scale = Some(false);
+        self.capture_xy_range(spec);
         self.reset_plot = true;
     }
 
@@ -452,7 +492,7 @@ impl TimeSeriesPanel {
 
     pub(super) fn center_xy_on_zero(&mut self, spec: &TimeSeriesView) {
         self.lock_xy_range(spec);
-        if let Some(ranges) = self.xy_range(spec) {
+        if let Some(ranges) = self.fixed_xy_range(spec) {
             self.set_xy_range(ranges.map(|range| {
                 let radius = range[0].abs().max(range[1].abs());
                 [-radius, radius]

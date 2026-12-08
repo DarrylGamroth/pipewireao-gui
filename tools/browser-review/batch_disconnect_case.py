@@ -4,11 +4,11 @@ import json
 import struct
 from urllib.parse import urlsplit
 
-from playwright.sync_api import TimeoutError
+from playwright.sync_api import TimeoutError, expect
 
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, response, text
 from dm_deadline_case import DmFixture
-from live_review import state, wait_state, open_connection, connect, open_event_log, wait_connection_closed
+from live_review import state, wait_state, open_connection, connect, open_event_log, open_menu, wait_connection_closed
 from review import click, painted, text_at
 from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
 from rtc_ui_review import submit_transaction
@@ -36,6 +36,10 @@ class BatchFixture(DmFixture):
         self.selection_error = None
         self.lifecycle = 4
         self.observers = {}
+        self.attachment = 'c' * 48
+        self.selected_from = []
+        self.configurations = []
+        self.released = []
         self.replacement = dict(self.session, session_id=REPLACEMENT, owner_pid=124, incarnation=6)
         self.hint = {key: self.replacement[key] for key in (
             'label', 'session_id', 'owner_pid', 'incarnation', 'node_name'
@@ -63,6 +67,8 @@ class BatchFixture(DmFixture):
         if url.path == '/events':
             self.observers[url.query] = route
             if url.query:
+                if url.query != 'attachment=' + self.attachment:
+                    return
                 self.events = 1
         if url.path not in ('/sessions', '/management'):
             return super().socket(route)
@@ -73,7 +79,8 @@ class BatchFixture(DmFixture):
         route.send(response(ready, sessions=sessions))
 
         def request(data):
-            correlation, metadata = fields(data)[1:3]
+            envelope = fields(data)
+            correlation, metadata = envelope[1:3]
             identity, = struct.unpack('<Q', correlation[1])
             action = json.loads(metadata[1][:-1])
             operation = action['operation']
@@ -82,14 +89,23 @@ class BatchFixture(DmFixture):
                     dict(kind='Session', id=1, hint=self.hint, detail='Replacement fixture RTC')])
             elif operation == 'Select':
                 assert action['choice_id'] == 1, action
+                self.selected_from.append(action.get('current_attachment'))
                 if self.selection_error:
                     event = dict(event='Error', detail=self.selection_error)
                 else:
                     self.session = self.replacement
                     event = dict(event='Selected', selection=dict(
-                        choice_id=1, attachment='c' * 48, session=self.hint))
+                        choice_id=1, attachment=self.attachment, session=self.hint))
+            elif operation == 'Configure':
+                source, catalogs = fields(pod(*envelope[3]))
+                assert source == (8, CONFIG.encode() + b'\0'), source
+                assert fields(pod(*catalogs)) == []
+                self.configurations.append((action['attachment'], route, identity))
+                return
             elif operation == 'Release':
-                event = dict(event='Released', attachment=action['attachment'])
+                attachment = action['attachment']
+                self.released.append(attachment)
+                event = dict(event='Released', attachment=attachment)
             elif operation == 'Catalog':
                 event = dict(event='Catalog', page=dict(items=self.catalog, next_after_sequence=None))
             elif operation == 'BindRtc':
@@ -105,6 +121,11 @@ class BatchFixture(DmFixture):
                 raise AssertionError(action)
             route.send(response(event, identity, sessions=sessions))
         route.on_message(request)
+
+    def complete_configuration(self, attachment):
+        _, route, identity = self.configurations[-1]
+        route.send(response(dict(event='Selected', selection=dict(
+            choice_id=1, attachment=attachment, session=self.hint)), identity, sessions=True))
 
     def rtc_socket(self, route):
         session = self.session
@@ -245,6 +266,53 @@ def batch_disconnects(new, url):
             context.close()
     return results
 
+
+def open_view_configuration(page):
+    open_menu(page, 'File')
+    menu_item = page.get_by_role('button', name='Open view configuration…', exact=True)
+    expect(menu_item).to_be_enabled()
+    with page.expect_file_chooser(timeout=5000) as chooser:
+        click(page, 'Open view configuration…', settled=True)
+    chooser.value.set_files(dict(name='fixture.yaml', mimeType='text/yaml', buffer=CONFIG.encode()))
+
+
+def wait_configuration(page, fixture, count):
+    for _ in range(100):
+        if len(fixture.configurations) == count:
+            return fixture.configurations[-1][0]
+        page.wait_for_timeout(40)
+    raise AssertionError((count, fixture.configurations, state(page)))
+
+
+def cancel_late_configuration(page, fixture, connected):
+    open_view_configuration(page)
+    open_connection(page)
+    text_at(page, 'Select a session or Standalone to load these operator views')
+    previous_attachment = fixture.attachment
+    fixture.attachment = 'b' * 48
+    click(page, 'Connect', settled=True)
+    assert wait_configuration(page, fixture, 1) == fixture.attachment
+    picker = page.get_by_role('dialog', name='Connection', exact=True)
+    picker.get_by_role('button', name='Cancel', exact=True).press('Enter')
+    wait_connection_closed(page)
+    rtc_generation = fixture.rtc_generation
+    cancelled_attachment = 'e' * 48
+    cancelled_query = 'attachment=' + cancelled_attachment
+    fixture.complete_configuration(cancelled_attachment)
+    for _ in range(100):
+        if cancelled_attachment in fixture.released or cancelled_query in fixture.observers:
+            break
+        page.wait_for_timeout(40)
+    assert cancelled_query not in fixture.observers, 'Cancelled Configure opened a new connection'
+    assert fixture.attachment in fixture.released and cancelled_attachment in fixture.released, fixture.released
+    assert fixture.rtc_generation == rtc_generation
+    current = state(page)
+    assert current['generation'] == connected['generation']
+    assert current['rtc']['selected_uuid'] == connected['rtc']['selected_uuid']
+    assert current['rtc']['fresh_status']
+    fixture.attachment = previous_attachment
+
+
 def connection_workflow(page, url):
     fixture = BatchFixture(page)
     original = fixture.session['session_id']
@@ -265,6 +333,7 @@ def connection_workflow(page, url):
     text_at(page, 'No events recorded')
     connect(page)
     before = wait_state(page, "state.status === 'Connected' && state.rtc.fresh_status && state")
+    cancel_late_configuration(page, fixture, before)
     fixture.selection_error = 'Fixture session disappeared'
     open_connection(page)
     click(page, 'Connect', settled=True)
@@ -339,6 +408,47 @@ def connection_workflow(page, url):
     assert f'ERROR [Bridge] {close_detail}' in history
     assert 'INFO [PipeWire] Disconnected' in history
     assert 'INFO [RTC] fixture disconnected' in history
+
+    # A restarted broker has lost its attachment registry. Require a new selection
+    # before opening an RTC channel, even if the same RTC is still advertised.
+    previous = 'attachment=' + fixture.attachment
+    observer = fixture.observers[previous]
+    fixture.attachment = 'd' * 48
+    rtc_generation = fixture.rtc_generation
+    observer.close(code=1001, reason='Fixture bridge restarted')
+    click(page, 'Reconnect', settled=True)
+    for _ in range(100):
+        if fixture.observers[previous] != observer:
+            break
+        page.wait_for_timeout(50)
+    retry = fixture.observers[previous]
+    assert retry != observer
+    retry.close(code=1008, reason='Unknown or retired session attachment')
+    picker = page.get_by_role('dialog', name='Connection', exact=True)
+    choice = picker.get_by_role('button', name='Connect to fixture', exact=True)
+    choice.wait_for(state='visible', timeout=15000)
+    picker.get_by_role('button', name='Cancel', exact=True).press('Enter')
+    page.get_by_role('button', name='File', exact=True).press('Enter')
+    expect(page.get_by_role('button', name='Open view configuration…', exact=True)).to_be_disabled()
+    page.keyboard.press('Escape')
+    click(page, 'Reconnect', settled=True)
+    choice.wait_for(state='visible')
+    assert fixture.rtc_generation == rtc_generation
+    choice.press('Enter')
+    restarted = wait_state(page, f"state.generation > {recovered['generation']}"
+                           f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
+                           " && state.rtc.fresh_status && state")
+    assert 'attachment=' + fixture.attachment in fixture.observers
+    assert fixture.selected_from[-1] is None
+
+    open_view_configuration(page)
+    assert wait_configuration(page, fixture, 2) == fixture.attachment
+    fixture.attachment = 'f' * 48
+    fixture.complete_configuration(fixture.attachment)
+    wait_state(page, f"state.generation > {restarted['generation']}"
+               f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)} && state.rtc.fresh_status")
+    assert 'attachment=' + fixture.attachment in fixture.observers
     assert not fixture.writes
     return dict(retained=original, recovered=recovered['rtc']['selected_uuid'], log_history=True,
-                recovery_headline=headline, rtc_remained_running=True)
+                recovery_headline=headline, rtc_remained_running=True,
+                cancelled_configuration_released=True, configuration_installed=True)
