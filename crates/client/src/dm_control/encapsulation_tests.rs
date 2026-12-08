@@ -470,6 +470,7 @@ fn owner_prose_and_strict_basis_ids_follow_the_publication_contract() {
 fn shape_parameter_schemas_require_their_explicit_opd_units() {
     for (schema, units, scale) in [
         (crate::schemas::PDM_ENGINEERING_OFFSET_V1, "µm OPD", 1.0),
+        (REQUESTED_PDM_COMMAND_OPD_M_V1, "m OPD", 1e-6),
         (crate::schemas::REQUESTED_PDM_COMMAND_V1, "m OPD", 1e-6),
         (crate::schemas::REQUESTED_PDM_COMMAND_V1, "µm OPD", 1.0),
     ] {

@@ -14,6 +14,10 @@ mod fourier_tests;
 #[path = "dm_control/zernike_tests.rs"]
 mod zernike_tests;
 
+// FilterGraphAlgorithms' metre-OPD schema for the requested PDM command.
+pub(crate) const REQUESTED_PDM_COMMAND_OPD_M_V1: &str =
+    "pipewireao/requested-pdm-command-opd-m-f32/1";
+
 /// One dimensionless sampled mode in the owner's physical command order.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +143,7 @@ impl ShapeControlBinding {
             || !matches!(
                 (self.parameter.schema.as_str(), units),
                 (crate::schemas::PDM_ENGINEERING_OFFSET_V1, "µm OPD")
+                    | (REQUESTED_PDM_COMMAND_OPD_M_V1, "m OPD")
                     | (crate::schemas::REQUESTED_PDM_COMMAND_V1, "m OPD")
                     | (crate::schemas::REQUESTED_PDM_COMMAND_V1, "µm OPD")
                     | (crate::schemas::REQUESTED_PDM_COMMAND_V1, "native command")

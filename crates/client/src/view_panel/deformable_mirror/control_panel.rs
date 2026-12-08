@@ -530,7 +530,7 @@ mod tests {
     fn metre_coefficient_widget_submits_five_nanometres_without_conversion() {
         let (control, snapshot) = live_control();
         let mut binding = control.binding().clone();
-        binding.parameter.schema = crate::schemas::REQUESTED_PDM_COMMAND_V1.into();
+        binding.parameter.schema = crate::dm_control::REQUESTED_PDM_COMMAND_OPD_M_V1.into();
         binding.parameter.units = Some("m OPD".into());
         binding.bases[0].units = "m OPD".into();
         binding.bases[0].coefficient_limit = 5e-8;
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(control.draft(), &[5e-9, -5e-9]);
         assert!(
             matches!(actions.as_slice(),[crate::view_panel::RtcPanelAction::ApplyDmOffset {binding,values,..}]
-            if binding.schema == crate::schemas::REQUESTED_PDM_COMMAND_V1
+            if binding.schema == crate::dm_control::REQUESTED_PDM_COMMAND_OPD_M_V1
             && binding.units.as_deref() == Some("m OPD") && values == &[5e-9,-5e-9])
         );
         let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
