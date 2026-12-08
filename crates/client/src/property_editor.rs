@@ -324,20 +324,27 @@ fn show_entry(
 ) {
     completed.shown.push(property.info.key.clone());
     let label = settings_label(ui, property_display_name(&property.info), label_width);
+    let scope = property_scope_id(ui.scope_id(), controls, &property.info.key);
     let (value, state, changed) = ui
-        .vertical(|ui| {
-            let (value, changed) = show_value(ui, property, options.direct_engineering_access);
-            let state =
-                (property_state(property) != "observed").then(|| ui.weak(property_state(property)));
-            (value, state, changed)
-        })
+        .scope_builder(
+            egui::UiBuilder::new()
+                .scope_id(scope)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                let (value, changed) = show_value(ui, property, options.direct_engineering_access);
+                let state = (property_state(property) != "observed")
+                    .then(|| ui.weak(property_state(property)));
+                (value, state, changed)
+            },
+        )
         .inner;
     ui.end_row();
 
     if value.is_pointer_button_down_on() || value.gained_focus() {
         completed.started.push(property.info.key.clone());
     }
-    if options.direct_engineering_access
+    if value.enabled()
+        && options.direct_engineering_access
         && property.info.writable
         && edit_finished(ui, &value, &property.info.shape)
     {
@@ -362,6 +369,15 @@ fn show_entry(
             value,
         });
     }
+}
+
+fn property_scope_id(
+    parent: egui::Id,
+    controls: &SourceControlSnapshot,
+    key: &PropertyKey,
+) -> egui::Id {
+    // Input queued for a previous frame must follow its advertised property, not its row.
+    parent.with((controls.source, controls.prop_info_revision, key))
 }
 
 fn edit_finished(ui: &egui::Ui, response: &egui::Response, shape: &PropertyShape) -> bool {
@@ -449,7 +465,7 @@ fn show_value(
             edit_value(ui, &property.info, &mut draft)
         })
         .inner;
-    let changed = response.changed().then_some(draft);
+    let changed = (response.enabled() && response.changed()).then_some(draft);
     (response, changed)
 }
 

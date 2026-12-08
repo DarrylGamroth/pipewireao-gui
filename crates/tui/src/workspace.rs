@@ -301,7 +301,7 @@ impl Workspace {
             input.draw(frame, search, "Search  ", Style::new());
         } else {
             let prompt = if self.query.is_empty() {
-                "/ Search · A Arrange".to_owned()
+                "/ Search".to_owned()
             } else {
                 format!("/ {}", self.query)
             };

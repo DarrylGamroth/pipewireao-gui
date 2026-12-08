@@ -15,7 +15,7 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph},
 };
 
-use crate::view::{opd_display_units, pad_sign};
+use crate::view::pad_sign;
 
 mod settings;
 
@@ -222,15 +222,15 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         Color::LightBlue,
         Color::LightRed,
     ];
-    let (x_title, y_title, display_scale, series, fixed, equal_axes) = match &plot.axes {
+    let (x_title, y_title, display_units, series, fixed, equal_axes_aspect) = match &plot.axes {
         MeasurementAxes::Time {
             x_title,
             y_title,
-            units,
+            x_unit,
+            y_unit,
             channels,
             selected,
         } => {
-            let (units, scale) = opd_display_units(units);
             let series = channels
                 .iter()
                 .zip(*selected)
@@ -248,35 +248,33 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
                 .collect::<Vec<_>>();
             (
                 x_title.to_string(),
-                axis_title(y_title, units),
-                [1.0, scale],
+                axis_title(y_title, y_unit.label()),
+                [*x_unit, *y_unit],
                 series,
                 None,
-                false,
+                None,
             )
         }
         MeasurementAxes::Xy {
             x_title,
             y_title,
-            x_units,
-            y_units,
+            x_unit,
+            y_unit,
             indices: [x, y],
-            equal_axes,
+            equal_axes_aspect,
             range,
         } => {
-            let (x_units, x_scale) = opd_display_units(x_units);
-            let (y_units, y_scale) = opd_display_units(y_units);
             let points = plot
                 .points()
                 .map(|(_, values)| (values[*x], values[*y]))
                 .collect::<Vec<_>>();
             (
-                axis_title(x_title, x_units),
-                axis_title(y_title, y_units),
-                [x_scale, y_scale],
+                axis_title(x_title, x_unit.label()),
+                axis_title(y_title, y_unit.label()),
+                [*x_unit, *y_unit],
                 vec![("Trajectory", COLOURS[0], points)],
                 *range,
-                *equal_axes,
+                *equal_axes_aspect,
             )
         }
     };
@@ -322,8 +320,8 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     let border = Block::new().borders(Borders::LEFT | Borders::BOTTOM);
     let canvas = border.inner(graph);
     frame.render_widget(border, graph);
-    if equal_axes {
-        equalize_ranges(&mut range, canvas);
+    if let Some(aspect) = equal_axes_aspect {
+        equalize_ranges(&mut range, canvas, aspect);
     }
     let mut datasets: Vec<_> = series
         .iter()
@@ -355,14 +353,12 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             .y_axis(Axis::default().bounds(range[1])),
         canvas,
     );
-    let [x_scale, y_scale] = display_scale;
-    let [x_range, y_range] = range;
     draw_ticks(
         frame,
         canvas,
         y_labels,
         x_labels,
-        [x_range.map(|x| x * x_scale), y_range.map(|y| y * y_scale)],
+        std::array::from_fn(|axis| range[axis].map(|value| display_units[axis].to_display(value))),
     );
     let caption = |area: Rect| Rect::new(canvas.x, area.y, canvas.width, area.height);
     frame.render_widget(Line::raw(y_title), caption(y_caption));
@@ -474,11 +470,11 @@ fn bounds(mut values: impl Iterator<Item = f64>) -> [f64; 2] {
     }
 }
 
-fn equalize_ranges(range: &mut [[f64; 2]; 2], canvas: Rect) {
+fn equalize_ranges(range: &mut [[f64; 2]; 2], canvas: Rect, data_aspect: f64) {
     // Terminal cells are typically twice as tall as they are wide.
     let width = canvas.width.saturating_sub(1).max(1);
     let height = canvas.height.saturating_sub(1).max(1);
-    let aspect = f64::from(width) / (2. * f64::from(height));
+    let aspect = data_aspect * f64::from(width) / (2. * f64::from(height));
     let [x_span, y_span] = range.map(|[low, high]| high - low);
     let (axis, target, span) = if x_span < y_span * aspect {
         (0, y_span * aspect, x_span)

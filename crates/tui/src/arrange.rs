@@ -39,6 +39,47 @@ impl Arrangement {
     pub fn editing(&self) -> bool {
         self.editor.is_some()
     }
+    pub fn naming(&self) -> bool {
+        self.name.is_some()
+    }
+
+    pub fn shortcuts(&self) -> Vec<(&'static str, &'static str)> {
+        if self.naming() {
+            return vec![("Enter", "Save named layout"), ("Esc", "Cancel name")];
+        }
+        if self.loading.is_some() {
+            return vec![
+                ("↑↓", "Choose layout"),
+                ("Enter", "Load into preview"),
+                ("Esc", "Return to Arrange"),
+            ];
+        }
+        let picked = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.picked().is_some());
+        vec![
+            ("↑↓←→", "Select a slot"),
+            ("Space", if picked { "Place panel" } else { "Pick panel" }),
+            (
+                "Esc",
+                if picked {
+                    "Cancel pick"
+                } else {
+                    "Close Arrange"
+                },
+            ),
+            ("Enter", "Apply layout"),
+            ("t", "Cycle template"),
+            ("j / k", "Choose available panel"),
+            ("+", "Add available panel"),
+            ("- / Del", "Remove selected panel"),
+            ("s", "Save named layout"),
+            ("l", "Load named layout"),
+            ("r", "Return to automatic layout"),
+        ]
+    }
+
     pub fn set_visibility(&mut self, id: LayoutPanel, visible: bool) {
         if let Some(layout) = &mut self.current {
             if visible && !layout.panels.contains(&id) {
@@ -321,10 +362,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     ])
     .areas(inner);
     frame.render_widget(
-        Paragraph::new(format!(
-            "Template: {} (t cycles)\nArrows select destination · Space picks / places source",
-            editor.draft().template.label()
-        )),
+        Paragraph::new(vec![
+            Line::raw(format!(
+                "[t] Template · {}",
+                editor.draft().template.label()
+            )),
+            Line::raw("[↑↓←→] Slot  [Space] Pick/place  [F1] Help"),
+        ]),
         heading,
     );
     let cells = cells(
@@ -361,7 +405,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         .get(state.catalog_cursor)
         .map(|(_, _, title)| title.as_str())
         .unwrap_or("None");
-    frame.render_widget(Paragraph::new(format!("j/k choose panel: {available} · + add · - remove\nEnter Apply layout · Esc cancel · s Save named layout · l Load named layout · r automatic\n{}", state.message)), controls);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::raw(format!("[j/k] Panel · {available}")),
+            Line::raw("[+] Add  [-/Del] Remove  [s] Save  [l] Load"),
+            Line::raw("[Enter] Apply  [Esc] Cancel  [r] Automatic"),
+            Line::raw(state.message.as_str()),
+        ]),
+        controls,
+    );
     if let Some(selected) = state.loading {
         let lines: Vec<_> = state
             .saved
@@ -383,10 +435,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         frame.render_widget(
             Paragraph::new(lines)
                 .scroll((selected.saturating_sub(1) as u16, 0))
-                .block(
-                    Block::bordered()
-                        .title("Load named layout · ↑/↓ choose · Enter load · Esc cancel"),
-                ),
+                .block(Block::bordered().title("Load named layout · [F1] Help · [Esc] Back")),
             inner,
         );
     } else if let Some(input) = &state.name {
@@ -541,6 +590,91 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn keyboard_help_preserves_arrange_pick_draft_name_and_focus() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new(None, None);
+        let mut terminal = Terminal::new(TestBackend::new(54, 16)).unwrap();
+        let mut screen = |app: &mut App| -> String {
+            terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, app);
+                })
+                .unwrap()
+                .buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        app.key(KeyCode::F(2));
+        assert!(app.workspace.focused);
+        app.key(KeyCode::Char('A'));
+        app.key(KeyCode::Char('t'));
+        assert!(screen(&mut app).contains("[F1] Help"));
+        let draft = |app: &App| {
+            app.workspace
+                .arrangement
+                .editor
+                .as_ref()
+                .unwrap()
+                .draft()
+                .clone()
+        };
+        let initial = draft(&app);
+        app.key(KeyCode::Char(' '));
+        app.key(KeyCode::F(1));
+        let help = screen(&mut app);
+        assert!(help.contains("Keyboard shortcuts"));
+        assert!(help.contains("[Esc]  Cancel pick"));
+        assert!(help.contains("[Home/End] First/Last"));
+        app.key(KeyCode::Char('t'));
+        app.key(KeyCode::End);
+        assert!(screen(&mut app).contains("Return to automatic layout"));
+        app.key(KeyCode::Home);
+        app.key(KeyCode::Esc);
+        assert_eq!(draft(&app), initial);
+        assert!(
+            app.workspace
+                .arrangement
+                .editor
+                .as_ref()
+                .unwrap()
+                .picked()
+                .is_some()
+        );
+        app.key(KeyCode::Esc);
+        assert!(
+            app.workspace
+                .arrangement
+                .editor
+                .as_ref()
+                .unwrap()
+                .picked()
+                .is_none()
+        );
+
+        app.key(KeyCode::Char('s'));
+        for character in "Night shift".chars() {
+            app.key(KeyCode::Char(character));
+        }
+        app.key(KeyCode::F(1));
+        let help = screen(&mut app);
+        assert!(help.contains("[Enter]  Save named layout"));
+        assert!(help.contains("Erase text"));
+        app.key(KeyCode::Backspace);
+        app.key(KeyCode::F(1));
+        assert_eq!(
+            app.workspace.arrangement.name.as_ref().unwrap().text(),
+            "Night shift"
+        );
+        app.key(KeyCode::Esc);
+        app.key(KeyCode::Esc);
+        assert!(!app.workspace.arrangement.editing());
+        assert!(app.workspace.focused);
+    }
+
     #[test]
     fn corrupt_storage_does_not_apply_a_layout() {
         let directory = tempfile::tempdir().unwrap();

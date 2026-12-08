@@ -1,9 +1,8 @@
 """Check RTC deadlines using real WebSocket callbacks and deferred UI polling."""
 
-from dm_deadline_case import DmFixture
+from dm_deadline_case import DmFixture, EXPECTED_PISTON_VECTOR, edit_fixture_piston
 from live_review import state, wait_state, connect, disconnect, open_event_log
 from review import click, text_at
-from rtc_ui_review import edit_numeric
 
 
 def open_clocked_browser(page, url, *, freeze_status=False):
@@ -150,7 +149,7 @@ def edit_timeout(page, url, submit):
     wait_state(page, 'state.instrument_verified && state.rtc.graph_session_matches && !state.rtc.pending')
     click(page, 'Shape control', side='tree')
     wait_state(page, "state.rtc.dm_controls.some(c => c.observed.length === 1 && c.observed[0] === 0)")
-    edit_numeric(page, 'Piston', .001)
+    edit_fixture_piston(page)
     wait_state(page, 'state.rtc.preflight_pending')
     if submit:
         route, reply = fixture.held_status
@@ -162,6 +161,7 @@ def edit_timeout(page, url, submit):
     assert ('submitted outcome is unknown' if submit else 'edit was not sent') in diagnostic, expired
     assert len(fixture.offsets) == int(submit) and fixture.sockets.count('/rtc') == 1
     if submit:
+        assert fixture.offsets == [EXPECTED_PISTON_VECTOR], fixture.offsets
         assert any('Unknown' in entry and 'Parameter' in entry for entry in expired['history']), expired
     return dict(diagnostic=diagnostic, offset_messages=len(fixture.offsets))
 

@@ -744,7 +744,7 @@ fn readout_content_width(ui: &egui::Ui) -> f32 {
 }
 
 fn readout_content_height(ui: &egui::Ui, label: &str, content_width: f32) -> f32 {
-    let label_height = egui::WidgetText::from(egui::RichText::new(label).weak())
+    let label_height = egui::WidgetText::from(egui::RichText::new(label))
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Wrap),
@@ -788,7 +788,7 @@ pub(crate) fn show_readouts<'a>(
                     ui.set_height(content_height);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add(egui::Label::new(egui::RichText::new(label).weak()).wrap());
+                        ui.add(egui::Label::new(label).wrap());
                         ui.monospace(value);
                     });
                 });
@@ -823,6 +823,54 @@ fn readout_column_count(
 mod tests {
     use super::*;
     use crate::test_ui::HeadlessContext as _;
+
+    #[test]
+    fn live_readout_labels_and_connection_state_use_normal_text_in_both_themes() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let context = egui::Context::default();
+            let expected = visuals.text_color();
+            let bg = visuals.panel_fill;
+            context.set_visuals(visuals);
+            let output = context.run_test_ui(Default::default(), |ui| {
+                show_readouts(ui, "readout-contrast", [("Actuators", "97".into())]);
+                super::super::RtcPanel::default().show_content(
+                    ui,
+                    &crate::rtc::RtcSnapshot {
+                        connected: true,
+                        fresh_status: true,
+                        ..Default::default()
+                    },
+                    PanelContent::Display,
+                    &mut Vec::new(),
+                );
+            });
+            for label in ["Actuators", "97", "Connected"] {
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                        _ => None,
+                    })
+                    .unwrap();
+                let color = text.galley.job.sections[0].format.color;
+                let color =
+                    text.override_text_color
+                        .unwrap_or(if color == egui::Color32::PLACEHOLDER {
+                            text.fallback_color
+                        } else {
+                            color
+                        });
+                assert_eq!(color, expected, "{label}");
+                let light = |c| {
+                    let c = egui::Rgba::from(c);
+                    0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+                };
+                let (a, b) = (light(color), light(bg));
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{label}");
+            }
+        }
+    }
 
     fn split_frame(
         context: &egui::Context,

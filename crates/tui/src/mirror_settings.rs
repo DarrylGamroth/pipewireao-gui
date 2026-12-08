@@ -3,6 +3,7 @@ use pipewireao_gui::{
     client::NodeIdentity,
     dm_control::{BasisDefinition, BasisEdit, ShapeControl, ShapeEdit},
     rtc::RtcSnapshot,
+    units::DisplayUnit,
     view_panel::{
         DeformableMirrorColourRange as ColourRange, DeformableMirrorPresentation,
         DeformableMirrorValues, OBSERVED_OFFSET_LABEL, ViewPanel,
@@ -14,8 +15,9 @@ use ratatui::{
 };
 
 use crate::{
+    mirrors::mirror_sample,
     settings::{Action, Section},
-    view::{MapScale, opd_display_units},
+    view::MapScale,
 };
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -40,7 +42,7 @@ enum Field {
     Range,
     DisplayLimit,
     Actuator,
-    Offset,
+    Offset(usize),
     Mode(usize, usize),
     XCycles(usize),
     YCycles(usize),
@@ -81,14 +83,26 @@ impl MapSettings {
         }
     }
 
-    fn display_units<'a>(&self, view: &'a ViewPanel) -> (&'a str, f64) {
-        opd_display_units(
-            view.native_dm_units(self.presentation.values)
-                .unwrap_or_default(),
-        )
+    fn range_display_unit<'a>(&self, view: &'a ViewPanel) -> DisplayUnit<'a> {
+        let product = self.presentation.values;
+        let units = view.native_dm_units(product).unwrap_or_default();
+        self.presentation
+            .display_unit(units, view.dm_mirror_limit(product), &[])
     }
 
-    fn cycle_range(&mut self, view: &ViewPanel, forward: bool) {
+    fn set_display_limit(&mut self, text: &str, factor: f64) -> Result<(), &'static str> {
+        let limit = text
+            .parse::<f64>()
+            .ok()
+            .map(|limit| (limit / factor) as f32)
+            .filter(|limit| DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.contains(limit))
+            .ok_or("Enter a positive limit within the supported range")?;
+        self.presentation.symmetric_limit = Some(limit);
+        self.custom_limit = Some(limit);
+        Ok(())
+    }
+
+    fn cycle_range(&mut self, view: &ViewPanel, shape_control: bool, forward: bool) {
         let mirror_limit = view.dm_mirror_limit(self.presentation.values);
         let range = match (self.range(mirror_limit), forward) {
             (ColourRange::Auto, true) | (ColourRange::Custom, false) if mirror_limit.is_some() => {
@@ -100,8 +114,7 @@ impl MapSettings {
         self.presentation.use_mirror_limits = range == ColourRange::MirrorLimits;
         self.presentation.symmetric_limit = if range == ColourRange::Custom {
             let limit = self.custom_limit.unwrap_or_else(|| {
-                let values = view
-                    .native_dm_sample(self.presentation.values)
+                let values = mirror_sample(view, self.presentation.values, shape_control)
                     .map(|sample| sample.displayed_values(&self.presentation).0);
                 DeformableMirrorPresentation::default()
                     .display_limit(None, values.as_deref().unwrap_or_default())
@@ -115,10 +128,18 @@ impl MapSettings {
     }
 }
 
-type OffsetReadback = (Option<NodeIdentity>, Vec<f32>);
+enum EditToken {
+    Actuator,
+    DisplayFactor(f64),
+    OffsetReadback {
+        source: Option<NodeIdentity>,
+        observed: Vec<f32>,
+        factor: f64,
+    },
+}
 
 pub struct Settings {
-    renderer: crate::settings::Settings<Group, Field, Option<OffsetReadback>>,
+    renderer: crate::settings::Settings<Group, Field, EditToken>,
     shape_control: bool,
     initialized_bases: bool,
 }
@@ -137,8 +158,8 @@ impl Settings {
         }
     }
 
-    pub fn entering_text(&self) -> bool {
-        self.renderer.entering_text()
+    pub fn input_mode(&self) -> Option<crate::settings::InputMode> {
+        self.renderer.input_mode()
     }
 
     pub fn handles(&self, key: KeyCode) -> bool {
@@ -162,25 +183,21 @@ impl Settings {
             }
             let actuator = view.selected_dm_actuator().unwrap_or_default();
             let offset = control.manual().get(actuator);
-            let units = control
-                .binding()
-                .parameter
-                .units
-                .as_deref()
-                .unwrap_or_default();
+            let range = view.dm_actuator_range(actuator);
+            let unit = offset_display_unit(control, range.as_ref());
             sections.push((
                 Group::ManualOffsets,
                 "Manual actuator offsets",
                 vec![
                     Row::new(Field::Actuator, "Actuator", (actuator + 1).to_string()),
                     Row::new(
-                        Field::Offset,
-                        format!("Offset ({units})"),
-                        offset.map_or_else(|| "—".into(), |value| value.to_string()),
+                        Field::Offset(actuator),
+                        format!("Offset ({})", unit.label()),
+                        offset.map_or_else(|| "—".into(), |&value| unit.format_f32(value)),
                     )
                     .editable(
                         offset.is_some()
-                            && view.dm_actuator_range(actuator).is_some()
+                            && range.is_some()
                             && control.binding().controls_actuator(actuator),
                     ),
                 ],
@@ -216,13 +233,13 @@ impl Settings {
             ColourRange::MirrorLimits => mirror_limit,
             ColourRange::Custom => map.presentation.symmetric_limit,
         } {
-            let (units, factor) = map.display_units(view);
-            let label = if units.is_empty() {
+            let unit = map.range_display_unit(view);
+            let label = if unit.label().is_empty() {
                 "Display limit".to_owned()
             } else {
-                format!("Display limit ({units})")
+                format!("Display limit ({})", unit.label())
             };
-            let display_limit = f64::from(limit) * factor;
+            let display_limit = unit.to_display(limit.into());
             let value = if display_limit <= f64::from(f32::MAX) {
                 (display_limit as f32).to_string()
             } else {
@@ -292,10 +309,10 @@ impl Settings {
         ) {
             Some(Action::Activate(row, _)) if row.field == Field::MapScale => map.scale.toggle(),
             Some(Action::Activate(row, key)) if row.field == Field::Range => {
-                map.cycle_range(view, key != KeyCode::Left);
+                map.cycle_range(view, shape_control, key != KeyCode::Left);
             }
             Some(Action::Activate(row, KeyCode::Enter)) => {
-                let readback = match row.field {
+                let token = match row.field {
                     Field::Roles => {
                         map.presentation.show_correction_roles ^= true;
                         return;
@@ -308,7 +325,10 @@ impl Settings {
                         map.presentation.remove_tip_tilt ^= true;
                         return;
                     }
-                    Field::DisplayLimit | Field::Actuator => None,
+                    Field::DisplayLimit => {
+                        EditToken::DisplayFactor(map.range_display_unit(view).factor())
+                    }
+                    Field::Actuator => EditToken::Actuator,
                     _ => {
                         let Some(control) = view
                             .dm_control_state()
@@ -318,27 +338,33 @@ impl Settings {
                                 .show_error("Wait for a verified offset before editing");
                             return;
                         };
-                        Some((control.source(), control.observed().to_vec()))
+                        let factor = match row.field {
+                            Field::Offset(actuator) => offset_display_unit(
+                                control,
+                                view.dm_actuator_range(actuator).as_ref(),
+                            )
+                            .factor(),
+                            Field::Mode(index, _) | Field::Amplitude(index) => {
+                                let basis = &control.binding().bases[index];
+                                DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into())
+                                    .factor()
+                            }
+                            _ => 1.0,
+                        };
+                        EditToken::OffsetReadback {
+                            source: control.source(),
+                            observed: control.observed().to_vec(),
+                            factor,
+                        }
                     }
                 };
-                self.renderer.begin_edit(row, readback);
+                self.renderer.begin_edit(row, token);
             }
             Some(Action::Apply(edit)) => {
                 let text = edit.text.text().trim();
-                let result = match edit.field {
-                    Field::DisplayLimit => text
-                        .parse::<f64>()
-                        .ok()
-                        .map(|limit| (limit / map.display_units(view).1) as f32)
-                        .filter(|limit| {
-                            DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.contains(limit)
-                        })
-                        .map(|limit| {
-                            map.presentation.symmetric_limit = Some(limit);
-                            map.custom_limit = Some(limit);
-                        })
-                        .ok_or("Enter a positive limit within the supported range"),
-                    Field::Actuator => view
+                let result = match &edit.token {
+                    EditToken::DisplayFactor(factor) => map.set_display_limit(text, *factor),
+                    EditToken::Actuator => view
                         .dm_control_state()
                         .and_then(|control| {
                             let index = text.parse::<usize>().ok()?.checked_sub(1)?;
@@ -346,21 +372,25 @@ impl Settings {
                         })
                         .map(|index| view.select_dm_actuator(index))
                         .ok_or("Enter a valid actuator number"),
-                    _ if edit.token.as_ref().is_some_and(|(source, observed)| {
-                        view.dm_control_state().is_some_and(|control| {
-                            control.can_edit(rtc, session_matches)
-                                && control.source() == *source
-                                && control
-                                    .observed()
-                                    .iter()
-                                    .map(|value| value.to_bits())
-                                    .eq(observed.iter().map(|value| value.to_bits()))
-                        })
+                    EditToken::OffsetReadback {
+                        source,
+                        observed,
+                        factor,
+                    } if view.dm_control_state().is_some_and(|control| {
+                        control.can_edit(rtc, session_matches)
+                            && control.source() == *source
+                            && control
+                                .observed()
+                                .iter()
+                                .map(|value| value.to_bits())
+                                .eq(observed.iter().map(|value| value.to_bits()))
                     }) =>
                     {
-                        apply(view, rtc, session_matches, edit.field, text)
+                        apply(view, rtc, session_matches, edit.field, text, *factor)
                     }
-                    _ => Err("The observed offset changed. Select the setting again"),
+                    EditToken::OffsetReadback { .. } => {
+                        Err("The observed offset changed. Select the setting again")
+                    }
                 };
                 if let Err(error) = result {
                     self.renderer.reject(edit, error);
@@ -421,8 +451,23 @@ impl Settings {
     }
 }
 
+fn offset_display_unit<'a>(
+    control: &'a ShapeControl,
+    range: Option<&std::ops::RangeInclusive<f32>>,
+) -> DisplayUnit<'a> {
+    let units = control
+        .binding()
+        .parameter
+        .units
+        .as_deref()
+        .unwrap_or_default();
+    let magnitude = range.map_or(0.0, |range| range.start().abs().max(range.end().abs()));
+    DisplayUnit::for_range(units, magnitude.into())
+}
+
 fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
     let basis = &control.binding().bases[index];
+    let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
     if let Some(contribution) = control.fourier_contribution(index) {
         [
             (
@@ -442,8 +487,8 @@ fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
             ),
             (
                 Field::Amplitude(index),
-                format!("Amplitude ({})", basis.units),
-                contribution.amplitude.to_string(),
+                format!("Amplitude ({})", unit.label()),
+                unit.format_f32(contribution.amplitude),
             ),
         ]
         .into_iter()
@@ -457,8 +502,8 @@ fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
             .map(|(mode, (shape, value))| {
                 Row::new(
                     Field::Mode(index, mode),
-                    format!("{} ({})", shape.name, basis.units),
-                    value.to_string(),
+                    format!("{} ({})", shape.name, unit.label()),
+                    unit.format_f32(*value),
                 )
             })
             .collect()
@@ -473,19 +518,26 @@ fn apply(
     session_matches: bool,
     field: Field,
     text: &str,
+    factor: f64,
 ) -> Result<(), &'static str> {
     let control = view.dm_control_state().ok_or("Shape control unavailable")?;
     let number = || {
-        text.trim()
-            .parse::<f32>()
-            .ok()
+        let value = if factor == 1.0 {
+            text.parse::<f32>().ok()
+        } else {
+            text.parse::<f64>()
+                .ok()
+                .map(|displayed| (displayed / factor) as f32)
+        };
+        value
             .filter(|value| value.is_finite())
             .ok_or("Enter a finite number")
     };
     match field {
-        Field::Offset => {
-            let index = view.selected_dm_actuator().unwrap_or_default();
-            if index >= control.manual().len() {
+        Field::Offset(index) => {
+            if index != view.selected_dm_actuator().unwrap_or_default()
+                || index >= control.manual().len()
+            {
                 return Err("Select an actuator available for manual offsets");
             }
             let value = number()?;

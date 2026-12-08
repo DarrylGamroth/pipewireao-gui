@@ -83,15 +83,15 @@ impl RtcSessionPicker {
                                 .copied()
                                 .unwrap_or(0)
                                 > 1;
+                            let title = if duplicate_label {
+                                format!("{} · {}", record.label, record.session_id)
+                            } else {
+                                record.label.clone()
+                            };
                             ui.push_id(&record.session_id, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        let title = if duplicate_label {
-                                            format!("{} · {}", record.label, record.session_id)
-                                        } else {
-                                            record.label.clone()
-                                        };
-                                        ui.strong(title).on_hover_text(format!(
+                                        ui.strong(&title).on_hover_text(format!(
                                             "Session {}\nOwner PID {}\n{}",
                                             record.session_id, record.owner_pid, record.remote
                                         ));
@@ -111,6 +111,11 @@ impl RtcSessionPicker {
                                                     if pending { "Checking…" } else { "Connect" };
                                                 if ui
                                                     .add_enabled(enabled, egui::Button::new(label))
+                                                    .accessible_name(if pending {
+                                                        format!("Checking {title}")
+                                                    } else {
+                                                        format!("Connect to {title}")
+                                                    })
                                                     .clicked()
                                                 {
                                                     action = Some(

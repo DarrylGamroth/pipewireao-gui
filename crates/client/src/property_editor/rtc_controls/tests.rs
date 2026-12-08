@@ -1543,6 +1543,43 @@ fn edit_count_proposal(editor: &mut RtcPropertyEditor, rtc: &RtcSnapshot, value:
 }
 
 #[test]
+fn queued_scalar_edit_cannot_change_a_replacement_transaction_proposal() {
+    let (_, rtc, mut editor) = fixture();
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    transaction_frame(&context, &mut editor, &rtc, vec![]);
+    edit_count_proposal(&mut editor, &rtc, 11);
+    let (output, _) = transaction_frame(&context, &mut editor, &rtc, vec![]);
+    let original_edit = super::super::tests::numeric_edit(output, 27.0);
+    let target = editor.transaction.as_ref().unwrap();
+    let key = PropertyKey::Name("loop:limit".into());
+    editor.composer = Some(Proposal::Scalar {
+        proposal: RtcScalarProposal::new(&target.graph, &key, &target.controls, &rtc).unwrap(),
+        value: PropertyValue::Integer(20),
+    });
+    let (output, actions) = transaction_frame(&context, &mut editor, &rtc, vec![original_edit]);
+    assert!(actions.is_empty());
+    assert!(matches!(
+        editor.composer,
+        Some(Proposal::Scalar {
+            value: PropertyValue::Integer(20),
+            ..
+        })
+    ));
+
+    let current_edit = super::super::tests::numeric_edit(output, 30.0);
+    let (_, actions) = transaction_frame(&context, &mut editor, &rtc, vec![current_edit]);
+    assert!(actions.is_empty());
+    assert!(matches!(
+        editor.composer,
+        Some(Proposal::Scalar {
+            value: PropertyValue::Integer(30),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn transaction_requires_a_new_proposal_after_owner_value_changes() {
     let (_, mut rtc, mut editor) = fixture();
     let context = egui::Context::default();

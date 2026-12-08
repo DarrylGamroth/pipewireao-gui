@@ -10,6 +10,7 @@ from review import click
 from rtc_ui_review import edit_numeric
 
 OFFSET_SCHEMA = 'pipewireao/dm-offset-opd-um-f32/1'
+EXPECTED_PISTON_VECTOR = (4, 6, struct.unpack('<f', struct.pack('<f', .001))[0])
 DM_CONFIG = f'''schema_version: 11
 session: {{label: fixture, instrument: owner, graphs: [dm]}}
 view:
@@ -157,6 +158,12 @@ class DmFixture(Fixture):
         pass
 
 
+def edit_fixture_piston(page):
+    # The fixture's 0.05 µm coefficient limit yields a nanometre editor.
+    # Enter 1 nm OPD and verify the resulting 0.001 µm OPD on the wire.
+    edit_numeric(page, 'Piston (nm OPD)', 1)
+
+
 def dm_deadline(page, url, elapsed_ms):
     page.add_init_script('''(() => {
         const now = performance.now.bind(performance);
@@ -194,7 +201,7 @@ def dm_deadline(page, url, elapsed_ms):
     click(page, 'Shape control', side='tree')
     wait_state(page, "state.rtc.dm_controls.some(c => c.observed.length === 1 && c.observed[0] === 0)")
     assert not fixture.enabled
-    edit_numeric(page, 'Piston', .001)
+    edit_fixture_piston(page)
     wait_state(page, 'state.rtc.preflight_pending')
     assert fixture.held_status and not fixture.offsets
     assert page.evaluate('dmDeadlineClock.time') is not None
@@ -217,8 +224,7 @@ def dm_deadline(page, url, elapsed_ms):
     wait_state(page, '!state.rtc.preflight_pending && (state.rtc.dm_issued || state.rtc.dm_controls.some(c => c.error))')
     result = state(page)['rtc']
     if elapsed_ms < 30000:
-        expected = struct.unpack('<f', struct.pack('<f', .001))[0]
-        assert fixture.offsets == [(4, 6, expected)], fixture.offsets
+        assert fixture.offsets == [EXPECTED_PISTON_VECTOR], fixture.offsets
         assert result['dm_issued']['view'] == 'mirror', result
     else:
         assert not fixture.offsets, (elapsed_ms, fixture.offsets)

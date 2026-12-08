@@ -356,6 +356,10 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
         header: impl FnOnce(&mut egui::Ui),
     ) -> Vec<Action<K>> {
         self.reconcile(groups);
+        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+            node.set_role(egui::Role::Navigation);
+            node.set_label("Workspace");
+        });
         ui.horizontal(|ui| {
             ui.strong("Workspace");
             header(ui);
@@ -404,6 +408,10 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
         };
         let path = format!("{ancestors} {}", group.title);
         header.show(ui, |ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::Role::Group);
+                node.set_label(group.title.clone());
+            });
             for panel in &group.panels {
                 if panel.matches(query, &path) {
                     self.show_panel(ui, panel, right, actions);
@@ -445,6 +453,10 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                             "{}\n{}\n{}",
                             panel.title, panel.status, panel.details
                         ));
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_label(panel.title.clone());
+                        node.set_description(panel.status.clone());
+                    });
                     let icon = if panel.visible {
                         Icon::Visible
                     } else {

@@ -9,7 +9,7 @@ from playwright.sync_api import TimeoutError
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, response, text
 from dm_deadline_case import DmFixture
 from live_review import state, wait_state, open_connection, connect, open_event_log, wait_connection_closed
-from review import click, text_at
+from review import click, painted, text_at
 from rtc_deadline_case import advance_clock, open_clocked_browser, pause_frames, wait_message
 from rtc_ui_review import submit_transaction
 
@@ -298,17 +298,32 @@ def connection_workflow(page, url):
     replacement = wait_state(page, f"state.generation > {before['generation']}"
                              f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
                              " && state.rtc.fresh_status && state.status === 'Connected' && state")
-    fixture.observers['attachment=' + 'c' * 48].close(code=1001, reason='Fixture observer stopped')
-    wait_state(page, "state.status === 'Disconnected'")
+    attachment = fixture.observers['attachment=' + 'c' * 48]
+    assert replacement['rtc']['state'] == 'Running'
+    live_events = fixture.events
+    attachment.close(code=1001, reason='Fixture observer stopped')
+    wait_state(page, "state.status === 'Disconnected' && !state.rtc.connected && !state.rtc.fresh_status && state.rtc.state === null")
     text_at(page, 'Reconnect…')
-    fixture.lifecycle = 5
-    open_connection(page)
+    headline = 'Lost connection to the bridge'
+    text_at(page, headline)
+    assert sum(row['text'] == headline for row in painted(page)) == 1
+    text_at(page, 'RTC state unknown')
+    page.wait_for_timeout(500)
+    assert fixture.events == live_events and fixture.lifecycle == 4
+    click(page, 'Show Event log', settled=True)
+    close_detail = 'Bridge WebSocket closed (code 1001): Fixture observer stopped'
+    text_at(page, close_detail)
     click(page, 'Reconnect', settled=True)
     recovered = wait_state(page, f"state.generation > {replacement['generation']}"
                                  f" && state.rtc.selected_uuid === {json.dumps(REPLACEMENT)}"
                                  " && state.rtc.fresh_status && state.status === 'Connected' && state")
+    assert recovered['rtc']['state'] == 'Running'
+    assert not any(row['text'] == headline for row in painted(page))
+    fixture.lifecycle = 5
+    wait_state(page, "state.rtc.fresh_status && state.rtc.state === 'Fault'")
     open_event_log(page)
-    latest = text_at(page, 'fixture · Fault')
+    fault = 'fixture · Running → Fault'
+    latest = text_at(page, fault)
     text_at(page, 'fixture disconnected')
     page.mouse.move(latest['x'], latest['y'])
     page.mouse.wheel(0, -1200)
@@ -320,6 +335,10 @@ def connection_workflow(page, url):
     download = pending.value
     assert download.suggested_filename == 'event-log.txt'
     history = download.path().read_text(encoding='utf-8')
-    assert history.index('Fixture session disappeared') < history.index('ERROR [RTC] fixture · Fault')
+    assert history.index('Fixture session disappeared') < history.index(f'ERROR [RTC] {fault}')
+    assert f'ERROR [Bridge] {close_detail}' in history
+    assert 'INFO [PipeWire] Disconnected' in history
     assert 'INFO [RTC] fixture disconnected' in history
-    return dict(retained=original, recovered=recovered['rtc']['selected_uuid'], log_history=True)
+    assert not fixture.writes
+    return dict(retained=original, recovered=recovered['rtc']['selected_uuid'], log_history=True,
+                recovery_headline=headline, rtc_remained_running=True)

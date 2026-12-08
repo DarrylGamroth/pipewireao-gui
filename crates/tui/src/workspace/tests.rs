@@ -628,7 +628,13 @@ fn arrange_is_discoverable_and_modal_mouse_targets_are_empty() {
     let mut terminal = Terminal::new(TestBackend::new(130, 42)).unwrap();
     app.key(KeyCode::F(2));
     let (rows, _) = draw(&mut app, &mut terminal);
-    assert!(rows.iter().any(|row| row.contains("A Arrange")));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains("Arrange layout…"))
+            .count(),
+        1
+    );
+    assert!(rows.iter().any(|row| row.contains("[A] Arrange layout…")));
     app.key(KeyCode::Char('A'));
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert!(rows.iter().any(|row| row.contains("Arrange layout")));

@@ -264,6 +264,87 @@ fn keyboard_help_lists_available_rtc_commands_and_captures_keystrokes() {
 }
 
 #[test]
+fn compact_session_tiles_keep_the_session_and_loop_state_visible() {
+    use crate::mouse::Button;
+
+    let (mut app, peer) = app();
+    app.target = None;
+    app.entries = vec![RtcSessionEntry::verified(app.selected.as_ref().unwrap())];
+    app.binding
+        .as_mut()
+        .unwrap()
+        .correction_loops
+        .push(CorrectionLoopBinding {
+            id: "correction".into(),
+            title: "Correction".into(),
+            graph: GRAPH.into(),
+            property: BOOLEAN_PROPERTY.into(),
+        });
+    app.submit(RtcCommand::Properties {
+        graph: GRAPH.into(),
+    })
+    .unwrap();
+    reply(
+        &peer,
+        peer.take_request().unwrap(),
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(true))].into(),
+        },
+    );
+    app.poll();
+    assert_eq!(app.loop_closed(0), Some(true));
+
+    for (width, height) in [(40, 14), (140, 32)] {
+        if width > 40 {
+            app.workspace.resize(width);
+            app.workspace.toggle();
+            app.workspace.toggle_pin(Panel::Graph);
+            app.toggle_settings();
+        }
+        let mut targets = crate::mouse::MouseTargets::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let buffer = terminal
+            .draw(|frame| targets = crate::view::draw(frame, &mut app))
+            .unwrap()
+            .buffer;
+        let tile = targets
+            .tiles
+            .iter()
+            .find_map(|&(panel, rect)| (panel == Panel::Session).then_some(rect))
+            .unwrap();
+        if width > 40 {
+            assert!((42..64).contains(&tile.width));
+            assert!(
+                targets
+                    .tiles
+                    .iter()
+                    .any(|(panel, _)| *panel == Panel::Graph)
+            );
+            assert!(app.settings_open());
+        }
+        let row = |y| {
+            (tile.x..tile.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        assert!((tile.y..tile.bottom()).any(|y| row(y).contains("fixture-id")));
+        let state = (tile.y..tile.bottom())
+            .find(|&y| row(y).contains("Correction · Closed"))
+            .expect("separated loop name and state");
+        let action = targets
+            .buttons
+            .iter()
+            .find_map(|(rect, button)| {
+                matches!(button, Button::Loop(0, LoopIntent::Set(false))).then_some(*rect)
+            })
+            .expect("visible Open action");
+        assert_eq!(action.y, state + 1);
+        assert!(row(action.y).contains("[Open]"));
+    }
+}
+
+#[test]
 fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -1492,12 +1573,24 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     assert!(app.status.is_empty(), "{}", app.status);
     for width in [48, 100] {
         let mut resized = Terminal::new(TestBackend::new(width, 28)).unwrap();
-        let (row, mouse) = draw_loop_row(&mut resized, &mut app);
-        assert!(row.contains("Closed") && row.ends_with("[Open]││"), "{row}");
-        assert!(mouse.buttons.iter().any(|(bounds, action)| matches!(
-            action,
-            Button::Loop(0, LoopIntent::Set(false))
-        ) && bounds.right() == width - 2));
+        let mut mouse = crate::mouse::MouseTargets::default();
+        let buffer = resized
+            .draw(|frame| mouse = crate::view::draw(frame, &mut app))
+            .unwrap()
+            .buffer;
+        let (open, _) = mouse
+            .buttons
+            .iter()
+            .find(|(_, action)| matches!(action, Button::Loop(0, LoopIntent::Set(false))))
+            .expect("Open was shown for the observed closed loop");
+        assert_eq!(open.right(), width - 2);
+        let row = |y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        assert!(row(open.y - u16::from(width == 48)).contains("Correction · Closed"));
+        assert!(row(open.y).ends_with("[Open]││"));
     }
 
     app.key(KeyCode::Char('o'));
@@ -1806,6 +1899,18 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
         for character in label.chars() {
             app.key(KeyCode::Char(character));
         }
+        app.key(KeyCode::F(1));
+        let (_, help) = render(&mut app);
+        assert!(help.iter().any(|row| row.contains("[Enter]  Filter")));
+        assert!(help.iter().any(|row| row.contains("Erase text")));
+        app.key(KeyCode::Char('x'));
+        app.key(KeyCode::Esc);
+        let (_, search) = render(&mut app);
+        assert!(
+            search
+                .iter()
+                .any(|row| row.contains(&format!("Search settings  {label}")))
+        );
         app.key(KeyCode::Enter);
 
         let (targets, rows) = render(&mut app);
@@ -2373,12 +2478,34 @@ fn session_settings_toggle_boolean_after_background_read() {
     )
     .unwrap();
     app.key(KeyCode::Enter);
-    assert!(app.choosing_session_property());
+    assert_eq!(
+        app.settings_input(),
+        Some(crate::settings::InputMode::Choices)
+    );
+    app.key(KeyCode::F(1));
+    let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
+    let help: String = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap()
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(help.contains("[←→ / Space]  Choose"));
+    assert!(!help.contains("Erase text"));
+    app.key(KeyCode::Char(' '));
+    app.key(KeyCode::Esc);
     // Legacy terminals send held Enter as repeated presses. Enter alone
     // never changes a Boolean.
     app.key(KeyCode::Enter);
     app.key(KeyCode::Enter);
-    assert!(app.choosing_session_property());
+    assert_eq!(
+        app.settings_input(),
+        Some(crate::settings::InputMode::Choices)
+    );
     app.key(KeyCode::Char(' '));
     app.key(KeyCode::Enter);
     assert!(!app.editing_settings());
@@ -2474,7 +2601,10 @@ fn session_settings_edit_enum_labels_and_long_strings() {
         }
         app.key(KeyCode::Enter);
         app.key(KeyCode::Enter);
-        assert_eq!(app.choosing_session_property(), enumeration);
+        assert_eq!(
+            app.settings_input() == Some(crate::settings::InputMode::Choices),
+            enumeration
+        );
         if enumeration {
             app.key(KeyCode::Right);
             let mut terminal = Terminal::new(TestBackend::new(150, 32)).unwrap();

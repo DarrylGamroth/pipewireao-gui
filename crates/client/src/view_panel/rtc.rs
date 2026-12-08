@@ -96,22 +96,36 @@ impl RtcPanel {
         self.loops.lifecycle_controls_disabled = !enabled;
     }
     /// Show the session control contract without emitting an action.
-    pub fn show_help(&self, ui: &mut egui::Ui) {
-        super::help::show_controls(
-            ui,
-            &[
-                ("Start / Stop", "Acquisition"),
-                (
-                    "Open / Close loop",
-                    "Hold / resume correction; acquisition continues",
-                ),
-                ("Reset", "RTC state"),
-                ("Refresh", "Read status"),
-                ("Disconnect", "Leave RTC running"),
-                ("Unknown outcome", "Unresolved · no automatic retry"),
-                ("Lost response", "Refresh cannot resolve"),
-            ],
-        );
+    pub fn show_help(&self, ui: &mut egui::Ui, snapshot: &RtcSnapshot, preview: bool) {
+        if preview || !snapshot.connected {
+            ui.label(if preview {
+                "Preview of the Session panel. Connect to a running RTC to see its operating state."
+            } else {
+                "Open Connection and select an RTC session to inspect its state."
+            });
+            return;
+        }
+        let mut rows = Vec::new();
+        if self.controls_available(snapshot)
+            && snapshot.fresh_status
+            && snapshot.session_id.is_some()
+            && !self.loops.lifecycle_controls_disabled
+        {
+            rows.extend([("Start / Stop", "Acquisition"), ("Reset", "RTC state")]);
+        }
+        if !self.loops.bindings().is_empty() {
+            rows.push((
+                "Loop controls",
+                "Open holds correction and Close resumes it when the owner offers these actions. Acquisition continues.",
+            ));
+        }
+        rows.extend([
+            ("Refresh", "Read status"),
+            ("Disconnect", "Leave RTC running"),
+            ("Unknown outcome", "Unresolved · no automatic retry"),
+            ("Lost response", "Refresh cannot resolve"),
+        ]);
+        super::help::show_controls(ui, &rows);
     }
 
     /// Forget operator actions and notices belonging to the previous attachment.

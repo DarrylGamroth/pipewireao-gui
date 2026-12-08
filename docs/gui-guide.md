@@ -55,7 +55,7 @@ moves the selection in the list or map under the pointer. You can also use
 left and right to switch products and up and down to inspect actuators in
 command order. The colour bar sits beside the map when there is space and
 moves above it in a narrow pane. The panel shows the selected actuator value,
-minimum, maximum, and RMS in the native units. The colour scale uses published
+minimum, maximum, and RMS in the same metric display unit. A 0.0000008 m OPD excursion can read 0.8 µm OPD. Range edits use the displayed unit and save in the original unit. The colour scale uses published
 mirror limits when available and otherwise follows the observed values.
 On **Demanded**, clipping highlights build up, hold and fade with the same
 timing as in the graphical viewer. The readout shows the selected actuator's
@@ -91,9 +91,9 @@ configured node and media names, including when sample data is unavailable.
 Enter opens a numeric editor with its current value selected. Type to replace
 it or use Left, Right, Home, End, Backspace and Delete to edit it in place.
 These editing keys also work in searches, transaction values and file paths.
-Press Enter to apply. Esc cancels text entry or closes Settings. For
-shape edits, the pane confirms the change after both the RTC reply and the
-observed offset.
+Press Enter to apply a value or filter the Settings tree when searching.
+Esc cancels text entry or closes Settings. For shape edits, the pane confirms
+the change after both the RTC reply and the observed offset.
 
 Press `t` or select **Measurements** to plot configured time series and X–Y
 measurements. Classic opens **Wavefront RMS** and **WFS mean slopes · X–Y**
@@ -185,7 +185,9 @@ the side-stack template. The terminal fits the arrangement to the available
 rows and columns.
 
 Use the arrow keys to select a slot and Space to pick up its panel. Move to
-another slot and press Space again to swap them. In egui you can also click
+another slot and press Space again to swap them. Press Esc to cancel a pick or
+close Arrange. In the TUI, `F1` opens the Arrange shortcuts and keeps the current
+preview. In egui you can also click
 the source and destination slots. Add or remove panels in the editor to
 choose what the layout shows. **Apply layout** commits the preview.
 
@@ -446,7 +448,7 @@ PipeWire graph panel. Configured Pyramid WFS image panels are loaded from the
 view configuration; the former Differential signal study is not available in
 the current UI.
 
-Built-in dock titles are **PipeWire graph**, **RTC session** and **RTC controls**;
+Built-in dock titles are **PipeWire graph**, **RTC session** and **RTC transaction**;
 the workspace tree uses contextual groups and configured YAML titles. The
 **Connection…** button opens the session picker. A connection verifies fresh RTC
 status before switching, and **Disconnect** leaves the RTC running. **PipeWire
@@ -458,11 +460,14 @@ state transitions, and errors with UTC timestamps. Each GUI keeps its latest
 256 events in memory for the current app instance, including across reconnects.
 Choose **Export log…** to save the retained events as a UTF-8 text file.
 
-Use **File → Open FITS…** for local inspection. **Settings → Display rate** controls
+Use **File → Open FITS…** for local inspection. **Preferences → Display rate** controls
 the display rate. Changes pace GUI observation and repainting. The acquisition
 rate stays at the value set by its owner. The default display rate is about
-30 Hz. Enable **Show source control help** in Settings to display those tooltips.
-The workspace header shows connection status. Each panel shows whether it has data.
+30 Hz. Enable **Show source control help** in Preferences to display those tooltips.
+Choose **Help → Panel help…**, press F1, or use the panel’s **?** button for its current controls. Narrow tab bars put Help under **…**. Right-click a detector image to open its panel Settings. In **Arrange layout**, **Keyboard help** or F1 describes keyboard placement. Escape cancels a pick before dismissing Arrange.
+In the browser, Tab and Shift+Tab move between controls. A screen reader can navigate the named Workspace, find the selected panel tab and open Panel help from the Help menu.
+
+The workspace header shows connection status. Each panel shows whether it has data. If the browser loses its bridge connection, RTC state becomes unknown. Choose **Reconnect** to reopen the bridge connection. The browser reuses the selected session attachment when available. The Event log retains the disconnect details.
 
 ## Build and test
 

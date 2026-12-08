@@ -109,7 +109,7 @@ fn calibrated_tab<'a>(harness: &'a Harness<'_, PipeWireAoApp>) -> egui_kittest::
     // The Workspace is at most 360 points wide. Of the two configured tabs with
     // this title, the high-order view precedes the Pyramid WFS view in its group.
     harness
-        .get_all_by_role_and_label(Role::Button, "Calibrated pixels")
+        .get_all_by_role_and_label(Role::Tab, "Calibrated pixels")
         .filter(|node| node.rect().left() > 360.0)
         .min_by(|left, right| left.rect().left().total_cmp(&right.rect().left()))
         .expect("high-order Calibrated pixels tab")
@@ -143,7 +143,7 @@ fn tiles_pointer_resize_and_tab_move_preserve_hidden_panels_and_settings() {
 
     let demanded = PanelTab::View("deformable-mirror".into());
     let title = demanded.title(&harness.state().views);
-    let before = harness.get_by_role_and_label(Role::Button, &title).rect();
+    let before = harness.get_by_role_and_label(Role::Tab, &title).rect();
     // The first tab in the right grid column starts at its column edge. The
     // one-point grid gap centers the resize target half a point to its left.
     let divider = egui::pos2(before.left() - 0.5, before.bottom() + 120.0);
@@ -169,7 +169,7 @@ fn tiles_pointer_resize_and_tab_move_preserve_hidden_panels_and_settings() {
         );
     }
     drag_pointer(&mut harness, divider, divider + egui::vec2(120.0, 0.0));
-    let resized = harness.get_by_role_and_label(Role::Button, &title).rect();
+    let resized = harness.get_by_role_and_label(Role::Tab, &title).rect();
     assert!(
         resized.left() > before.left() + 60.0,
         "grid divider did not resize"
@@ -211,15 +211,15 @@ fn tiles_pointer_resize_and_tab_move_preserve_hidden_panels_and_settings() {
     // Move the actual DM tab into the other tab group while that group also
     // contains a hidden SHWFS pane. No tree/model setter participates.
     let from = harness
-        .get_by_role_and_label(Role::Button, &title)
+        .get_by_role_and_label(Role::Tab, &title)
         .rect()
         .center();
     let graph = harness
-        .get_by_role_and_label(Role::Button, "PipeWire graph")
+        .get_by_role_and_label(Role::Tab, "PipeWire graph")
         .rect();
     let destination = egui::pos2(graph.left() + 2.0, graph.center().y);
     drag_pointer(&mut harness, from, destination);
-    let moved = harness.get_by_role_and_label(Role::Button, &title).rect();
+    let moved = harness.get_by_role_and_label(Role::Tab, &title).rect();
     assert!(
         moved.center().x < resized.left() - 100.0,
         "DM tab did not move to the left group"
@@ -236,7 +236,7 @@ fn tiles_pointer_resize_and_tab_move_preserve_hidden_panels_and_settings() {
             "tab move changed visibility for {tab:?}"
         );
     }
-    harness.get_by_role_and_label(Role::Button, &title).click();
+    harness.get_by_role_and_label(Role::Tab, &title).click();
     harness.run_steps(4);
     assert_eq!(harness.state().active_settings_target(), Some(demanded));
 
@@ -338,7 +338,7 @@ fn tiles_input_detaches_real_shwfs_controls_and_preserves_main_settings() {
     select_calibrated(&mut harness);
     let demanded = PanelTab::View("deformable-mirror".into());
     let title = demanded.title(&harness.state().views);
-    harness.get_by_role_and_label(Role::Button, &title).click();
+    harness.get_by_role_and_label(Role::Tab, &title).click();
     harness.run_steps(4);
     assert_eq!(
         harness.state().active_settings_target(),
@@ -366,7 +366,7 @@ fn tiles_input_detaches_real_shwfs_controls_and_preserves_main_settings() {
     // Select the docked DM to check that detached edits preserve its Settings.
     let demanded_title = demanded.title(&harness.state().views);
     harness
-        .get_all_by_role_and_label(Role::Button, &demanded_title)
+        .get_all_by_role_and_label(Role::Tab, &demanded_title)
         .filter(|node| node.rect().left() > 200.0)
         .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .expect("docked demanded tab")
@@ -553,7 +553,7 @@ fn narrow_tab_bar_exposes_panel_actions_in_a_menu() {
         .click();
     harness.run_steps(4);
     for label in ["Help", "Hide panel", "Undock", "Maximize panel"] {
-        assert!(harness.query_by_label(label).is_some(), "{label}");
+        assert!(harness.get_all_by_label(label).next().is_some(), "{label}");
     }
     assert_inert(harness.state());
 }
@@ -631,7 +631,7 @@ fn right_click_panel_tabs_opens_their_full_settings_without_transport() {
         harness.run_steps(4);
         let title = target.title(&harness.state().views);
         harness
-            .get_all_by_role_and_label(Role::Button, &title)
+            .get_all_by_role_and_label(Role::Tab, &title)
             .filter(|node| node.rect().left() > 200.0)
             .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
             .unwrap_or_else(|| panic!("tab {title}"))
@@ -643,8 +643,12 @@ fn right_click_panel_tabs_opens_their_full_settings_without_transport() {
                 .settings_popup
                 .as_ref()
                 .map(|popup| &popup.target),
-            Some(&target)
+            target.has_settings().then_some(&target)
         );
+        if !target.has_settings() {
+            assert_inert(harness.state());
+            continue;
+        }
         assert!(harness.get_all_by_label("Settings").next().is_some());
         assert_inert(harness.state());
         harness.event(egui::Event::Key {

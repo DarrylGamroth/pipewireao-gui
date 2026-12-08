@@ -336,7 +336,16 @@ fn session_help_keeps_unknown_outcome_guidance_in_the_shared_table() {
     let context = egui::Context::default();
     let panel = RtcPanel::default();
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-        panel.show_help(ui);
+        panel.show_help(
+            ui,
+            &RtcSnapshot {
+                connected: true,
+                fresh_status: true,
+                session_id: Some("session".into()),
+                ..Default::default()
+            },
+            false,
+        );
     });
     let text = output
         .shapes
@@ -347,6 +356,7 @@ fn session_help_keeps_unknown_outcome_guidance_in_the_shared_table() {
         })
         .collect::<Vec<_>>()
         .join(" ");
+    assert!(!text.contains("Loop controls"));
     for expected in [
         "Start / Stop",
         "Reset",
@@ -359,6 +369,34 @@ fn session_help_keeps_unknown_outcome_guidance_in_the_shared_table() {
         "Refresh cannot resolve",
     ] {
         assert!(text.contains(expected), "missing {expected}");
+    }
+}
+
+#[test]
+fn session_help_tracks_connection_and_control_capabilities() {
+    let ctx = egui::Context::default();
+    let mut panel = RtcPanel::default();
+    panel.set_lifecycle_controls(false);
+    panel.update_correction_loops(&[loop_binding()], true, false);
+    for (snapshot, preview, expected) in [
+        (RtcSnapshot::default(), false, "Open Connection"),
+        (observed(), true, "Preview"),
+        (observed(), false, "Loop controls"),
+    ] {
+        let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            panel.show_help(ui, &snapshot, preview)
+        });
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains(expected));
+        assert!(!text.contains("Start / Stop"));
     }
 }
 

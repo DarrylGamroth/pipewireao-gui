@@ -2,16 +2,27 @@
 
 use super::*;
 
+fn tick_label(mut mark: GridMark, unit: DisplayUnit<'_>) -> String {
+    mark.value = unit.to_display(mark.value);
+    mark.step_size = unit.to_display(mark.step_size);
+    measurement_tick_label(mark)
+}
+
+fn hover_value(value: f64) -> String {
+    if value != 0.0 && value.abs() < 0.000_000_5 {
+        format!("{value:.6e}")
+    } else {
+        format!("{value:.6}")
+    }
+}
+
 impl TimeSeriesPanel {
     fn nearest_measurement(&self, time: f64, start: f64) -> Option<&Measurement> {
-        self.history
-            .iter()
-            .filter(|point| point.elapsed_seconds >= start)
-            .min_by(|a, b| {
-                (a.elapsed_seconds - time)
-                    .abs()
-                    .total_cmp(&(b.elapsed_seconds - time).abs())
-            })
+        self.visible_history(start).min_by(|a, b| {
+            (a.elapsed_seconds - time)
+                .abs()
+                .total_cmp(&(b.elapsed_seconds - time).abs())
+        })
     }
 
     pub(super) fn plot(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView, panel_id: egui::Id) {
@@ -19,7 +30,8 @@ impl TimeSeriesPanel {
             self.plot_xy(ui, spec, &axes, panel_id);
             return;
         }
-        let [start, end] = self.time_bounds();
+        let time_bounds = self.time_bounds();
+        let [start, end] = time_bounds;
         let plot_id = panel_id.with("measurement-series");
         let hidden = (!self.reset_plot)
             .then(|| egui_plot::PlotMemory::load(ui.ctx(), plot_id))
@@ -33,15 +45,16 @@ impl TimeSeriesPanel {
             plot
         };
         let channels = self.channels(spec);
-        let units = self.units(spec);
-        let (time_axis, y_axis) = self.time_labels(spec);
+        let (time_axis, x_unit) = self.time_display_axis(spec, time_bounds);
+        let (_, y_axis) = self.time_labels(spec);
+        let y_unit = self.time_value_unit(spec, start);
         plot.legend(egui_plot::Legend::default().grouping(egui_plot::LegendGrouping::ById))
             .allow_scroll(false)
             .show_crosshair(false)
-            .x_axis_formatter(|mark, _| measurement_tick_label(mark))
-            .y_axis_formatter(|mark, _| measurement_tick_label(mark))
-            .x_axis_label(time_axis)
-            .y_axis_label(format!("{y_axis} ({units})"))
+            .x_axis_formatter(|mark, _| tick_label(mark, x_unit))
+            .y_axis_formatter(|mark, _| tick_label(mark, y_unit))
+            .x_axis_label(time_axis.as_ref())
+            .y_axis_label(format!("{y_axis} ({})", y_unit.label()))
             .include_x(start)
             .include_x(end)
             .label_formatter(|position| {
@@ -50,16 +63,18 @@ impl TimeSeriesPanel {
                     | egui_plot::HoverPosition::Elsewhere { position } => position.x,
                 };
                 let point = self.nearest_measurement(time, start)?;
-                let mut lines = vec![format!("{time_axis}: {:.6}", point.elapsed_seconds)];
+                let elapsed = hover_value(x_unit.to_display(point.elapsed_seconds));
+                let mut lines = vec![format!("{time_axis}: {elapsed}")];
                 for (index, channel) in channels.iter().enumerate() {
                     if self.presentation.selected_channels[index]
                         && !hidden.contains(&egui_plot::ItemId::new(index))
                     {
-                        let units = self.channel_units(channel.index, spec);
-                        lines.push(format!(
-                            "{}: {:.6} {units}",
-                            channel.title, point.values[index]
-                        ));
+                        let (value, units) = if y_unit.label() == "mixed units" {
+                            (point.values[index], self.channel_units(channel.index, spec))
+                        } else {
+                            (y_unit.to_display(point.values[index]), y_unit.label())
+                        };
+                        lines.push(format!("{}: {} {units}", channel.title, hover_value(value)));
                     }
                 }
                 (lines.len() > 1).then(|| lines.join("\n"))
@@ -92,9 +107,7 @@ impl TimeSeriesPanel {
                             1.,
                         ));
                         let points = self
-                            .history
-                            .iter()
-                            .filter(|point| point.elapsed_seconds >= start)
+                            .visible_history(start)
                             .map(|point| [point.elapsed_seconds, point.values[index]])
                             .collect::<Vec<_>>();
                         plot.line(
@@ -143,21 +156,28 @@ impl TimeSeriesPanel {
             ui.label("Declare both X/Y channel indices to display the trajectory");
             return;
         };
-        let [start, _] = self.time_bounds();
+        let time_bounds = self.time_bounds();
+        let [start, _] = time_bounds;
+        let fixed_range = self.xy_range(spec);
+        let reset_plot = std::mem::take(&mut self.reset_plot);
+        let [x_unit, y_unit] = self.xy_display_units(spec, axes, fixed_range);
+        let equal_axes_aspect = self.equal_axes_aspect(axes, [x_unit, y_unit]);
+        // For equal axes with different input prefixes, draw X in Y's input unit.
+        // egui_plot uses an absolute tolerance when comparing data aspect ratios.
+        let x_aspect = equal_axes_aspect.unwrap_or(1.0);
+        let x_tick_unit = if x_aspect == 1.0 { x_unit } else { y_unit };
         let points: Vec<[f64; 2]> = self
-            .history
-            .iter()
-            .filter(|point| point.elapsed_seconds >= start)
-            .map(|point| [point.values[x], point.values[y]])
+            .visible_history(start)
+            .map(|point| [point.values[x] / x_aspect, point.values[y]])
             .collect();
         let mut chart =
             egui_plot::Plot::new(("measurement-xy", &spec.id)).id(panel_id.with("measurement-xy"));
-        let fixed_range = self.xy_range(spec);
-        if std::mem::take(&mut self.reset_plot) {
+        if reset_plot {
             chart = chart.reset();
         }
-        if self.presentation.xy_equal_axes.unwrap_or(axes.equal_axes) {
-            chart = chart.data_aspect(1.);
+        let (time_axis, time_unit) = self.time_display_axis(spec, time_bounds);
+        if equal_axes_aspect.is_some() {
+            chart = chart.data_aspect(1.0);
         }
         if fixed_range.is_some() {
             chart = chart
@@ -166,34 +186,27 @@ impl TimeSeriesPanel {
                 .allow_axis_zoom_drag(false)
                 .allow_boxed_zoom(false);
         }
-        let x_units = crate::units::display_units(&axes.x_units);
-        let y_units = crate::units::display_units(&axes.y_units);
         chart
             .allow_scroll(false)
             .show_crosshair(true)
-            .x_axis_formatter(|mark, _| measurement_tick_label(mark))
-            .y_axis_formatter(|mark, _| measurement_tick_label(mark))
-            .x_axis_label(format!("{} ({})", axes.x_axis_title, x_units))
-            .y_axis_label(format!("{} ({})", axes.y_axis_title, y_units))
+            .x_axis_formatter(|mark, _| tick_label(mark, x_tick_unit))
+            .y_axis_formatter(|mark, _| tick_label(mark, y_unit))
+            .x_axis_label(format!("{} ({})", axes.x_axis_title, x_unit.label()))
+            .y_axis_label(format!("{} ({})", axes.y_axis_title, y_unit.label()))
             .label_formatter(|position| {
                 let egui_plot::HoverPosition::NearDataPoint { index, .. } = position else {
                     return None;
                 };
-                let point = self
-                    .history
-                    .iter()
-                    .filter(|point| point.elapsed_seconds >= start)
-                    .nth(*index)?;
-                let (time_axis, _) = self.time_labels(spec);
+                let point = self.visible_history(start).nth(*index)?;
                 Some(format!(
-                    "{}: {:.6} {}\n{}: {:.6} {}\n{time_axis}: {:.6}",
+                    "{}: {} {}\n{}: {} {}\n{time_axis}: {}",
                     axes.x_axis_title,
-                    point.values[x],
-                    x_units,
+                    hover_value(x_unit.to_display(point.values[x])),
+                    x_unit.label(),
                     axes.y_axis_title,
-                    point.values[y],
-                    y_units,
-                    point.elapsed_seconds,
+                    hover_value(y_unit.to_display(point.values[y])),
+                    y_unit.label(),
+                    hover_value(time_unit.to_display(point.elapsed_seconds)),
                 ))
             })
             .show(ui, |plot| {
@@ -201,8 +214,8 @@ impl TimeSeriesPanel {
                     // Reapply accepted bounds, including after new samples or a
                     // double click. Aspect padding remains centered on these bounds.
                     plot.set_plot_bounds(egui_plot::PlotBounds::from_min_max(
-                        [x_range[0], y_range[0]],
-                        [x_range[1], y_range[1]],
+                        [x_range[0] / x_aspect, y_range[0]],
+                        [x_range[1] / x_aspect, y_range[1]],
                     ));
                 }
                 if fixed_range.is_none() && plot.response().contains_pointer() {

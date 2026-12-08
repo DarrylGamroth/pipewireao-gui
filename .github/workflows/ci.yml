@@ -135,7 +135,7 @@ jobs:
           path: browser/dist
           if-no-files-found: error
           retention-days: 1
-      - name: Check session switching, FITS inspection and layouts in Chromium
+      - name: Check session switching, FITS inspection, layouts and accessibility in Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-tests"
           source "$RUNNER_TEMP/browser-tests/bin/activate"
@@ -145,6 +145,7 @@ jobs:
           python -m http.server 18080 --bind 127.0.0.1 --directory browser/dist &
           server=$!
           trap 'kill "$server"' EXIT
+          python tools/browser-review/accessibility_review.py --url http://127.0.0.1:18080 --chromium "$chromium"
           for scenario in management-receipts rtc-deadline batch-disconnect connection inspection-hdus arrange-layout; do
             python tools/browser-review/browser_state_review.py --url http://127.0.0.1:18080 --chromium "$chromium" --case "$scenario" --output "$RUNNER_TEMP/$scenario"
           done

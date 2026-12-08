@@ -158,8 +158,8 @@ impl Wfs {
         self.settings.is_some()
     }
 
-    pub fn entering_text(&self) -> bool {
-        self.settings.as_ref().is_some_and(Settings::entering_text)
+    pub fn settings_input(&self) -> Option<crate::settings::InputMode> {
+        self.settings.as_ref().and_then(Settings::input_mode)
     }
 
     pub fn toggle_settings(&mut self) {

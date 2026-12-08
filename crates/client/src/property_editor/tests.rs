@@ -121,6 +121,71 @@ fn frame(
     (output, intents)
 }
 
+pub(super) fn numeric_edit(output: egui::FullOutput, value: f64) -> egui::Event {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+    let target_node = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find_map(|(id, node)| (node.role() == Role::SpinButton).then_some(id))
+        .expect("numeric property widget");
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree: TreeId::ROOT,
+        data: Some(ActionData::NumericValue(value)),
+    })
+}
+
+#[test]
+fn queued_property_edit_requires_the_same_enabled_source_and_metadata() {
+    let previous = controls(PropertyShape::Integer {
+        storage: crate::client::IntegerStorage::Int,
+        constraint: crate::client::IntegerConstraint {
+            default: 10,
+            minimum: Some(0),
+            maximum: Some(100),
+            step: None,
+        },
+    });
+    let mut replacement = previous.clone();
+    replacement.properties[0].info.key = PropertyKey::Name("replacement".into());
+    replacement.properties[0].info.name = "replacement".into();
+    let mut other_source = previous.clone();
+    other_source.source.object_serial = Some(2);
+    let mut revised = previous.clone();
+    revised.prop_info_revision += 1;
+
+    for (current, access) in [
+        (&replacement, true),
+        (&other_source, true),
+        (&revised, true),
+        (&previous, false),
+    ] {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let (output, intents) = frame(&context, &previous, true, vec![]);
+        assert!(intents.is_empty());
+        let (_, intents) = frame(&context, current, access, vec![numeric_edit(output, 27.0)]);
+        assert!(intents.is_empty(), "{intents:?}");
+    }
+
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    revised.props_revision = 7;
+    let (output, _) = frame(&context, &revised, true, vec![]);
+    let (_, intents) = frame(&context, &revised, true, vec![numeric_edit(output, 27.0)]);
+    assert!(
+        matches!(intents.as_slice(), [ClientIntent::UpdatePropertyDraft {
+        source, prop_info_revision: 2, base_props_revision: 7,
+        key, value: PropertyValue::Integer(27),
+    }] if *source == revised.source && *key == revised.properties[0].info.key)
+    );
+}
+
 fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
     fn positions(shape: &egui::Shape, label: &str, found: &mut Vec<egui::Pos2>) {
         match shape {

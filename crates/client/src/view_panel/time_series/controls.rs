@@ -4,6 +4,7 @@ use super::{TimeSeriesPanel, TimeSeriesPresentation, input};
 use crate::{
     client::{ChannelDescription, ClientSnapshot, NodeSnapshot, SourceMatchCriteria},
     operator_view::{SourceBinding, TimeSeriesChannel, TimeSeriesView, XyAxes},
+    units::DisplayUnit,
 };
 
 /// History and plot-range controls in their shared display order.
@@ -119,6 +120,13 @@ impl ChartSettings<'_> {
 
     pub fn range(&self) -> Option<[[f64; 2]; 2]> {
         self.panel.xy_range(self.spec)
+    }
+
+    pub fn range_display_units(&self, range: [[f64; 2]; 2]) -> [DisplayUnit<'_>; 2] {
+        self.axes()
+            .map_or([DisplayUnit::for_range("", 0.0); 2], |axes| {
+                self.panel.xy_display_units(self.spec, axes, Some(range))
+            })
     }
 
     fn set_autoscale(&mut self, automatic: bool) {

@@ -226,16 +226,11 @@ impl Mirrors {
 
     pub fn sample(&self, panel: usize) -> Option<DeformableMirrorSample<'_>> {
         let &(index, role) = self.panels.get(panel)?;
-        let view = &self.views[index];
-        let mut sample = view.native_dm_sample(mirror_product(role))?;
-        if role == ViewRole::ShapeControl
-            && let Some(control) = view.dm_control_state()
-            && control.draft().len() == sample.values.len()
-            && control.draft().iter().all(|value| value.is_finite())
-        {
-            sample.values = control.draft();
-        }
-        Some(sample)
+        mirror_sample(
+            &self.views[index],
+            mirror_product(role),
+            role == ViewRole::ShapeControl,
+        )
     }
 
     pub fn status(&self, panel: usize) -> &str {
@@ -315,6 +310,22 @@ fn mirror_panels(views: &[ViewPanel]) -> Vec<(usize, ViewRole)> {
         }
     }
     panels
+}
+
+pub(crate) fn mirror_sample(
+    view: &ViewPanel,
+    product: DeformableMirrorValues,
+    shape_control: bool,
+) -> Option<DeformableMirrorSample<'_>> {
+    let mut sample = view.native_dm_sample(product)?;
+    if shape_control
+        && let Some(control) = view.dm_control_state()
+        && control.draft().len() == sample.values.len()
+        && control.draft().iter().all(|value| value.is_finite())
+    {
+        sample.values = control.draft();
+    }
+    Some(sample)
 }
 
 fn mirror_product(role: ViewRole) -> DeformableMirrorValues {

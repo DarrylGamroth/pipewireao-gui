@@ -222,10 +222,15 @@ def observer_disconnect(page, url, server, before_registry=False):
     trace(page, path, 'r.response?.bodyUsed && !r.aborted')
     if not before_registry:
         wait_state(page, "state.status === 'Connected'")
-    observers[0].close()
+    observers[0].close(code=1001, reason='Fixture observer closed')
     trace(page, path, 'r.aborted')
     wait_state(page, "state.status === 'Disconnected' && !state.configuration_ready")
-    paint_contains(page, 'bridge WebSocket closed')
+    if before_registry:
+        open_connection(page)
+    else:
+        paint_contains(page, 'Lost connection to the bridge')
+        click(page, 'Show Event log', settled=True)
+    paint_contains(page, 'Bridge WebSocket closed (code 1001): Fixture observer closed')
     return dict(observer_close_aborted_configuration=True, visible_diagnostic=True)
 
 

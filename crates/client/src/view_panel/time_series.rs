@@ -1,7 +1,7 @@
 //! Bounded histories of already measured, frame-associated scalar channels.
 
 use egui_plot::{GridInput, GridMark};
-use std::{collections::VecDeque, time::Duration};
+use std::{borrow::Cow, collections::VecDeque, time::Duration};
 use web_time::Instant;
 
 mod channels;
@@ -23,6 +23,7 @@ use crate::{
         NodeIdentity, SourceMatchCriteria,
     },
     operator_view::{TimeSeriesChannel, TimeSeriesView},
+    units::DisplayUnit,
 };
 
 use super::{
@@ -51,7 +52,7 @@ pub struct TimeSeriesPresentation {
     /// Optional scalar channel overrides, bounded to 64 distinct logical indices.
     #[serde(default)]
     pub channels: Option<Vec<TimeSeriesChannel>>,
-    /// Explicit display units without numerical conversion.
+    /// Explicit input units used to label scalar values.
     #[serde(default)]
     pub units: Option<String>,
     /// Optional override for the declared X/Y aspect ratio.
@@ -60,7 +61,7 @@ pub struct TimeSeriesPresentation {
     /// User override for automatic X/Y plot bounds; absent retains configuration.
     #[serde(default)]
     pub xy_auto_scale: Option<bool>,
-    /// User-selected fixed X and Y min/max pairs in the displayed units.
+    /// User-selected fixed X and Y min/max pairs in the input units.
     #[serde(default)]
     pub xy_range: Option<[[f64; 2]; 2]>,
     /// Saved axis choices for an X/Y chart.
@@ -99,19 +100,20 @@ struct Measurement {
 /// Axis labels and channel selection for drawing admitted measurements.
 pub enum MeasurementAxes<'a> {
     Time {
-        x_title: &'a str,
+        x_title: Cow<'a, str>,
         y_title: &'a str,
-        units: &'a str,
+        x_unit: DisplayUnit<'a>,
+        y_unit: DisplayUnit<'a>,
         channels: &'a [TimeSeriesChannel],
         selected: &'a [bool],
     },
     Xy {
         x_title: &'a str,
         y_title: &'a str,
-        x_units: &'a str,
-        y_units: &'a str,
+        x_unit: DisplayUnit<'a>,
+        y_unit: DisplayUnit<'a>,
         indices: [usize; 2],
-        equal_axes: bool,
+        equal_axes_aspect: Option<f64>,
         range: Option<[[f64; 2]; 2]>,
     },
 }
@@ -231,6 +233,98 @@ impl TimeSeriesPanel {
         (&spec.time_axis_title, value)
     }
 
+    fn visible_history(&self, start: f64) -> impl ExactSizeIterator<Item = &Measurement> + Clone {
+        let first = self
+            .history
+            .partition_point(|point| point.elapsed_seconds < start);
+        self.history.range(first..)
+    }
+
+    fn time_display_axis<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+        [start, end]: [f64; 2],
+    ) -> (Cow<'a, str>, DisplayUnit<'static>) {
+        let (title, _) = self.time_labels(spec);
+        // Explicit time titles describe the owner clock and its unit.
+        let magnitude = if title == "Elapsed time (s)"
+            && (spec.sample_period_seconds.is_none() || self.presentation.selected_source.is_some())
+        {
+            start.abs().max(end.abs())
+        } else {
+            0.0
+        };
+        let unit = DisplayUnit::for_range("s", magnitude);
+        let title = if unit.label() == "s" {
+            Cow::Borrowed(title)
+        } else {
+            Cow::Owned(format!("Elapsed time ({})", unit.label()))
+        };
+        (title, unit)
+    }
+
+    fn time_value_unit<'a>(&'a self, spec: &'a TimeSeriesView, start: f64) -> DisplayUnit<'a> {
+        let magnitude = self
+            .visible_history(start)
+            .flat_map(|point| {
+                point
+                    .values
+                    .iter()
+                    .zip(&self.presentation.selected_channels)
+            })
+            .filter_map(|(value, selected)| selected.then_some(value.abs()))
+            .fold(0.0, f64::max);
+        DisplayUnit::for_range(self.units(spec), magnitude)
+    }
+
+    fn xy_display_units<'a>(
+        &'a self,
+        spec: &'a TimeSeriesView,
+        axes: &'a crate::operator_view::XyAxes,
+        fixed_range: Option<[[f64; 2]; 2]>,
+    ) -> [DisplayUnit<'a>; 2] {
+        let magnitudes = if let Some(range) = configured_xy_range(spec)
+            .filter(|_| self.presentation.selected_source.is_none())
+            .or(fixed_range)
+        {
+            range.map(|[min, max]| min.abs().max(max.abs()))
+        } else if let Some([x, y]) = self.xy_indices(spec, axes) {
+            let [start, _] = self.time_bounds();
+            self.visible_history(start)
+                .fold([0.0_f64; 2], |[x_max, y_max], point| {
+                    [
+                        x_max.max(point.values[x].abs()),
+                        y_max.max(point.values[y].abs()),
+                    ]
+                })
+        } else {
+            [0.0; 2]
+        };
+        let units = [axes.x_units.as_str(), axes.y_units.as_str()];
+        if self.presentation.xy_equal_axes.unwrap_or(axes.equal_axes) {
+            DisplayUnit::for_pair(units, magnitudes)
+        } else {
+            std::array::from_fn(|axis| DisplayUnit::for_range(units[axis], magnitudes[axis]))
+        }
+    }
+
+    fn equal_axes_aspect(
+        &self,
+        axes: &crate::operator_view::XyAxes,
+        [x, y]: [DisplayUnit<'_>; 2],
+    ) -> Option<f64> {
+        self.presentation
+            .xy_equal_axes
+            .unwrap_or(axes.equal_axes)
+            .then(|| {
+                if x.label() == y.label() {
+                    y.factor() / x.factor()
+                } else {
+                    1.0
+                }
+            })
+    }
+
     pub(super) fn measurement_plot<'a>(
         &'a self,
         spec: &'a TimeSeriesView,
@@ -242,30 +336,36 @@ impl TimeSeriesPanel {
         {
             return None;
         }
+        let time_bounds = self.time_bounds();
         let axes = if spec.is_xy() {
             let axes = self.axes(spec)?;
+            let indices = self.xy_indices(spec, axes)?;
+            let range = self.xy_range(spec);
+            let [x_unit, y_unit] = self.xy_display_units(spec, axes, range);
             MeasurementAxes::Xy {
                 x_title: &axes.x_axis_title,
                 y_title: &axes.y_axis_title,
-                x_units: crate::units::display_units(&axes.x_units),
-                y_units: crate::units::display_units(&axes.y_units),
-                indices: self.xy_indices(spec, axes)?,
-                equal_axes: self.presentation.xy_equal_axes.unwrap_or(axes.equal_axes),
-                range: self.xy_range(spec),
+                x_unit,
+                y_unit,
+                indices,
+                equal_axes_aspect: self.equal_axes_aspect(axes, [x_unit, y_unit]),
+                range,
             }
         } else {
-            let (x_title, y_title) = self.time_labels(spec);
+            let (_, y_title) = self.time_labels(spec);
+            let (x_title, x_unit) = self.time_display_axis(spec, time_bounds);
             MeasurementAxes::Time {
                 x_title,
                 y_title,
-                units: self.units(spec),
+                x_unit,
+                y_unit: self.time_value_unit(spec, time_bounds[0]),
                 channels: self.channels(spec),
                 selected: &self.presentation.selected_channels,
             }
         };
         Some(MeasurementPlot {
             axes,
-            time_bounds: self.time_bounds(),
+            time_bounds,
             history: &self.history,
         })
     }

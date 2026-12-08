@@ -28,6 +28,15 @@ CI also runs `rtc-deadline` and `batch-disconnect`. Use `--help` for the full
 case list. The FITS tools `export_worker_review.py`, `export_profile.py`, and
 `large_inspection_review.py` use generated inputs.
 
+Run the accessibility regression against the same server. It checks Chromium's
+accessibility tree, keyboard focus, bridge-token editing, session attachment,
+Workspace navigation, tab selection and Help against mocked endpoints.
+
+```sh
+python3 tools/browser-review/accessibility_review.py \
+  --url http://127.0.0.1:18080 --chromium /path/to/chromium
+```
+
 ## Disconnected panel fixture
 
 Build the fixture with `trunk build --locked --release` from this directory.

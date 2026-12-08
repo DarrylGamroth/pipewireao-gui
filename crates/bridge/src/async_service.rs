@@ -34,12 +34,24 @@ pub(crate) async fn serve(
     .await
     .map_err(|error| error.to_string())?;
     let mut native = None;
+    let observation = matches!(endpoint, Endpoint::Events { .. } | Endpoint::Samples { .. });
+    let mut close_frame = None;
     let (result, mut socket) = match opened {
         Ok((opened, hello)) => {
             native = Some(opened);
             match run(endpoint, &mut native, &mut socket, &stop, hello).await {
-                Ok(()) => (Ok(()), Some(socket)),
-                Err(ConnectionError::Other(error)) => (Err(error), Some(socket)),
+                Ok(()) => {
+                    if observation && stop.is_cancelled() {
+                        close_frame = Some(observation_close("Connection stopped"));
+                    }
+                    (Ok(()), Some(socket))
+                }
+                Err(ConnectionError::Other(error)) => {
+                    if observation {
+                        close_frame = Some(observation_close(&error));
+                    }
+                    (Err(error), Some(socket))
+                }
                 // A canceled sample send may have queued a partial frame. Closing
                 // gracefully could flush it after the delivery deadline.
                 Err(ConnectionError::SampleWrite(error)) => {
@@ -54,6 +66,8 @@ pub(crate) async fn serve(
                 let _ =
                     tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Close(Some(frame))))
                         .await;
+            } else if observation {
+                close_frame = Some(observation_close(&error));
             }
             (Err(error), Some(socket))
         }
@@ -64,9 +78,40 @@ pub(crate) async fn serve(
         .await
         .map_err(|error| error.to_string());
     if let Some(socket) = &mut socket {
-        let _ = tokio::time::timeout(WRITE_TIMEOUT, socket.close()).await;
+        let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
+            if let Some(frame) = close_frame {
+                socket.send(Message::Close(Some(frame))).await
+            } else {
+                socket.close().await
+            }
+        })
+        .await;
     }
     result.and(cleanup)
+}
+
+fn observation_close(error: &str) -> CloseFrame {
+    // Backend errors can contain host paths, identities, and request details.
+    if error == "Connection stopped" {
+        return CloseFrame {
+            code: close_code::AWAY,
+            reason: "Bridge is stopping".into(),
+        };
+    }
+    let reason = match error {
+        "Binary delivery timed out" | "Control delivery timed out" => "Bridge delivery timed out",
+        "Sample acknowledgement timed out" | "sample acknowledgement timed out" => {
+            "Sample acknowledgement timed out"
+        }
+        "Native engineering outcome is unknown; connection retired without replay" => {
+            "Engineering outcome unknown"
+        }
+        _ => "Bridge observation ended",
+    };
+    CloseFrame {
+        code: close_code::ERROR,
+        reason: reason.into(),
+    }
 }
 
 // WebSocket control frames reserve two of their 125 bytes for the close code.
@@ -525,5 +570,24 @@ mod tests {
             "RTC attachment rejected: native attachment unavailable"
         );
         assert!(!frame.reason.contains("/private"));
+    }
+
+    #[test]
+    fn observation_close_exposes_safe_transport_reasons_only() {
+        for (error, reason) in [
+            ("Binary delivery timed out", "Bridge delivery timed out"),
+            (
+                "sample acknowledgement timed out",
+                "Sample acknowledgement timed out",
+            ),
+            (
+                "Native details from /private/bridge",
+                "Bridge observation ended",
+            ),
+        ] {
+            let frame = observation_close(error);
+            assert_eq!(frame.code, close_code::ERROR);
+            assert_eq!(frame.reason.as_str(), reason);
+        }
     }
 }

@@ -140,6 +140,13 @@ enum EditMode {
     Choices(Vec<(String, String)>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputMode {
+    Search,
+    Text,
+    Choices,
+}
+
 enum Input<F, T> {
     Search(TextInput),
     Edit(Edit<F, T>),
@@ -225,8 +232,15 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
         true
     }
 
-    pub fn choosing(&self) -> bool {
-        matches!(&self.input, Some(Input::Edit(edit)) if matches!(edit.mode, EditMode::Choices(_)))
+    pub fn input_mode(&self) -> Option<InputMode> {
+        match &self.input {
+            Some(Input::Search(_)) => Some(InputMode::Search),
+            Some(Input::Edit(edit)) => Some(match edit.mode {
+                EditMode::Text(_) => InputMode::Text,
+                EditMode::Choices(_) => InputMode::Choices,
+            }),
+            None => None,
+        }
     }
 
     pub fn begin_edit(&mut self, row: Row<F>, token: T) {

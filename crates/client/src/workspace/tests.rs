@@ -535,7 +535,7 @@ fn residual_only_tiles_restore_independently_and_release_only_the_closed_product
 #[test]
 fn startup_opens_the_shared_tools_and_selects_the_first_open_image() {
     let empty = default_workspace(&[]);
-    assert_eq!(empty.selected_target(), Some(PanelTab::Graph));
+    assert_eq!(empty.selected_target(), Some(PanelTab::RtcSession));
     for tab in [
         PanelTab::Graph,
         PanelTab::RtcSession,

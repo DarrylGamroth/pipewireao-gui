@@ -1,6 +1,7 @@
 //! Owner and preview engineering-offset controls.
 
 use super::{DeformableMirrorPanel, PanelContent, show_unavailable_content};
+use crate::units::DisplayUnit;
 
 impl DeformableMirrorPanel {
     pub(in crate::view_panel) fn control_state(&self) -> Option<&crate::dm_control::ShapeControl> {
@@ -226,17 +227,19 @@ fn basis_matches(ui: &egui::Ui, basis: &crate::dm_control::Basis) -> bool {
             return false;
         }
         let matches = |name: &str| crate::settings_search::matches(query, name);
+        let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
         matches(&basis.name)
             || match &basis.definition {
-                BasisDefinition::Zernike(binding) => {
-                    binding.modes.iter().any(|mode| matches(&mode.name))
-                }
-                BasisDefinition::Sampled { modes, .. } => {
-                    modes.iter().any(|mode| matches(&mode.name))
-                }
+                BasisDefinition::Zernike(binding) => binding
+                    .modes
+                    .iter()
+                    .any(|mode| matches(&format!("{} ({})", mode.name, unit.label()))),
+                BasisDefinition::Sampled { modes, .. } => modes
+                    .iter()
+                    .any(|mode| matches(&format!("{} ({})", mode.name, unit.label()))),
                 BasisDefinition::Fourier(_) => {
                     matches(super::editor::FOURIER_SETTINGS)
-                        || matches(&format!("Amplitude ({})", basis.units))
+                        || matches(&format!("Amplitude ({})", unit.label()))
                 }
             }
     })
@@ -271,6 +274,7 @@ fn show_live_editor(
                 };
                 let (label, collapsed) = basis.display(&presentation);
                 let limit = super::editor::coefficient_limit(basis.coefficient_limit, *coarse);
+                let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
                 let category = if crate::settings_search::searching(ui) {
                     "modal-basis-search"
                 } else {
@@ -289,16 +293,18 @@ fn show_live_editor(
                                     ..
                                 } => {
                                     for (mode, coefficient) in modes.iter().zip(coefficients) {
-                                        edited |= super::editor::slider_row(
+                                        edited |= super::editor::slider_row_in_display_units(
                                             ui,
-                                            &mode.name,
+                                            &format!("{} ({})", mode.name, unit.label()),
                                             coefficient,
                                             -limit..=limit,
+                                            unit,
                                         );
                                     }
                                 }
                                 BasisEdit::Fourier { contribution, .. } => {
-                                    edited |= show_fourier_selector(ui, basis, contribution, limit);
+                                    edited |=
+                                        show_fourier_selector(ui, basis, contribution, limit, unit);
                                 }
                             }
                         });
@@ -331,8 +337,7 @@ fn show_live_editor(
                         ui.end_row();
                         let editable =
                             selected.filter(|&index| edit.binding().controls_actuator(index));
-                        let range =
-                            editable.and_then(|index| actuator_range(limiter, index, *coarse));
+                        let range = editable.and_then(|index| actuator_range(limiter, index, true));
                         let units = edit
                             .binding()
                             .parameter
@@ -342,11 +347,15 @@ fn show_live_editor(
                         if let (Some(value), Some(range)) =
                             (editable.and_then(|index| edit.manual.get_mut(index)), range)
                         {
-                            edited |= super::editor::slider_row(
+                            let (lower, upper) = (*range.start(), *range.end());
+                            let unit =
+                                DisplayUnit::for_range(units, lower.abs().max(upper.abs()).into());
+                            edited |= super::editor::slider_row_in_display_units(
                                 ui,
-                                &format!("Offset ({units})"),
+                                &format!("Offset ({})", unit.label()),
                                 value,
-                                range,
+                                super::editor::adjustment_range(lower, upper, *coarse),
+                                unit,
                             );
                         } else if editable.is_some() {
                             ui.label("Offset");
@@ -418,6 +427,7 @@ fn show_fourier_selector(
     basis: &crate::dm_control::Basis,
     contribution: &mut crate::dm_control::FourierContribution,
     limit: f32,
+    unit: DisplayUnit<'_>,
 ) -> bool {
     let crate::dm_control::BasisDefinition::Fourier(definition) = &basis.definition else {
         unreachable!("Fourier editor requires its validated owner definition");
@@ -458,11 +468,12 @@ fn show_fourier_selector(
         -180.0..=180.0,
         "°",
     );
-    edited |= super::editor::slider_row(
+    edited |= super::editor::slider_row_in_display_units(
         ui,
-        &format!("Amplitude ({})", basis.units),
+        &format!("Amplitude ({})", unit.label()),
         &mut contribution.amplitude,
         -limit..=limit,
+        unit,
     );
     edited
 }
@@ -527,7 +538,7 @@ mod tests {
     use super::*;
     use crate::test_ui::HeadlessContext as _;
     #[test]
-    fn metre_coefficient_widget_submits_five_nanometres_without_conversion() {
+    fn metre_coefficient_widget_accepts_nanometres_and_submits_native_metres() {
         let (control, snapshot) = live_control();
         let mut binding = control.binding().clone();
         binding.parameter.schema = crate::dm_control::REQUESTED_PDM_COMMAND_OPD_M_V1.into();
@@ -543,24 +554,32 @@ mod tests {
         let context = egui::Context::default();
         context.global_style_mut(|style| style.animation_time = 0.0);
         let mut actions = Vec::new();
-        click(&context, &mut control, &snapshot, &mut actions, "0");
-        assert!(actions.is_empty());
-        frame(
+        let before = 3.014735e-8;
+        control.edit(&snapshot, true, |mut edit| {
+            *edit.coefficients_mut().next().unwrap().1 = before;
+            false
+        });
+        let label = "Owner Zernike (nm OPD)";
+        let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
+        let position = numeric_position(&output, label);
+        click_at(&context, &mut control, &snapshot, &mut actions, position);
+        let original_text = DisplayUnit::for_range("m OPD", 5e-8).format_f32(before);
+        let output = frame(
             &context,
             &mut control,
             &snapshot,
             &mut actions,
-            vec![
-                egui::Event::Text("5e-9".into()),
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
+            enter(&original_text),
         );
+        assert_eq!(control.coefficients()[0].to_bits(), before.to_bits());
+        assert!(
+            actions.is_empty(),
+            "accepting the value outside the fine range is a no-op"
+        );
+
+        let position = numeric_position(&output, label);
+        click_at(&context, &mut control, &snapshot, &mut actions, position);
+        frame(&context, &mut control, &snapshot, &mut actions, enter("5"));
         assert_eq!(control.coefficients(), &[5e-9]);
         assert_eq!(control.draft(), &[5e-9, -5e-9]);
         assert!(
@@ -569,7 +588,9 @@ mod tests {
             && binding.units.as_deref() == Some("m OPD") && values == &[5e-9,-5e-9])
         );
         let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text() == "5.000e-9")));
+        assert!(output.shapes.iter().any(
+            |shape| matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text() == "5")
+        ));
         assert_eq!(actions.len(), 1, "painting cannot resubmit an edit");
     }
 
@@ -614,7 +635,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(texts.contains(&"Shape contributions"));
-        assert!(!texts.contains(&"Owner Zernike"));
+        assert!(!texts.contains(&"Owner Zernike (nm OPD)"));
         assert!(!panel.presentation.show_shape_editor);
         assert_eq!(control.draft(), before);
         assert!(
@@ -1064,11 +1085,11 @@ mod tests {
         for label in [
             "Owner basis",
             "Spatial modes",
-            "Owner Zernike",
+            "Owner Zernike (nm OPD)",
             "X cycles",
             "Y cycles",
             "Phase",
-            "Amplitude (µm OPD)",
+            "Amplitude (nm OPD)",
             "Manual actuator offsets",
         ] {
             assert!(texts.contains(&label), "missing shape control {label}");
@@ -1121,7 +1142,7 @@ mod tests {
         );
 
         let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
-        let position = numeric_position(&output, "Amplitude (µm OPD)");
+        let position = numeric_position(&output, "Amplitude (nm OPD)");
         click_at(&context, &mut control, &snapshot, &mut actions, position);
         frame(
             &context,
@@ -1129,7 +1150,7 @@ mod tests {
             &snapshot,
             &mut actions,
             vec![
-                egui::Event::Text("0.005".into()),
+                egui::Event::Text("5".into()),
                 egui::Event::Key {
                     key: egui::Key::Enter,
                     physical_key: None,
@@ -1169,14 +1190,28 @@ mod tests {
 
     #[test]
     fn manual_offsets_use_each_actuators_bounds_instead_of_modal_limits() {
-        let (mut control, snapshot) = live_control();
+        let (control, snapshot) = live_control();
+        let mut binding = control.binding().clone();
+        binding.parameter.schema = crate::dm_control::REQUESTED_PDM_COMMAND_OPD_M_V1.into();
+        binding.parameter.units = Some("m OPD".into());
+        binding.bases[0].units = "m OPD".into();
+        binding.bases[0].coefficient_limit = 5e-8;
+        let mut control = crate::dm_control::ShapeControl::new(binding, 2, "m OPD").unwrap();
+        control.reconcile_source(Some(crate::client::NodeIdentity::new(
+            crate::client::ConnectionGeneration(1),
+            7,
+        )));
+        control.reconcile(&snapshot, Some(&[8e-7, 2e-8]));
         let limiter = crate::operator_view::NativeDeformableMirrorLimiter::Amplitude {
-            lower: vec![-3.4, -0.8],
-            upper: vec![3.4, 1.0],
+            lower: vec![-3.4e-6, -0.8e-6],
+            upper: vec![3.4e-6, 1e-6],
         };
         assert!(actuator_range(None, 0, true).is_none());
         assert!(actuator_range(Some(&limiter), 2, true).is_none());
-        assert_eq!(actuator_range(Some(&limiter), 1, false), Some(-0.2..=0.25));
+        assert_eq!(
+            actuator_range(Some(&limiter), 1, false),
+            Some(-0.2e-6..=0.25e-6)
+        );
         let context = egui::Context::default();
         context.global_style_mut(|style| style.animation_time = 0.0);
         let mut selected = Some(0);
@@ -1246,15 +1281,22 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        render(enter("3.4"));
+        render(enter("4"));
         control.edit(&snapshot, true, |edit| {
             assert_eq!(
-                edit.manual[0], 3.4,
-                "manual entry reaches mirror stroke beyond the 0.05 modal limit"
+                edit.manual[0], 3.4e-6,
+                "manual entry clamps to the owner limit beyond the modal limit"
             );
-            assert_eq!(edit.manual[1], 0.02, "another actuator is unchanged");
+            assert_eq!(edit.manual[1], 2e-8, "another actuator is unchanged");
             false
         });
+        assert!(matches!(
+            prepare_live_edit("manual", &mut control, &snapshot, true, 1.0),
+            Some(crate::view_panel::RtcPanelAction::ApplyDmOffset { binding, values, .. })
+                if binding.units.as_deref() == Some("m OPD")
+                    && binding.schema == crate::dm_control::REQUESTED_PDM_COMMAND_OPD_M_V1
+                    && values == [3.4e-6, 2e-8]
+        ));
     }
 
     #[test]
@@ -1278,7 +1320,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(texts.contains(&"Custom modes"));
         assert!(!texts.contains(&"Owner basis"));
-        assert!(!texts.contains(&"Owner Zernike"));
+        assert!(!texts.contains(&"Owner Zernike (nm OPD)"));
         assert_eq!(control.binding().bases[0].name, "Owner basis");
         assert_eq!(control.draft(), [0.01, 0.02]);
         assert!(actions.is_empty());

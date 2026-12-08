@@ -8,7 +8,29 @@
   <link data-trunk rel="rust" data-bin="pipewireao-gui-browser">
   <link data-trunk rel="rust" data-bin="fits-encoder" data-type="worker" data-bindgen-target="web">
   <link data-trunk rel="copy-file" href="fits-export-worker.js">
-  <style>html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #171717; } canvas { width: 100%; height: 100%; }</style>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #171717; }
+    canvas { width: 100%; height: 100%; }
+    #gui-accessibility { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+    #gui-accessibility [data-container] { position: fixed; pointer-events: none; }
+    #gui-accessibility [data-widget] {
+      position: fixed; box-sizing: border-box; margin: 0; padding: 0; border: 0;
+      appearance: none;
+      background: transparent; color: transparent; caret-color: transparent;
+      overflow: hidden; white-space: nowrap; pointer-events: none;
+    }
+    #gui-accessibility [data-widget]::selection { background: transparent; color: transparent; }
+    #gui-accessibility [data-widget]::placeholder { color: transparent; }
+    #gui-accessibility [data-widget]:focus {
+      outline: 2px solid #bde5ff; outline-offset: -2px; box-shadow: inset 0 0 0 3px #171717;
+    }
+    #gui-accessibility [data-editable-text]:focus,
+    #gui-accessibility input[type="number"]:focus {
+      background: Canvas; color: CanvasText; caret-color: auto; padding-inline: 4px;
+    }
+    #gui-accessibility [data-editable-text]:focus::selection { background: Highlight; color: HighlightText; }
+    #gui-accessibility [data-editable-text]:focus::placeholder { color: GrayText; }
+  </style>
 </head>
-<body><canvas id="gui"></canvas></body>
+<body><canvas id="gui" aria-hidden="true"></canvas><main id="gui-accessibility" aria-label="PipeWireAO workstation"></main></body>
 </html>

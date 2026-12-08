@@ -276,13 +276,13 @@ fn settings_search_edits_selection_and_switches_the_map_scale() {
         }
     };
     edit(&mut wfs, "Subaperture");
-    assert!(wfs.entering_text());
+    assert!(wfs.settings_input().is_some());
     wfs.settings_key(KeyCode::Enter);
     assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     edit(&mut wfs, "Subaperture");
     wfs.settings_key(KeyCode::Char('9'));
     wfs.settings_key(KeyCode::Enter);
-    assert!(wfs.entering_text());
+    assert!(wfs.settings_input().is_some());
     assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     wfs.settings_key(KeyCode::Backspace);
     wfs.settings_key(KeyCode::Char('2'));

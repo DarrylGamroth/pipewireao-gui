@@ -137,8 +137,8 @@ impl SessionSettings {
         self.tree.entering_text()
     }
 
-    pub(super) fn choosing(&self) -> bool {
-        self.tree.choosing()
+    pub(super) fn input_mode(&self) -> Option<crate::settings::InputMode> {
+        self.tree.input_mode()
     }
 
     fn graph_name<'a>(&self, app: &'a App) -> Option<&'a str> {

@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{BinaryType, Event, MessageEvent, WebSocket};
+use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 // Server credit bounds one sample. The callback inbox additionally caps copied
 // bytes/messages while the GUI is hidden; overflow retires that socket.
@@ -24,6 +24,7 @@ const INBOX_BYTES: usize = 12 * 1024 * 1024;
 const INBOX_MESSAGES: usize = 300;
 const OUTBOX_BYTES: u32 = 64 * 1024;
 const SAMPLE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const SOCKET_FAILED: &str = "Bridge WebSocket failed";
 
 #[derive(Default)]
 struct Inbox {
@@ -31,12 +32,19 @@ struct Inbox {
     bytes: usize,
     failure: Option<String>,
 }
+impl Inbox {
+    fn fail(&mut self, diagnostic: String) {
+        self.failure.get_or_insert(diagnostic);
+        self.frames.clear();
+        self.bytes = 0;
+    }
+}
 struct Socket {
     ws: WebSocket,
     inbox: Rc<RefCell<Inbox>>,
     _message: Closure<dyn FnMut(MessageEvent)>,
     _error: Closure<dyn FnMut(Event)>,
-    _close: Closure<dyn FnMut(Event)>,
+    _close: Closure<dyn FnMut(CloseEvent)>,
     session: projection::Session,
     registry: Option<Registry>,
     request_id: u64,
@@ -101,31 +109,42 @@ impl Socket {
                 Ok(())
             })();
             if let Err(error) = result {
-                inbox.frames.clear();
-                inbox.bytes = 0;
-                inbox.failure = Some(error.into());
+                inbox.fail(error.into());
                 let _ = message_ws.close();
             }
             drop(inbox);
             message_notify();
         }) as Box<dyn FnMut(MessageEvent)>);
         ws.set_onmessage(Some(message.as_ref().unchecked_ref()));
-        let failure = |reason: &'static str, inbox: Rc<RefCell<Inbox>>, notifier: Rc<dyn Fn()>| {
-            Closure::wrap(Box::new(move |_event: Event| {
-                let mut inbox = inbox.borrow_mut();
-                inbox.failure.get_or_insert_with(|| reason.into());
-                inbox.frames.clear();
-                inbox.bytes = 0;
-                drop(inbox);
-                notifier();
-            }) as Box<dyn FnMut(Event)>)
-        };
-        let error = failure(
-            "bridge WebSocket failed",
-            Rc::clone(&inbox),
-            Rc::clone(&notifier),
-        );
-        let close = failure("bridge WebSocket closed", Rc::clone(&inbox), notifier);
+        let error_inbox = Rc::clone(&inbox);
+        let error_notify = Rc::clone(&notifier);
+        let error = Closure::new(move |_: Event| {
+            error_inbox.borrow_mut().fail(SOCKET_FAILED.into());
+            error_notify();
+        });
+        let close_inbox = Rc::clone(&inbox);
+        let close = Closure::new(move |event: CloseEvent| {
+            let reason: String = event
+                .reason()
+                .chars()
+                .take(123)
+                .filter(|c| !c.is_control())
+                .collect();
+            let mut diagnostic = format!("Bridge WebSocket closed (code {})", event.code());
+            if !reason.trim().is_empty() {
+                diagnostic.push_str(": ");
+                diagnostic.push_str(reason.trim());
+            }
+            let mut inbox = close_inbox.borrow_mut();
+            // The browser can dispatch both events for the same failure.
+            // Preserve a local admission error, but replace the generic socket error.
+            if inbox.failure.as_deref() == Some(SOCKET_FAILED) {
+                inbox.failure = None;
+            }
+            inbox.fail(diagnostic);
+            drop(inbox);
+            notifier();
+        });
         ws.set_onerror(Some(error.as_ref().unchecked_ref()));
         ws.set_onclose(Some(close.as_ref().unchecked_ref()));
         Ok(Self {

@@ -9,10 +9,7 @@ use ratatui::{
     layout::{Position, Rect},
 };
 
-use crate::{
-    settings::{Action, Section},
-    view::opd_display_units,
-};
+use crate::settings::{Action, Section};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
@@ -108,15 +105,23 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             .map(|field| chart_row(settings, field))
             .collect();
         if let Some(range) = settings.range() {
+            let units = settings.range_display_units(range);
             range_rows.extend(ChartSetting::bounds(range).map(|(field, value)| {
-                let (units, scale) = bound_display_units(settings, field);
+                let ChartSetting::Bound { axis, .. } = field else {
+                    unreachable!()
+                };
+                let unit = units[axis];
                 let name = field.label();
-                let label = if scale == 1.0 {
+                let label = if unit.label().is_empty() {
                     name.to_owned()
                 } else {
-                    format!("{name} ({units})")
+                    format!("{name} ({})", unit.label())
                 };
-                Row::new(Field::Chart(field), label, (value * scale).to_string())
+                Row::new(
+                    Field::Chart(field),
+                    label,
+                    unit.to_display(value).to_string(),
+                )
             }));
         }
         sections.push(("Plot range", range_rows));
@@ -160,14 +165,6 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
         .into_iter()
         .map(|(title, rows)| Section::new(title, title, rows))
         .collect()
-}
-
-fn bound_display_units<'a>(settings: &'a ChartSettings<'_>, field: ChartSetting) -> (&'a str, f64) {
-    let units = match (field, settings.axes()) {
-        (ChartSetting::Bound { axis, .. }, Some(axes)) => [&axes.x_units, &axes.y_units][axis],
-        _ => return ("", 1.0),
-    };
-    opd_display_units(units)
 }
 
 fn chart_row(settings: &ChartSettings<'_>, setting: ChartSetting) -> Row {
@@ -255,7 +252,7 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
     rows
 }
 
-pub struct Settings(crate::settings::Settings<&'static str, Field>);
+pub struct Settings(crate::settings::Settings<&'static str, Field, f64>);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -270,6 +267,10 @@ impl Default for Settings {
 impl Settings {
     pub fn entering_text(&self) -> bool {
         self.0.entering_text()
+    }
+
+    pub fn input_mode(&self) -> Option<crate::settings::InputMode> {
+        self.0.input_mode()
     }
 
     pub fn handles(&self, key: KeyCode) -> bool {
@@ -319,10 +320,19 @@ impl Settings {
                         self.0.show_error(error);
                     }
                 }
-                _ => self.0.begin_edit(row, ()),
+                _ => {
+                    let factor = match (row.field, settings.range()) {
+                        (Field::Chart(ChartSetting::Bound { axis, .. }), Some(range)) => {
+                            settings.range_display_units(range)[axis].factor()
+                        }
+                        _ => 1.0,
+                    };
+                    self.0.begin_edit(row, factor);
+                }
             },
             Some(Action::Apply(edit)) => {
-                if let Err(error) = apply(settings, edit.field, edit.text.text().trim()) {
+                if let Err(error) = apply(settings, edit.field, edit.text.text().trim(), edit.token)
+                {
                     self.0.reject(edit, error);
                 }
             }
@@ -490,7 +500,12 @@ fn resize_channels(settings: &mut ChartSettings<'_>, field: Field) -> Result<(),
     Ok(())
 }
 
-fn apply(settings: &mut ChartSettings<'_>, field: Field, value: &str) -> Result<(), String> {
+fn apply(
+    settings: &mut ChartSettings<'_>,
+    field: Field,
+    value: &str,
+    factor: f64,
+) -> Result<(), String> {
     let number = || value.parse::<f64>().map_err(|_| "Enter a finite number");
     let index = || {
         value
@@ -501,10 +516,9 @@ fn apply(settings: &mut ChartSettings<'_>, field: Field, value: &str) -> Result<
     };
     match field {
         Field::Chart(ChartSetting::TimeWindow) => settings.set_time_window(number()?)?,
-        Field::Chart(field @ ChartSetting::Bound { axis, upper }) => {
+        Field::Chart(ChartSetting::Bound { axis, upper }) => {
             let mut range = settings.range().ok_or("Turn off Autoscale to set bounds")?;
-            let (_, scale) = bound_display_units(settings, field);
-            range[axis][usize::from(upper)] = number()? / scale;
+            range[axis][usize::from(upper)] = number()? / factor;
             settings.set_range(range)?;
         }
         Field::Units => settings.set_units(value)?,

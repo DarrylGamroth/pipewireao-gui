@@ -16,6 +16,7 @@ use super::{
 };
 use crate::panel::{Panel, PanelPresentation, show_read_only};
 use crate::settings_search::Section;
+use crate::units::DisplayUnit;
 use crate::view_panel::{
     PanelContent, finite_panel_extent, hover,
     layout::{
@@ -317,7 +318,8 @@ impl SurfacePanel {
             |area, ui| match area {
                 PanelArea::Display => {
                     let height = finite_panel_extent(ui.available_height(), 620.0);
-                    let summary_title = self.summary_title(&data);
+                    let unit = self.display_unit(&data, &displayed.values);
+                    let summary_title = self.summary_title(&data, unit.label());
                     egui::ScrollArea::vertical()
                         .id_salt(display_scroll)
                         .show(ui, |ui| {
@@ -332,7 +334,9 @@ impl SurfacePanel {
                                 true,
                                 None,
                                 false,
-                                |ui, width| self.summary_height(ui, width, &summary_title),
+                                |ui, width| {
+                                    self.summary_height(ui, width, &summary_title, unit.label())
+                                },
                             );
                             layout.show_canvas(ui, |ui, size| {
                                 self.show_surface_canvas(
@@ -345,7 +349,12 @@ impl SurfacePanel {
                                 );
                             });
                             layout.show_readouts(ui, |ui| {
-                                self.show_surface_summary(ui, &summary_title, &displayed.values);
+                                self.show_surface_summary(
+                                    ui,
+                                    &summary_title,
+                                    &displayed.values,
+                                    unit,
+                                );
                             });
                         });
                 }
@@ -529,13 +538,24 @@ impl SurfacePanel {
                 return;
             }
         };
-        let levels = Some((-f64::from(symmetric_limit), f64::from(symmetric_limit)));
-        crate::scalar_viewport::paint_colorbar(
-            ui,
-            layout.colorbar,
-            &self.presentation.colormap,
-            levels,
-        );
+        let unit = self.display_unit(data, displayed_values);
+        let display_limit = unit.to_display(symmetric_limit.into());
+        let levels = Some((-display_limit, display_limit));
+        let mut colorbar = layout.colorbar;
+        if matches!(data, SurfaceData::Native { .. }) && !unit.label().is_empty() {
+            let painter = ui
+                .painter()
+                .with_clip_rect(ui.clip_rect().intersect(colorbar));
+            painter.text(
+                colorbar.min,
+                egui::Align2::LEFT_TOP,
+                unit.label(),
+                egui::FontId::monospace(11.0),
+                ui.visuals().text_color(),
+            );
+            colorbar.min.y += 16.0_f32.min(colorbar.height() * 0.25);
+        }
+        crate::scalar_viewport::paint_colorbar(ui, colorbar, &self.presentation.colormap, levels);
         let pointer = ui
             .input(|input| input.pointer.hover_pos())
             .filter(|pointer| canvas.contains(*pointer));
@@ -584,8 +604,8 @@ impl SurfacePanel {
                     hover::show_number(
                         ui,
                         data.value_label(self),
-                        displayed_values[index].into(),
-                        &native.binding.units,
+                        unit.to_display(displayed_values[index].into()),
+                        unit.label(),
                     );
                     if self.values != DeformableMirrorValues::Residual {
                         hover::show_row(
@@ -620,16 +640,44 @@ impl SurfacePanel {
         }
     }
 
-    fn summary_title(&self, data: &SurfaceData<'_>) -> String {
+    fn display_unit<'a>(&self, data: &'a SurfaceData<'_>, values: &[f32]) -> DisplayUnit<'a> {
+        self.presentation
+            .display_unit(data.units(), data.mirror_limit(), values)
+    }
+
+    fn summary_title(&self, data: &SurfaceData<'_>, units: &str) -> String {
         match data {
             SurfaceData::Preview(_) => format!("{} values", self.value_label()),
             SurfaceData::Native { .. } => {
-                format!("{} values ({})", data.value_label(self), data.units())
+                format!("{} values ({units})", data.value_label(self))
             }
         }
     }
 
-    fn summary_height(&self, ui: &egui::Ui, width: f32, title: &str) -> f32 {
+    fn summary_measurements<'a>(
+        &'a self,
+        units: &'a str,
+    ) -> impl Iterator<Item = (DeformableMirrorMeasurement, Cow<'static, str>)> + 'a {
+        DeformableMirrorMeasurement::OPTIONS
+            .into_iter()
+            .filter(|(measurement, _, _)| self.presentation.measurements.contains(measurement))
+            .map(move |(measurement, label, _)| {
+                let label = if measurement == DeformableMirrorMeasurement::RmsSquared
+                    && !units.is_empty()
+                {
+                    if units.contains(char::is_whitespace) {
+                        Cow::Owned(format!("{label} ({units})²"))
+                    } else {
+                        Cow::Owned(format!("{label} {units}²"))
+                    }
+                } else {
+                    Cow::Borrowed(label)
+                };
+                (measurement, label)
+            })
+    }
+
+    fn summary_height(&self, ui: &egui::Ui, width: f32, title: &str, units: &str) -> f32 {
         if self.presentation.measurements.is_empty() {
             return 0.0;
         }
@@ -639,56 +687,47 @@ impl SurfacePanel {
             width,
             egui::TextStyle::Body,
         );
+        let measurements: Vec<_> = self.summary_measurements(units).collect();
         title.size().y
             + ui.spacing().item_spacing.y
             + readout_block_height(
                 ui,
                 width,
-                DeformableMirrorMeasurement::OPTIONS
-                    .iter()
-                    .filter(|(measurement, _, _)| {
-                        self.presentation.measurements.contains(measurement)
-                    })
-                    .map(|(_, label, _)| *label),
+                measurements.iter().map(|(_, label)| label.as_ref()),
             )
     }
 
-    fn show_surface_summary(&self, ui: &mut egui::Ui, title: &str, displayed_values: &[f32]) {
+    fn show_surface_summary(
+        &self,
+        ui: &mut egui::Ui,
+        title: &str,
+        displayed_values: &[f32],
+        unit: DisplayUnit<'_>,
+    ) {
         if self.presentation.measurements.is_empty() {
             return;
         }
-        {
-            ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
-            let [minimum, maximum, rms] = self.displayed_readouts.unwrap_or([0.0; 3]);
-            let readout = |value| {
-                if self.displayed_readouts.is_some() {
-                    format_readout(value)
-                } else {
-                    "—".to_owned()
-                }
-            };
-            show_readouts(
-                ui,
-                ("deformable-mirror-summary", &self.view_id),
-                DeformableMirrorMeasurement::OPTIONS
-                    .into_iter()
-                    .zip([
-                        if displayed_values.is_empty() {
-                            "—".to_owned()
-                        } else {
-                            displayed_values.len().to_string()
-                        },
-                        readout(rms),
-                        readout(minimum),
-                        readout(maximum),
-                        readout(rms * rms),
-                    ])
-                    .filter(|((measurement, _, _), _)| {
-                        self.presentation.measurements.contains(measurement)
-                    })
-                    .map(|((_, label, _), value)| (label, value)),
-            );
-        }
+        ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+        let [minimum, maximum, rms] = self.displayed_readouts.unwrap_or([0.0; 3]);
+        let rms = unit.to_display(rms);
+        let measurements: Vec<_> = self.summary_measurements(unit.label()).collect();
+        use DeformableMirrorMeasurement::*;
+        show_readouts(
+            ui,
+            ("deformable-mirror-summary", &self.view_id),
+            measurements.iter().map(|(measurement, label)| {
+                let value = match measurement {
+                    Actuators if !displayed_values.is_empty() => displayed_values.len().to_string(),
+                    Actuators => "—".to_owned(),
+                    _ if self.displayed_readouts.is_none() => "—".to_owned(),
+                    Rms => format_readout(rms),
+                    Minimum => format_readout(unit.to_display(minimum)),
+                    Maximum => format_readout(unit.to_display(maximum)),
+                    RmsSquared => format_readout(rms * rms),
+                };
+                (label.as_ref(), value)
+            }),
+        );
     }
 
     fn show_settings(
@@ -869,39 +908,65 @@ impl SurfacePanel {
                 .response
                 .on_hover_text("Colour display range only; does not change commands or safety limits. Auto follows the greatest absolute displayed actuator value. Mirror limits uses the symmetric extent of configured command bounds in these units.");
                 ui.end_row();
+                self.presentation.use_mirror_limits = choice == ColourRange::MirrorLimits;
                 self.presentation.symmetric_limit = match choice {
                     ColourRange::Auto => None,
                     ColourRange::MirrorLimits => mirror_limit,
-                    ColourRange::Custom => Some(
-                        self.custom_limit
-                            .unwrap_or_else(|| automatic_symmetric_limit(displayed_values)),
-                    ),
+                    ColourRange::Custom => Some(self.custom_limit.unwrap_or_else(|| {
+                        automatic_symmetric_limit(displayed_values)
+                            .min(*DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.end())
+                    })),
                 };
+                let unit_reference = self
+                    .presentation
+                    .unit_reference(mirror_limit, displayed_values);
                 if let Some(limit) = &mut self.presentation.symmetric_limit {
                     ui.label("Display limit");
                     if choice == ColourRange::Custom {
-                        let speed = f64::from(*limit) * 0.01;
-                        ui.add(
-                            egui::DragValue::new(limit)
-                                .range(DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE)
+                        let id = ui.next_auto_id().with("display-unit-reference");
+                        let unit_reference = ui
+                            .data(|state| state.get_temp(id))
+                            .unwrap_or(unit_reference);
+                        let unit = DisplayUnit::for_range(data.units(), unit_reference.into());
+                        let mut display_limit = unit.to_display((*limit).into());
+                        let speed = display_limit * 0.01;
+                        let bounds = DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE;
+                        let response = ui.add(
+                            egui::DragValue::new(&mut display_limit)
+                                .range(
+                                    unit.to_display((*bounds.start()).into())
+                                        ..=unit.to_display((*bounds.end()).into()),
+                                )
                                 .speed(speed)
+                                .update_while_editing(false)
                                 .custom_formatter(|value, _| {
                                     crate::array_display::format_level(value)
                                 })
                                 .prefix("±")
-                                .suffix(format!(" {}", data.units())),
+                                .suffix(format!(" {}", unit.label())),
                         );
+                        if response.changed() {
+                            *limit = unit.to_native(display_limit) as f32;
+                        }
+                        let editing = response.has_focus() || response.is_pointer_button_down_on();
+                        ui.data_mut(|state| {
+                            if editing {
+                                state.insert_temp(id, unit_reference);
+                            } else {
+                                state.remove::<f32>(id);
+                            }
+                        });
                         self.custom_limit = Some(*limit);
                     } else {
+                        let unit = DisplayUnit::for_range(data.units(), unit_reference.into());
                         ui.label(format!(
                             "±{} {}",
-                            crate::array_display::format_level((*limit).into()),
-                            data.units()
+                            crate::array_display::format_level(unit.to_display((*limit).into())),
+                            unit.label()
                         ));
                     }
                     ui.end_row();
                 }
-                self.presentation.use_mirror_limits = choice == ColourRange::MirrorLimits;
                 self.colour_range = Some(choice);
             },
         );
@@ -1459,33 +1524,79 @@ mod tests {
     }
 
     #[test]
-    fn metre_opd_readouts_keep_nonzero_native_values_visible() {
-        assert_eq!(format_readout(3e-9), "3.000e-9");
-        let mut data = NativeDmData::new(super::super::live_data::tests::binding());
-        data.update(&super::super::live_data::tests::snapshot(), "dm");
+    fn metre_opd_summary_and_colorbar_use_micrometres() {
+        let mut data = live_data();
         data.binding.units = "m OPD".into();
-        data.values.fill(3e-9);
+        data.binding.limiter = Some(
+            crate::operator_view::NativeDeformableMirrorLimiter::Amplitude {
+                lower: vec![-2e-6; 3],
+                upper: vec![2e-6; 3],
+            },
+        );
+        data.values.fill(8e-7);
         let mut panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
         let context = egui::Context::default();
-        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
-        assert!(
+        let contains = |output: &egui::FullOutput, label| {
             output
                 .shapes
                 .iter()
-                .any(|shape| text_position(&shape.shape, "3.000e-9").is_some())
+                .any(|shape| text_position(&shape.shape, label).is_some())
+        };
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        assert!(!contains(&output, "RMS² (µm OPD)²"));
+        panel
+            .presentation
+            .measurements
+            .push(DeformableMirrorMeasurement::RmsSquared);
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        for label in [
+            "Demanded values (µm OPD)",
+            "0.80000",
+            "RMS² (µm OPD)²",
+            "0.64000",
+            "µm OPD",
+            "0.8",
+            "-0.8",
+        ] {
+            assert!(contains(&output, label), "missing {label}");
+        }
+        assert_eq!(data.values, [8e-7; 3]);
+        data.values.fill(3e-9);
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        assert!(contains(&output, "Demanded values (µm OPD)"));
+    }
+
+    #[test]
+    fn custom_display_limit_editor_stores_native_metres() {
+        let context = egui::Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let mut data = live_data();
+        data.binding.units = "m OPD".into();
+        data.values.fill(8e-7);
+        let mut panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
+        panel.presentation.symmetric_limit = Some(8e-7);
+        let output = frame(&context, &mut panel, &data, PanelContent::Settings, vec![]);
+        let output = click(&context, &mut panel, &data, &output, "Colour scale");
+        let _ = click(&context, &mut panel, &data, &output, "0.8");
+        let _ = frame(
+            &context,
+            &mut panel,
+            &data,
+            PanelContent::Settings,
+            vec![
+                egui::Event::Text("1.2".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
         );
-        assert!(
-            output.shapes.iter().any(|shape| text_position(
-                &shape.shape,
-                "Demanded values (m OPD)"
-            )
-            .is_some())
-        );
-        let mut presentation = panel.presentation();
-        presentation.symmetric_limit = Some(3e-9);
-        panel.restore_presentation(&presentation);
-        assert_eq!(panel.presentation.symmetric_limit, Some(3e-9));
-        assert_eq!(data.values, [3e-9; 3]);
+        let _ = frame(&context, &mut panel, &data, PanelContent::Settings, vec![]);
+        assert_eq!(panel.presentation.symmetric_limit, Some(1.2e-6));
+        assert_eq!(data.values, [8e-7; 3]);
     }
 
     #[test]
@@ -1504,10 +1615,21 @@ mod tests {
             panel.presentation.measurements = measurements.clone();
             let mut height = 0.0;
             let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-                panel.show_surface_summary(ui, &panel.summary_title(&data), &values);
+                let unit = panel.display_unit(&data, &values);
+                panel.show_surface_summary(
+                    ui,
+                    &panel.summary_title(&data, unit.label()),
+                    &values,
+                    unit,
+                );
                 height = ui.min_rect().height();
             });
             for (measurement, label, _) in DeformableMirrorMeasurement::OPTIONS {
+                let label = if measurement == DeformableMirrorMeasurement::RmsSquared {
+                    "RMS² (fixture units)²"
+                } else {
+                    label
+                };
                 let visible = output
                     .shapes
                     .iter()
@@ -1521,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn dm_missing_measurements_select_all_and_empty_selection_round_trips() {
+    fn dm_missing_measurements_select_defaults_and_empty_selection_round_trips() {
         let mut presentation = DeformableMirrorPresentation::default();
         presentation.measurements.clear();
         let encoded = serde_yaml_ng::to_string(&presentation).unwrap();
@@ -1560,7 +1682,7 @@ mod tests {
             fn flush(&mut self) {}
         }
         let mut storage = Storage::default();
-        for measurements in [vec![DeformableMirrorMeasurement::Rms], vec![]] {
+        for measurements in [vec![DeformableMirrorMeasurement::RmsSquared], vec![]] {
             let presentation = DeformableMirrorPresentation {
                 measurements,
                 ..Default::default()
@@ -1572,10 +1694,9 @@ mod tests {
             );
         }
         eframe::set_value(&mut storage, "dm", &DeformableMirrorPresentation::default());
-        let legacy = storage.0.replace(
-            ",measurements:[actuators,rms,minimum,maximum,rms_squared]",
-            "",
-        );
+        let legacy = storage
+            .0
+            .replace(",measurements:[actuators,rms,minimum,maximum]", "");
         assert_ne!(legacy, storage.0);
         storage.0 = legacy;
         assert_eq!(
@@ -2210,7 +2331,7 @@ mod tests {
             let readout = output
                 .shapes
                 .iter()
-                .find_map(|shape| text_position(&shape.shape, "RMS²"))
+                .find_map(|shape| text_position(&shape.shape, "RMS"))
                 .expect("DM statistics");
             let canvas = canvas_rect(output);
             assert!(readout.y > canvas.bottom() || readout.x > canvas.right());
@@ -2240,7 +2361,7 @@ mod tests {
                 let footer = output
                     .shapes
                     .iter()
-                    .find_map(|shape| text_position(&shape.shape, "RMS²"))
+                    .find_map(|shape| text_position(&shape.shape, "RMS"))
                     .expect("DM statistics footer");
                 assert!(
                     footer.y > canvas_rect(&output).bottom() && footer.y < 680.0,
@@ -2326,7 +2447,13 @@ mod tests {
         let data = SurfaceData::Preview(&mut fixture);
         let panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
         let preview = context.run_test_ui(egui::RawInput::default(), |ui| {
-            panel.show_surface_summary(ui, &panel.summary_title(&data), &values);
+            let unit = panel.display_unit(&data, &values);
+            panel.show_surface_summary(
+                ui,
+                &panel.summary_title(&data, unit.label()),
+                &values,
+                unit,
+            );
         });
         let native = live_data();
         let mut panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
@@ -2353,9 +2480,9 @@ mod tests {
 
     #[test]
     fn colour_range_uses_configured_mirror_extent_and_retains_custom_values() {
-        for (lower, upper, units, custom) in [
-            (-1.8_f32, 1.2_f32, "V", 0.7_f32),
-            (-2e-9, 3e-9, "m OPD", 7e-9),
+        for (lower, upper, units, custom, expected_label) in [
+            (-1.8_f32, 1.2_f32, "V", 0.7_f32, "±1.8 V"),
+            (-2e-9, 3e-9, "m OPD", 7e-9, "±3 nm OPD"),
         ] {
             let context = egui::Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
@@ -2379,15 +2506,11 @@ mod tests {
             let extent = lower.abs().max(upper.abs());
             assert_eq!(panel.presentation.symmetric_limit, Some(extent));
             assert!(panel.presentation.use_mirror_limits);
-            let expected_label = format!(
-                "±{} {units}",
-                crate::array_display::format_level(extent.into())
-            );
             assert!(
                 output
                     .shapes
                     .iter()
-                    .any(|shape| text_position(&shape.shape, &expected_label).is_some())
+                    .any(|shape| text_position(&shape.shape, expected_label).is_some())
             );
             let output = click(&context, &mut panel, &data, &output, "Mirror limits");
             let output = click(&context, &mut panel, &data, &output, "Auto");
@@ -2583,9 +2706,9 @@ mod tests {
     #[test]
     fn applied_and_offset_use_existing_renderer_statistics_and_export_with_product_labels() {
         for (product, label) in [
-            (DeformableMirrorValues::Applied, "RMS²"),
-            (DeformableMirrorValues::EngineeringOffset, "RMS²"),
-            (DeformableMirrorValues::Residual, "RMS²"),
+            (DeformableMirrorValues::Applied, "RMS"),
+            (DeformableMirrorValues::EngineeringOffset, "RMS"),
+            (DeformableMirrorValues::Residual, "RMS"),
         ] {
             let context = egui::Context::default();
             crate::export::set_available(&context);
@@ -2777,7 +2900,7 @@ mod tests {
             vec![],
         );
         assert!(canvas_rect(&output).width() > 0.0);
-        for label in ["Offset values (µm OPD)", "RMS²"] {
+        for label in ["Offset values (µm OPD)", "RMS"] {
             assert!(
                 output
                     .shapes

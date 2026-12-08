@@ -9,7 +9,7 @@ use ratatui::{
 
 use crate::{
     mirrors::Mirrors,
-    view::{MapScale, PanelStyle, opd_display_units, pad_sign},
+    view::{MapScale, PanelStyle, pad_sign},
 };
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
@@ -46,10 +46,10 @@ pub fn draw_panel(
         |position| position.map(|coordinate| coordinate.to_string()),
     );
     let [horizontal, vertical] = sample.layout.axis_labels();
-    let (units, scale) = opd_display_units(sample.units);
-    let opd = matches!(units, "µm OPD" | "nm OPD");
+    let unit = sample.display_unit(presentation);
+    let opd = matches!(unit.label(), "µm OPD" | "nm OPD");
     let readout = |value: f64| {
-        let value = value * scale;
+        let value = unit.to_display(value);
         let magnitude = value.abs();
         pad_sign(
             if opd && (value == 0.0 || (1e-5..1e6).contains(&magnitude)) {
@@ -79,7 +79,7 @@ pub fn draw_panel(
         (horizontal, column),
         (vertical, row),
         ("Value", value),
-        ("Units", units.to_owned()),
+        ("Units", unit.label().to_owned()),
     ];
     let mut measurements = Vec::new();
     if let Some([minimum, maximum, rms]) = sample.measurements() {
@@ -131,7 +131,7 @@ pub fn draw_panel(
     // Match the readout height for neighbouring products with and without feedback.
     let readout_rows = if inner.width >= 54 { 11 } else { 14 };
     let [details, map] = crate::view::map_regions(inner, readout_rows.max(lines.len() as u16 + 2));
-    let display_limit = f64::from(limit) * scale;
+    let display_limit = unit.to_display(limit.into());
     let label = if opd && (1e-3..1e6).contains(&display_limit) {
         format!("{display_limit:.3}")
     } else {

@@ -476,49 +476,66 @@ fn terminal_draws_command_order_units_and_measurements() {
 }
 
 #[test]
-fn terminal_displays_metre_opd_mirror_in_micrometres() {
-    let mut mirrors = mirror_fixture_with_demanded(
-        2,
-        2,
-        "[[2, 2], [2, 1], [1, 1]]",
-        "",
-        ("m OPD", ACTUATOR_COMMAND_OPD_M_V1),
-    );
-    let (mut model, [demanded, _]) = model();
-    apply_intents(&mut mirrors, &mut model, true);
-    let values = [-2.0e-6, 1.0e-6, 0.0];
-    publish(&mut model, demanded, ACTUATOR_COMMAND_OPD_M_V1, 1, values);
-    apply_intents(&mut mirrors, &mut model, true);
-    assert_eq!(mirrors.sample(0).unwrap().values, values);
+fn terminal_displays_metre_opd_mirror_in_metric_units_and_edits_in_native_metres() {
+    for (value, display, units, custom_limit) in
+        [(8e-7, 0.8, "µm OPD", 3e-6), (3e-9, 3.0, "nm OPD", 3e-9)]
+    {
+        let mut mirrors = mirror_fixture_with_demanded(
+            2,
+            2,
+            "[[2, 2], [2, 1], [1, 1]]",
+            "",
+            ("m OPD", ACTUATOR_COMMAND_OPD_M_V1),
+        );
+        let (mut model, [demanded, _]) = model();
+        apply_intents(&mut mirrors, &mut model, true);
+        let values = [value; 3];
+        publish(&mut model, demanded, ACTUATOR_COMMAND_OPD_M_V1, 1, values);
+        apply_intents(&mut mirrors, &mut model, true);
+        assert_eq!(mirrors.sample(0).unwrap().values, values);
 
-    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
-    let frame = terminal
-        .draw(|frame| {
-            crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, 0, Default::default());
-        })
-        .unwrap();
-    let rendered: String = frame
-        .buffer
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
-    for label in [
-        "µm OPD", "-2.00000", " 1.00000", " 1.29099", "+2.000", "-2.000",
-    ] {
-        assert!(rendered.contains(label), "missing {label}");
+        let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+        let frame = terminal
+            .draw(|frame| {
+                crate::mirror_view::draw_panel(
+                    frame,
+                    frame.area(),
+                    &mirrors,
+                    0,
+                    Default::default(),
+                );
+            })
+            .unwrap();
+        let rendered: String = frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in [
+            units.to_owned(),
+            format!(" {display:.5}"),
+            format!("+{display:.3}"),
+            format!("-{display:.3}"),
+        ] {
+            assert!(rendered.contains(&label), "missing {label}");
+        }
+        mirrors.toggle_settings();
+        use_setting(&mut mirrors, "Range");
+        use_setting(&mut mirrors, &format!("Display limit ({units})"));
+        setting_keys(
+            &mut mirrors,
+            [
+                crossterm::event::KeyCode::Char('3'),
+                crossterm::event::KeyCode::Enter,
+            ],
+        );
+        assert_eq!(
+            mirrors.display(0).presentation.symmetric_limit,
+            Some(custom_limit)
+        );
+        assert_eq!(mirrors.sample(0).unwrap().values, values);
     }
-    mirrors.toggle_settings();
-    use_setting(&mut mirrors, "Range");
-    use_setting(&mut mirrors, "Display limit (µm OPD)");
-    setting_keys(
-        &mut mirrors,
-        [
-            crossterm::event::KeyCode::Char('3'),
-            crossterm::event::KeyCode::Enter,
-        ],
-    );
-    assert_eq!(mirrors.display(0).presentation.symmetric_limit, Some(3e-6));
 }
 
 fn setting_keys(mirrors: &mut Mirrors, keys: impl IntoIterator<Item = crossterm::event::KeyCode>) {
@@ -596,7 +613,7 @@ fn settings_distinguish_observed_offset_metadata_from_the_configured_source() {
     let (schema_start, schema_end) = PDM_ENGINEERING_OFFSET_V1.split_at(30);
     assert!(metadata.contains(schema_start) && metadata.contains(schema_end));
     assert!(!metadata.contains("dm.offset"));
-    assert!(!mirrors.settings.as_ref().unwrap().entering_text());
+    assert!(mirrors.settings.as_ref().unwrap().input_mode().is_none());
     assert!(!mirrors.views[0].dm_control_needs_update());
 
     apply_intents(&mut mirrors, &mut model, false);
@@ -670,7 +687,7 @@ fn colour_range_cycles_and_keeps_the_custom_display_limit() {
     use_setting(&mut mirrors, "Display limit");
     setting_keys(&mut mirrors, [KeyCode::Char('0'), KeyCode::Enter]);
     assert_eq!(limit(&mirrors), seeded);
-    assert!(mirrors.settings.as_ref().unwrap().entering_text());
+    assert!(mirrors.settings.as_ref().unwrap().input_mode().is_some());
     setting_keys(
         &mut mirrors,
         [KeyCode::Backspace, KeyCode::Char('3'), KeyCode::Enter],
@@ -910,26 +927,41 @@ fn shape_settings_share_selection_with_sibling_products_only() {
 }
 
 pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
+    shape_fixture_in_units(
+        "µm OPD",
+        pipewireao_gui::schemas::PDM_ENGINEERING_OFFSET_V1,
+        1.0,
+        0.5,
+    )
+}
+
+fn shape_fixture_in_units(
+    units: &str,
+    offset_schema: &str,
+    actuator_limit: f32,
+    coefficient_limit: f32,
+) -> (Mirrors, ClientModel, NodeIdentity) {
     use pipewireao_gui::{
         artifact::{ArrayLayout, ParameterBinding},
         dm_control::{
             Basis, BasisDefinition, FourierControlBinding, ShapeControlBinding, ShapeMode,
         },
         operator_view::NativeDeformableMirrorLimiter,
-        schemas::PDM_ENGINEERING_OFFSET_V1,
     };
     let mut mirrors = mirrors();
     let mut spec = mirrors.document.as_ref().unwrap().views()[0].clone();
     let OperatorViewSpec::DeformableMirrorActuatorMap(dm) = &mut spec else {
         unreachable!();
     };
+    dm.native_demanded.as_mut().unwrap().units = units.into();
+    dm.native_applied.as_mut().unwrap().units = units.into();
     let mut offset = dm.native_demanded.clone().unwrap();
     offset.source.node_name = "dm.offset".into();
     offset.source.media_name = "offset".into();
-    offset.expected_schema = PDM_ENGINEERING_OFFSET_V1.into();
+    offset.expected_schema = offset_schema.into();
     offset.limiter = Some(NativeDeformableMirrorLimiter::Amplitude {
-        lower: vec![-1.0; 3],
-        upper: vec![1.0; 3],
+        lower: vec![-actuator_limit; 3],
+        upper: vec![actuator_limit; 3],
     });
     dm.native_engineering_offset = Some(offset);
     dm.native_shape_control = Some(Box::new(ShapeControlBinding {
@@ -939,16 +971,16 @@ pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
             title: "Offset".into(),
             shape: vec![3],
             layout: ArrayLayout::RowMajor,
-            schema: PDM_ENGINEERING_OFFSET_V1.into(),
-            units: Some("µm OPD".into()),
+            schema: offset_schema.into(),
+            units: Some(units.into()),
         },
         controlled_actuators: None,
         bases: vec![
             Basis {
                 id: "sampled".into(),
                 name: "Sampled".into(),
-                units: "µm OPD".into(),
-                coefficient_limit: 0.5,
+                units: units.into(),
+                coefficient_limit,
                 normalization: "supplied".into(),
                 definition: BasisDefinition::Sampled {
                     artifact_sha256: "a".repeat(64),
@@ -961,8 +993,8 @@ pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
             Basis {
                 id: "fourier".into(),
                 name: "Fourier".into(),
-                units: "µm OPD".into(),
-                coefficient_limit: 0.5,
+                units: units.into(),
+                coefficient_limit,
                 normalization: "sampled_rms".into(),
                 definition: BasisDefinition::Fourier(FourierControlBinding {
                     axis_units: "cycles".into(),
@@ -981,6 +1013,105 @@ pub(crate) fn shape_fixture() -> (Mirrors, ClientModel, NodeIdentity) {
         .collect();
     let (model, [offset]) = model_with_sources([("dm.offset", "offset")]);
     (mirrors, model, offset)
+}
+
+#[test]
+fn shape_editors_display_metric_values_and_submit_native_metres() {
+    use crossterm::event::KeyCode;
+    use pipewireao_gui::{
+        rtc::RtcSnapshot, schemas::REQUESTED_PDM_COMMAND_V1, view_panel::RtcPanelAction,
+    };
+
+    let rtc = RtcSnapshot {
+        connected: true,
+        fresh_status: true,
+        generation: 1,
+        session_id: Some("fixture".into()),
+        ..Default::default()
+    };
+    let original = [8e-7, 0.0, 0.0];
+    for (label, unchanged, invalid, replacement) in [
+        ("Offset (µm OPD)", "0.8", "3", "1.2"),
+        ("Piston (nm OPD)", "0", "51", "5"),
+        ("Amplitude (nm OPD)", "0", "51", "5"),
+    ] {
+        let (mut mirrors, mut model, source) =
+            shape_fixture_in_units("m OPD", REQUESTED_PDM_COMMAND_V1, 2e-6, 5e-8);
+        mirrors.select_panel(mirrors.panel_count() - 1);
+        apply_intents(&mut mirrors, &mut model, true);
+        publish(&mut model, source, REQUESTED_PDM_COMMAND_V1, 1, original);
+        apply_intents(&mut mirrors, &mut model, true);
+        mirrors.views[0].update_dm_control_at(&rtc, 0.0);
+
+        let send = |mirrors: &mut Mirrors, keys: Vec<KeyCode>| {
+            let (settings, view, display) = mirrors.settings_parts().unwrap();
+            for key in keys {
+                settings.key(key, view, &rtc, true, display);
+            }
+        };
+        let edit = |mirrors: &mut Mirrors, value: &str| {
+            send(
+                mirrors,
+                std::iter::once(KeyCode::Char('/'))
+                    .chain(std::iter::repeat_n(KeyCode::Backspace, 32))
+                    .chain(label.chars().map(KeyCode::Char))
+                    .chain([KeyCode::Enter, KeyCode::Enter])
+                    .collect(),
+            );
+            assert!(
+                mirrors.settings.as_ref().unwrap().input_mode().is_some(),
+                "{label}"
+            );
+            send(
+                mirrors,
+                value
+                    .chars()
+                    .map(KeyCode::Char)
+                    .chain([KeyCode::Enter])
+                    .collect(),
+            );
+        };
+        edit(&mut mirrors, unchanged);
+        assert_eq!(
+            mirrors.views[0].dm_control_state().unwrap().draft(),
+            original
+        );
+        assert!(
+            mirrors.views[0]
+                .take_dm_control_action(&rtc, true, 0.1)
+                .is_none()
+        );
+        edit(&mut mirrors, invalid);
+        assert!(
+            mirrors.views[0]
+                .take_dm_control_action(&rtc, true, 0.2)
+                .is_none()
+        );
+        send(&mut mirrors, vec![KeyCode::Esc]);
+        edit(&mut mirrors, replacement);
+        let control = mirrors.views[0].dm_control_state().unwrap();
+        let expected = match label {
+            "Offset (µm OPD)" => [1.2e-6, 0.0, 0.0],
+            "Piston (nm OPD)" => {
+                assert_eq!(control.coefficients(), &[5e-9]);
+                [original[0] + 5e-9, 5e-9, 5e-9]
+            }
+            _ => {
+                assert_eq!(control.fourier_contribution(1).unwrap().amplitude, 5e-9);
+                assert_ne!(control.draft(), original);
+                control.draft().try_into().unwrap()
+            }
+        };
+        let Some(RtcPanelAction::ApplyDmOffset {
+            binding, values, ..
+        }) = mirrors.views[0].take_dm_control_action(&rtc, true, 1.0)
+        else {
+            panic!("Expected an edit for {label}");
+        };
+        assert_eq!(binding.units.as_deref(), Some("m OPD"));
+        assert_eq!(binding.schema, REQUESTED_PDM_COMMAND_V1);
+        assert_eq!(values, expected);
+    }
 }
 
 #[test]

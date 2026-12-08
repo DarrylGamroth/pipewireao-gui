@@ -170,6 +170,7 @@ impl PanelViewer<'_> {
         };
         self.renderer.show(ui, tab, content);
         if let Some(position) = settings_position
+            && tab.has_settings()
             && (*tab != PanelTab::Graph || !self.renderer.graph_panel.port_menu_opened())
         {
             // Replace child display shortcuts with this panel's full settings.
@@ -227,6 +228,9 @@ impl PanelViewer<'_> {
             response.on_hover_text("Panel actions");
         } else {
             for (icon, label, action) in actions {
+                if matches!(action, PanelAction::Hide(_)) && !self.detached && !self.maximized {
+                    continue;
+                }
                 if button(ui, icon, label).clicked() {
                     self.panel_actions.push(action);
                 }
@@ -241,8 +245,10 @@ impl PanelViewer<'_> {
         ui.strong(tab.title(self.renderer.views));
         ui.separator();
         self.renderer.show_help(ui, tab);
-        ui.separator();
-        ui.label("Settings shelf · display and controls");
+        if tab.has_settings() {
+            ui.separator();
+            ui.label("Right-click the panel to open Settings.");
+        }
     }
 }
 
@@ -275,6 +281,13 @@ pub fn show_dock(
         navigation,
     };
     tiles.show(ui, &mut viewer);
+    crate::workstation_menu::show_help(ui.ctx(), |ui| {
+        if let Some(tab) = tiles.selected_target() {
+            viewer.show_panel_help(ui, &tab);
+        } else {
+            ui.label("Choose a panel in Workspace to see its controls.");
+        }
+    });
     let PanelViewer {
         lifecycle,
         renderer,
@@ -550,7 +563,7 @@ pub fn configured_view_kinds(views: &[ViewPanel]) -> BTreeMap<String, String> {
 }
 
 /// Initial visibility for both hosts before applying a saved workspace.
-/// Shared startup layout. The tile tree selects the first open image, or the graph.
+/// Keep the configured image focus, with Session as the initial general panel.
 pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
     let choices = panel_choices(views);
     let open_views: HashSet<_> = views
@@ -558,12 +571,16 @@ pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
         .filter(|view| view.open_on_start())
         .filter_map(|view| view_tabs(view).next())
         .collect();
-    TileWorkspace::with_visibility(&choices, views, |tab| {
+    let mut workspace = TileWorkspace::with_visibility(&choices, views, |tab| {
         matches!(
             tab,
             PanelTab::Graph | PanelTab::RtcSession | PanelTab::FitsInspection
         ) || open_views.contains(tab)
-    })
+    });
+    if workspace.selected_target() == Some(PanelTab::Graph) {
+        workspace.reveal(&PanelTab::RtcSession);
+    }
+    workspace
 }
 
 /// Restore compatible display preferences independently of panel geometry.

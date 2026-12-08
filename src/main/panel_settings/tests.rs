@@ -396,7 +396,7 @@ fn settings_popup_grows_again_after_collapsing_a_section() {
 }
 
 #[test]
-fn switching_rtc_tabs_preserves_the_dock_width_with_settings_open_or_closed() {
+fn transaction_reclaims_the_shelf_and_session_restores_its_width() {
     fn tab_right(output: &egui::FullOutput) -> f32 {
         output
             .shapes
@@ -427,15 +427,73 @@ fn switching_rtc_tabs_preserves_the_dock_width_with_settings_open_or_closed() {
         render(&mut app, &context, vec![]);
         let transaction = render(&mut app, &context, vec![]);
 
-        assert_eq!(
-            tab_right(&session),
-            tab_right(&transaction),
-            "Settings open: {open}"
-        );
+        if open {
+            assert!(tab_right(&transaction) > tab_right(&session));
+        } else {
+            assert!(tab_right(&transaction) >= tab_right(&session));
+        }
         assert_eq!(app.settings_layout, before);
-        assert_eq!(has_text(&transaction, "This panel has no settings."), open);
+        assert!(!has_text(&transaction, "This panel has no settings."));
         app.reveal_panel(PanelTab::RtcSession);
         let session_again = render(&mut app, &context, vec![]);
         assert_eq!(tab_right(&session), tab_right(&session_again));
+    }
+}
+
+#[test]
+fn workspace_reveal_and_resize_keep_the_active_tab_title_visible() {
+    let mut app = app();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/xy-plot.example.yaml");
+    let config = crate::view_config::load_file(&path).unwrap();
+    app.views
+        .extend(pipewireao_gui::view_panel::ViewPanel::from_document(
+            &config.document,
+        ));
+    app.enable_tiles_preview();
+    let tab = PanelTab::View("mean-slopes".into());
+    let ctx = egui::Context::default();
+    let render_at = |app: &mut PipeWireAoApp, width| {
+        ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 650.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.show_workspace(ui),
+        )
+    };
+    let title_visible = |output: &egui::FullOutput| {
+        output.shapes.iter().any(|paint| {
+            matches!(&paint.shape, egui::Shape::Text(text)
+            if text.galley.text() == "Mean X/Y slopes" && text.pos.y < 120.0
+                && paint.clip_rect.contains(text.pos + egui::vec2(3.0, 5.0))
+                && paint.clip_rect.width() > text.galley.size().x)
+        })
+    };
+    for open in [false, true] {
+        app.workspace_layout.set_open(open);
+        app.settings_layout.set_open(open);
+        app.reveal_panel(tab.clone());
+        for width in [1500.0, 900.0, 800.0] {
+            for _ in 0..4 {
+                render_at(&mut app, width);
+            }
+            assert!(
+                title_visible(&render_at(&mut app, width)),
+                "active chart at {width} points with shelves open = {open}"
+            );
+        }
+        app.reveal_panel(PanelTab::RtcSession);
+        for _ in 0..4 {
+            render_at(&mut app, 800.0);
+        }
+        app.reveal_panel(tab.clone());
+        for _ in 0..4 {
+            render_at(&mut app, 800.0);
+        }
+        assert!(title_visible(&render_at(&mut app, 800.0)));
+        assert_eq!(app.active_settings_target(), Some(tab.clone()));
     }
 }

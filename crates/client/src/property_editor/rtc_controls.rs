@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use super::rtc::{RtcPropertyDrafts, RtcScalarProposal};
-use super::{PropertyEditor, edit_value, property_display_name, property_tooltip};
+use super::{
+    PropertyEditor, edit_value, property_display_name, property_scope_id, property_tooltip,
+};
 use crate::{
     artifact::{ArtifactPreview, CatalogSelection, ParameterBinding},
     client::{
@@ -554,18 +556,28 @@ impl RtcPropertyEditor {
         let editable = !self.submission_busy && (session.snapshot.pending.is_none() || observing);
         let changes = ui
             .add_enabled_ui(editable, |ui| {
-                editor.show_with_commits(
-                    ui,
-                    "rtc-properties",
-                    Some(&projection),
-                    super::PropertyTreeOptions {
-                        searching: false,
-                        flatten_controls: true,
-                        show_tooltips,
-                        direct_engineering_access: true,
+                ui.push_id(
+                    (
+                        graph,
+                        session.snapshot.generation,
+                        &session.snapshot.session_id,
+                    ),
+                    |ui| {
+                        editor.show_with_commits(
+                            ui,
+                            "rtc-properties",
+                            Some(&projection),
+                            super::PropertyTreeOptions {
+                                searching: false,
+                                flatten_controls: true,
+                                show_tooltips,
+                                direct_engineering_access: true,
+                            },
+                            &mut edits,
+                        )
                     },
-                    &mut edits,
                 )
+                .inner
             })
             .inner;
         for edit in edits {
@@ -1061,6 +1073,11 @@ fn show_artifact_proposal(
 }
 
 impl TransactionTable<'_> {
+    fn scalar_scope_id(&self, parent: egui::Id, key: &PropertyKey) -> egui::Id {
+        let parent = parent.with((self.graph, self.rtc.generation, &self.rtc.session_id));
+        property_scope_id(parent, self.controls, key)
+    }
+
     fn show_stacked(&mut self, ui: &mut egui::Ui, rows: usize) {
         egui::ScrollArea::vertical()
             .id_salt("rtc-transaction-properties")
@@ -1097,7 +1114,8 @@ impl TransactionTable<'_> {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
-                ui.push_id(&property.info.key, |ui| match column {
+                let scope = self.scalar_scope_id(ui.scope_id(), &property.info.key);
+                ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| match column {
                     0 => {
                         ui.vertical(|ui| {
                             ui.add(
@@ -1127,7 +1145,7 @@ impl TransactionTable<'_> {
                                 edit_value(ui, &property.info, &mut value)
                             })
                             .inner;
-                        if response.changed() {
+                        if response.enabled() && response.changed() {
                             self.edits.push((property.info.key.clone(), value));
                         }
                     }
@@ -1198,7 +1216,10 @@ impl TransactionTable<'_> {
                                 _ => None,
                             });
                             let label = property.info.group.as_ref().map_or_else(|| property_display_name(&property.info).to_owned(), |group| format!("{} / {}", group.join(" / "), property_display_name(&property.info)));
-                            if ui.selectable_label(selected.is_some(), label).on_hover_text(property_tooltip(&property.info)).clicked()
+                            let scope = self.scalar_scope_id(ui.scope_id(), &property.info.key);
+                            if ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                                ui.selectable_label(selected.is_some(), label).on_hover_text(property_tooltip(&property.info))
+                            }).inner.clicked()
                                 && selected.is_none_or(|proposal| proposal.validate(self.graph, self.controls, self.rtc).is_err())
                                 && let crate::client::ObservedPropertyValue::Value(value) = &property.observed
                                 && let Ok(proposal) = RtcScalarProposal::new(self.graph, &property.info.key, self.controls, self.rtc)
@@ -1230,10 +1251,18 @@ impl TransactionTable<'_> {
                 }
             }
             2 => {
+                let scalar_parent = ui.scope_id().with((self.graph, self.rtc.generation, &self.rtc.session_id));
                 match self.composer.as_mut() {
                     Some(Proposal::Scalar { proposal, value }) => {
                         if let Some(property) = self.eligible.iter().find(|property| property.info.key == proposal.key) {
-                            ui.add_enabled_ui(property.info.writable, |ui| { edit_value(ui, &property.info, value); });
+                            let scope = property_scope_id(scalar_parent, self.controls, &property.info.key);
+                            let mut draft = value.clone();
+                            let response = ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                                ui.add_enabled_ui(property.info.writable, |ui| edit_value(ui, &property.info, &mut draft)).inner
+                            }).inner;
+                            if response.enabled() && response.changed() {
+                                *value = draft;
+                            }
                         }
                     }
                     Some(Proposal::Artifact(row)) => {

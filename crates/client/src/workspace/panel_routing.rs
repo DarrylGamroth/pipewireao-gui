@@ -204,14 +204,17 @@ impl PanelRenderer<'_> {
             }
             PanelRoute::FitsInspection => self.fits_inspection.show_help(ui),
             PanelRoute::EventLog => {
-                ui.label("Recent connection changes, RTC transitions and errors from this GUI.");
+                ui.label("Scroll to review connection changes and RTC events. Choose Export to save the retained entries.");
             }
             PanelRoute::Graph => {
-                ui.label("Observed nodes and links");
+                ui.label("Select a node to inspect its properties in Settings. Right-click a port for its available actions.");
             }
-            PanelRoute::RtcSession => self.rtc_panel.show_help(ui),
+            PanelRoute::RtcSession => {
+                self.rtc_panel
+                    .show_help(ui, self.rtc_snapshot, self.panel_preview)
+            }
             PanelRoute::RtcTransaction => {
-                ui.label("Prepare scalar and ndarray updates for one explicit RTC transaction.");
+                self.rtc_graph_controls_panel.show_help(ui);
                 ui.label("Submission requires fresh session status and explicit update opt-in.");
             }
             PanelRoute::Removed => {}

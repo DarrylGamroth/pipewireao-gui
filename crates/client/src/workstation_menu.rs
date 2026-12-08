@@ -1,4 +1,4 @@
-//! Shared File, Settings and connection controls for the workstation.
+//! Shared workstation menus, connection controls and panel help.
 
 use std::time::Duration;
 
@@ -26,6 +26,10 @@ pub struct Settings<'a> {
 pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option<Action> {
     let mut action = None;
     egui::MenuBar::new().ui(ui, |ui| {
+        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+            node.set_role(egui::Role::Group);
+            node.set_label("Workstation controls");
+        });
         ui.menu_button("File", |ui| {
             for (label, available, intent) in [
                 ("Open FITS…", menu.fits, Action::OpenFits),
@@ -51,7 +55,13 @@ pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option
                 }
             }
         });
-        ui.menu_button("Settings", |ui| show_settings(ui, settings));
+        ui.menu_button("Preferences", |ui| show_settings(ui, settings));
+        ui.menu_button("Help", |ui| {
+            if ui.button("Panel help…").clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(help_id(), true));
+                ui.close();
+            }
+        });
         ui.separator();
         if ui
             .button(menu.connection)
@@ -63,6 +73,38 @@ pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option
     });
     ui.separator();
     action
+}
+
+fn help_id() -> egui::Id {
+    egui::Id::unique("workstation-help")
+}
+
+/// The menu and F1 share the focused panel's help on both graphical hosts.
+pub(crate) fn show_help(context: &egui::Context, contents: impl FnOnce(&mut egui::Ui)) {
+    let id = help_id();
+    let mut open = context
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    let modal = context.memory(|m| m.top_modal_layer());
+    if (modal.is_none() || open)
+        && context.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1))
+    {
+        open = !open;
+    }
+    if open {
+        let dialog = egui::Modal::new(id)
+            .area(egui::Modal::default_area(id).accessible_name("Panel help"))
+            .show(context, |ui| {
+                ui.heading("Panel help");
+                egui::ScrollArea::vertical()
+                    .max_height(context.content_rect().height() * 0.7)
+                    .show(ui, contents);
+                ui.separator();
+                ui.button("Close").clicked()
+            });
+        open = !dialog.inner && !dialog.should_close();
+    }
+    context.data_mut(|data| data.insert_temp(id, open));
 }
 
 pub fn show_settings(ui: &mut egui::Ui, settings: Settings<'_>) {
@@ -142,8 +184,12 @@ pub fn connection_dialog<T>(
     context: &egui::Context,
     contents: impl FnOnce(&mut egui::Ui) -> T,
 ) -> Option<T> {
-    let response =
-        egui::Modal::new(egui::Id::unique("workstation-connection")).show(context, |ui| {
+    let response = egui::Modal::new(egui::Id::unique("workstation-connection"))
+        .area(
+            egui::Modal::default_area(egui::Id::unique("workstation-connection"))
+                .accessible_name("Connection"),
+        )
+        .show(context, |ui| {
             ui.set_width(420.0);
             ui.heading("Connection");
             let action = contents(ui);
@@ -151,4 +197,57 @@ pub fn connection_dialog<T>(
             (action, ui.button("Cancel").clicked())
         });
     (!response.should_close() && !response.inner.1).then_some(response.inner.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    #[test]
+    fn help_menu_and_f1_open_and_close_the_current_panel_help() {
+        let mut harness = Harness::builder().build_ui(|ui| {
+            let mut period = Duration::from_millis(100);
+            let mut tooltips = true;
+            show(
+                ui,
+                Menu {
+                    can_quit: false,
+                    fits: Ok(()),
+                    view_configuration: Ok(()),
+                    connection: "Connect…",
+                },
+                Settings {
+                    can_change_rate: false,
+                    display_period: &mut period,
+                    show_source_control_tooltips: &mut tooltips,
+                },
+            );
+            show_help(ui.ctx(), |ui| {
+                ui.label("Help for the selected panel");
+            });
+        });
+        harness.get_by_label("Help").click();
+        harness.run_steps(3);
+        harness.get_by_label("Panel help…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Help for the selected panel");
+        harness.get_by_label("Close").click();
+        harness.run_steps(3);
+        assert!(
+            harness
+                .query_by_label("Help for the selected panel")
+                .is_none()
+        );
+        harness.key_press(egui::Key::F1);
+        harness.run_steps(3);
+        harness.get_by_label("Help for the selected panel");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(
+            harness
+                .query_by_label("Help for the selected panel")
+                .is_none()
+        );
+    }
 }

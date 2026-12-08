@@ -15,6 +15,7 @@ pub struct TileWorkspace {
     selected: Option<PanelTab>,
     maximized: Option<PanelTab>,
     pending_actions: Vec<PanelAction>,
+    reveal_title: Option<PanelTab>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -271,6 +272,7 @@ impl TileWorkspace {
             selected,
             maximized: None,
             pending_actions: Vec::new(),
+            reveal_title: None,
         };
         workspace.sync_visibility();
         for tab in [first_pixel, first_mirror].into_iter().flatten() {
@@ -412,6 +414,7 @@ impl TileWorkspace {
             .any(|panel| panel.tab == *tab && !panel.detached)
         {
             self.activate(tab);
+            self.reveal_title = Some(tab.clone());
             self.selected = Some(tab.clone());
         }
     }
@@ -488,6 +491,8 @@ impl TileWorkspace {
             &mut TileBehavior {
                 viewer,
                 selected: &mut self.selected,
+                reveal_title: self.reveal_title.take(),
+                scroll_to_tab: None,
             },
             ui,
         );
@@ -632,6 +637,8 @@ fn show_panel(ui: &mut egui::Ui, viewer: &mut PanelViewer<'_>, tab: &mut PanelTa
 struct TileBehavior<'a, 'b> {
     viewer: &'a mut PanelViewer<'b>,
     selected: &'a mut Option<PanelTab>,
+    reveal_title: Option<PanelTab>,
+    scroll_to_tab: Option<TileId>,
 }
 
 impl Behavior<PanelTab> for TileBehavior<'_, '_> {
@@ -661,10 +668,11 @@ impl Behavior<PanelTab> for TileBehavior<'_, '_> {
         &mut self,
         tiles: &Tiles<PanelTab>,
         ui: &mut egui::Ui,
-        _id: TileId,
+        group: TileId,
         tabs: &egui_tiles::Tabs,
         _scroll_offset: &mut f32,
     ) {
+        self.scroll_to_tab = None;
         // Nested groups draw their own controls on their own tab bars.
         if let Some(tab) = tabs.next_active(tiles).and_then(|id| tiles.get_pane(&id)) {
             // A very narrow window can clip a tab group's logical right edge.
@@ -681,6 +689,17 @@ impl Behavior<PanelTab> for TileBehavior<'_, '_> {
                 ui.push_id(tab, |ui| {
                     self.viewer.show_panel_actions(ui, tab, visible.width());
                 });
+                let active = tabs.next_active(tiles);
+                let layout = (active, ui.available_width().round() as i32);
+                let changed = ui.data_mut(|data| {
+                    let key = ui.scope_id().with(("active-tab-viewport", group));
+                    let previous = data.get_temp::<(Option<TileId>, i32)>(key);
+                    data.insert_temp(key, layout);
+                    previous != Some(layout)
+                });
+                if changed || self.reveal_title.as_ref() == Some(tab) {
+                    self.scroll_to_tab = active;
+                }
             }
         }
     }
@@ -727,31 +746,31 @@ impl Behavior<PanelTab> for TileBehavior<'_, '_> {
         id: TileId,
         response: egui::Response,
     ) -> egui::Response {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::Role::Tab);
+        });
+        if self.scroll_to_tab == Some(id) {
+            response.scroll_to_me_animation(
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
         if response.clicked()
             && let Some(tab) = active_panel(tiles, id)
         {
             *self.selected = Some(tab.clone());
             self.viewer.navigation.select(tab);
         }
-        if let Some(tab) = tiles.get_pane(&id).cloned() {
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::Role::Button,
-                    response.enabled(),
-                    self.selected.as_ref() == Some(&tab),
-                    tab.title(self.viewer.renderer.views),
-                )
-            });
-            if response.secondary_clicked()
-                && let Some(position) = response.interact_pointer_pos()
-            {
-                egui::Popup::close_all(&response.ctx);
-                self.viewer.panel_actions.push(PanelAction::Settings(
-                    tab,
-                    position,
-                    response.layer_id,
-                ));
-            }
+        if response.secondary_clicked()
+            && let Some(tab) = tiles.get_pane(&id).filter(|tab| tab.has_settings())
+            && let Some(position) = response.interact_pointer_pos()
+        {
+            egui::Popup::close_all(&response.ctx);
+            self.viewer.panel_actions.push(PanelAction::Settings(
+                tab.clone(),
+                position,
+                response.layer_id,
+            ));
         }
         response
     }

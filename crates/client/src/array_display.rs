@@ -560,7 +560,7 @@ impl ArrayDisplay {
             ("Zoom", "Scroll / right-drag"),
             ("Brightness / contrast", "Drag colour bar"),
             ("Reset levels", "Double-click colour bar"),
-            ("Image menu", "Right-click"),
+            ("Panel Settings", "Right-click"),
         ];
         if self.query_enabled {
             rows.push(("Query region", "Left-drag"));

@@ -10,7 +10,7 @@ The arrangement follows the desktop convention of navigation on the left and a s
 
 ## Findings and acceptance checks
 
-All eight findings are open. P1 blocks a class of users from operating the application. P2 impedes a normal task or obscures live state. Observations were reproduced in software. The proposed remedies still need operator validation.
+This table records the original findings against `160fe36`. Implementation and verification are recorded below. P1 blocks a class of users from operating the application. P2 impedes a normal task or obscures live state. Observations were reproduced in software. Operator task timings remain unmeasured.
 
 | Priority and ID | Where the operator gets stuck | Change and how to verify it |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ All eight findings are open. P1 blocks a class of users from operating the appli
 - **Show less by default in the mirror summary.** Make RMS² an opt-in measurement. Give RMS, minimum and maximum enough room to retain their units and sign. Collapse an empty Settings shelf for Event log and Transaction, remembering the operator’s preference for the next panel with settings. Distinguish the global Settings menu from the panel inspector, for example with **Preferences** for appearance, rate and tooltips. [Mirror measurements](../crates/client/src/view_panel/deformable_mirror.rs) · [Panel capabilities](../crates/client/src/workspace/panel_routing.rs) · [Global menu](../crates/client/src/workstation_menu.rs)
 - **Keep the distinctions that affect a decision.** RTC acquisition, correction-loop state and PipeWire connectivity can change independently. Observed and Proposed values belong side by side. An acknowledgement and an observed result answer different questions. Keep timestamps and request identities available in history. Reduce repeated headings and empty instructions before removing these distinctions. [Session and loop presentation](../crates/client/src/view_panel/rtc.rs)
 
-## Help coverage
+## Help coverage in the original walkthrough
 
 | Feature | Result |
 | --- | --- |
@@ -41,7 +41,7 @@ All eight findings are open. P1 blocks a class of users from operating the appli
 | Terminal shortcuts, recovery and export | On Session, F1 showed the available commands and blocked underlying shortcuts. Workspace search, focus traversal, request history and export-path cancellation worked. Settings search claims Enter will “Apply” a value when it accepts a filter. Source inspection also found text-erasure hints on choice controls. At 54 columns Help hid its own Home/End hint although both keys worked. [Shortcut rendering](../crates/tui/src/view.rs) · [Editor dispatch](../crates/tui/src/settings.rs) |
 | General help and written reference | Both native executables printed usage with `--help`. The GUI menus provide File, Settings and Connection with no global Help entry. The guide promises terminal F1 everywhere, describes terminal mirror readouts in native units, and calls the transaction tab “RTC controls” in one place. Update the guide alongside the behavior and add directions to the GUI’s panel Help. [Operator guide](gui-guide.md) · [GUI menu](../crates/client/src/workstation_menu.rs) |
 
-## Recommended order
+## Review priorities
 
 1. **Make guidance trustworthy.** Fix the false gesture and destination hints, Arrange F1/Escape and Settings search copy. Test each instruction against an actual keystroke or pointer action.
 2. **Keep state and values legible.** Address compact Session rows, active tab visibility, status contrast and the shared OPD display unit. Improve the disconnected empty state and preserve the bridge failure detail on reconnect.
@@ -49,6 +49,24 @@ All eight findings are open. P1 blocks a class of users from operating the appli
 
 A short follow-up with operators would test how much these changes help. Ask a first-time user to connect, identify the loop state, find peak mirror demand and save a two-panel layout. Ask a returning user to restore that layout and diagnose a disconnected browser. Record the first wrong turn, where help was needed, and whether each person could identify which operations would change the RTC.
 
-## Verification scope
+## Original verification scope
 
-Used real pointer and keyboard input in Chromium at 1440×900, 900×650 and 800×650 and in the native desktop on an isolated 800×600 display. Exercised the GPI2 TUI at 120×32, 54×16 and 40×14 with isolated client state. A separate loopback browser fixture passed both tooltip-preference checks and keyboard placement, named save, reload and restore. The native desktop walkthrough used a disconnected profile. Live measurements came from the browser and TUI. The review issued no RTC or engineering writes. Human task performance, physical hardware, a screen-reader session and exhaustive gesture testing for every instrument remain unverified.
+Used real pointer and keyboard input in Chromium at 1440×900, 900×650 and 800×650 and in the native desktop on an isolated 800×600 display. Exercised the GPI2 TUI at 120×32, 54×16 and 40×14 with isolated client state. A separate loopback browser fixture passed both tooltip-preference checks and keyboard placement, named save, reload and restore. The native desktop walkthrough used a disconnected profile. Live measurements came from the browser and TUI. The review issued no RTC or engineering writes. The original walkthrough did not exercise a screen reader or physical hardware.
+
+
+## Implementation and verification
+
+| Finding | Disposition and evidence |
+| --- | --- |
+| UX-01 · browser accessibility | The browser exposes egui's controls through the platform accessibility tree. Keyboard and Linux AT-SPI checks exercise Connection, RTC session selection, Workspace, the selected dock tab and Panel help. Orca announced the connection dialog, Connect button, selected session and Panel help. Browser regression tests cover focus, modal isolation, text editing and stale keyboard input. |
+| UX-02 · scientific units | Mirror readouts, colour bars, plot axes and range editors share the metric conversion. A display range of 0.8 µm OPD corresponds to 0.0000008 m OPD. Tests cover both signs, mixed-prefix axes, RMS², fixed limits and converting edits back to native units. Live GPI2 TUI checks covered both mirrors and the tip/tilt plot. A separate browser bridge showed the woofer and tweeter in µm OPD with both CUDA and CPU simulation. |
+| UX-03 · compact Session | The TUI reserves space for the selected session and loop state. Tests cover tile widths as well as narrow terminals. A 40×14 GPI2 terminal showed the verified session and correction-loop state together. |
+| UX-04 · active tab | Revealing a panel or resizing the tab strip scrolls its active title into view. A rendered GUI regression checks the title through selection and resizing. The close button remains on the tab. The duplicate hide command moved to the overflow menu. |
+| UX-05 · contextual help | Help follows the selected panel and its available interactions. The chart describes its current axes and range mode, the image points to Settings, and the transaction describes staging and submission. Event log help includes export. |
+| UX-06 · keyboard help and recovery | The GUI has a Help menu. Arrange supports F1 and Escape in both clients. Tests exercise opening help, dismissing it and returning to the draft. The Chromium Arrange test picks and places panels using both a pointer and a keyboard, then saves and restores the named layout. The TUI distinguishes searching, choosing and editing in its key hints. |
+| UX-07 · readout contrast | Live field names and connection status use normal theme text. A render test checks the colours and minimum 4.5∶1 contrast in the default light and dark themes. RMS² is optional in the mirror summary. |
+| UX-08 · browser connection loss | The browser identifies the lost bridge connection, marks RTC state unknown and offers Reconnect. The browser fixture exercises dropped connections, explicit reattachment and requests with unresolved outcomes. |
+
+A new general workspace starts on Session when no authored display has initial focus. Saved layouts retain their selected panel. Transaction and Event log reclaim the empty Settings shelf and preserve the operator's preference for the next panel. The GUI labels application-wide settings **Preferences**. Human task timings and screen-reader coverage of every instrument-specific control remain open evaluation questions.
+
+The native coverage run reached **90.62% line coverage** (78,632 of 86,770 lines) with the workspace tests, private-core lifecycle checks and browser streams. Native and WASM Clippy passed. The Chromium checks covered screen-reader semantics, pointer and keyboard layout placement, named save/restore, reconnect and transaction receipts. The live CPU browser and TUI observed a 242×240 detector, four pupil fluxes, 97 woofer commands, 2,304 tweeter commands and two tip/tilt coefficients.

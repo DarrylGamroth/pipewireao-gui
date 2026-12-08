@@ -19,22 +19,44 @@ pub(crate) fn show_controls(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
 impl ViewPanel {
     /// Contextual help uses the same renderer for previews and live samples.
     pub fn show_help(&self, ui: &mut egui::Ui) {
-        if matches!(self.state, super::ViewState::TimeSeries { .. }) {
-            show_controls(
-                ui,
-                &[
-                    ("Source / channels / time window", "Settings"),
-                    (
-                        "Sample readout",
-                        "Hover to track all enabled channels at the nearest sample",
-                    ),
-                    ("Pause / clear history", "Settings → History"),
-                    (
-                        "Plot navigation",
-                        "Drag to pan; scroll to zoom; double-click to reset",
-                    ),
-                ],
-            );
+        if let super::ViewState::TimeSeries { spec, panel } = &self.state {
+            const NAVIGATION: &str = "Drag to pan, scroll to zoom, or double-click to reset";
+            if spec.indicator().is_some() {
+                ui.label("Shows the current state published by the source.");
+                show_controls(ui, &[("Source details", "Settings → Details")]);
+            } else if spec.is_xy() {
+                let navigation = if panel.xy_range(spec).is_some() {
+                    "Turn on Autoscale in Settings → Plot range to pan or zoom"
+                } else {
+                    NAVIGATION
+                };
+                show_controls(
+                    ui,
+                    &[
+                        ("X/Y channels", "Settings → X/Y axes"),
+                        (
+                            "Sample readout",
+                            "Hover near a point to read its X, Y, and time",
+                        ),
+                        ("Plot range", "Settings → Plot range"),
+                        ("Plot navigation", navigation),
+                        ("Time window / pause / clear history", "Settings → History"),
+                    ],
+                );
+            } else {
+                show_controls(
+                    ui,
+                    &[
+                        ("Source / channels", "Settings"),
+                        (
+                            "Sample readout",
+                            "Hover to read enabled channels at the nearest sample in time",
+                        ),
+                        ("Time window / pause / clear history", "Settings → History"),
+                        ("Plot navigation", NAVIGATION),
+                    ],
+                );
+            }
         } else if let Some(dm) = self.dm() {
             dm.show_help(ui, DeformableMirrorValues::Demanded, false);
         } else if let super::ViewState::NdArray { panel, .. } = &self.state {

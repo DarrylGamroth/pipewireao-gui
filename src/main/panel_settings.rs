@@ -18,8 +18,13 @@ pub(super) fn popup_id() -> egui::Id {
 
 impl PipeWireAoApp {
     pub(super) fn show_dock_with_settings(&mut self, ui: &mut egui::Ui) {
-        // The shelf belongs to the workspace. Tabs with no settings keep the
-        // same dock bounds and show an empty-state message when it is open.
+        if self
+            .active_settings_target()
+            .is_some_and(|tab| !tab.has_settings())
+        {
+            self.show_dock_area(ui);
+            return;
+        }
         let mut layout = std::mem::take(&mut self.settings_layout);
         layout.show(ui, egui::vec2(1100.0, 650.0), |area, ui| match area {
             PanelArea::Display => self.show_dock_area(ui),

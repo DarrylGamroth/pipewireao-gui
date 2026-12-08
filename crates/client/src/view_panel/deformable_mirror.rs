@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 use crate::panel::{Panel, PanelPresentation};
+use crate::units::DisplayUnit;
 use fixture::DeformableMirrorFixture;
 
 use super::{PanelContent, finite_panel_extent};
@@ -105,6 +106,11 @@ impl<'a> DeformableMirrorSample<'a> {
         presentation.display_limit(mirror_limit, self.values)
     }
 
+    /// Display unit chosen for the current values and colour range.
+    pub fn display_unit(&self, presentation: &DeformableMirrorPresentation) -> DisplayUnit<'a> {
+        presentation.display_unit(self.units, self.data.mirror_limit(), self.values)
+    }
+
     /// Transform the displayed vector and report whether a tip/tilt fit succeeded.
     pub fn displayed_values(
         &self,
@@ -186,6 +192,11 @@ impl DeformableMirrorMeasurement {
         ),
     ];
 
+    fn defaults() -> Vec<Self> {
+        vec![Self::Actuators, Self::Rms, Self::Minimum, Self::Maximum]
+    }
+
+    #[cfg(test)]
     fn all() -> Vec<Self> {
         Self::OPTIONS
             .map(|(measurement, _, _)| measurement)
@@ -233,7 +244,7 @@ pub struct DeformableMirrorPresentation {
     pub use_mirror_limits: bool,
     pub show_shape_editor: bool,
     /// Summary measurements selected independently for this logical DM panel.
-    #[serde(default = "DeformableMirrorMeasurement::all")]
+    #[serde(default = "DeformableMirrorMeasurement::defaults")]
     pub measurements: Vec<DeformableMirrorMeasurement>,
 }
 
@@ -249,7 +260,7 @@ impl Default for DeformableMirrorPresentation {
             symmetric_limit: None,
             use_mirror_limits: false,
             show_shape_editor: true,
-            measurements: DeformableMirrorMeasurement::all(),
+            measurements: DeformableMirrorMeasurement::defaults(),
         }
     }
 }
@@ -274,6 +285,23 @@ impl DeformableMirrorPresentation {
             self.symmetric_limit
         };
         limit.unwrap_or_else(|| render::automatic_symmetric_limit(displayed_values))
+    }
+
+    /// Prefer the configured mirror extent so a live sample cannot change the display unit.
+    pub fn display_unit<'a>(
+        &self,
+        units: &'a str,
+        mirror_limit: Option<f32>,
+        displayed_values: &[f32],
+    ) -> DisplayUnit<'a> {
+        DisplayUnit::for_range(
+            units,
+            self.unit_reference(mirror_limit, displayed_values).into(),
+        )
+    }
+
+    fn unit_reference(&self, mirror_limit: Option<f32>, displayed_values: &[f32]) -> f32 {
+        mirror_limit.unwrap_or_else(|| self.display_limit(None, displayed_values))
     }
 
     fn normalized(mut self) -> Self {

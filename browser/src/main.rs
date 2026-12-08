@@ -35,6 +35,7 @@ use pipewireao_gui::{
 };
 use wasm_bindgen::prelude::*;
 
+mod accessibility;
 mod backend;
 mod export;
 mod file_io;
@@ -64,11 +65,13 @@ struct BridgeCapabilities {
 }
 
 struct PipeWireAoApp {
+    accessibility: Option<accessibility::Accessibility>,
     management_state: backend::ManagementState,
     session_client: Option<sessions::SessionClient>,
     sessions_attempted: bool,
     connection_dialog: bool,
     connection_failed: bool,
+    bridge_lost: bool,
     selection_request: Option<u64>,
     cancelled_selection: Option<u64>,
     pending_attachment: Option<session_ui::PendingAttachment>,
@@ -142,11 +145,13 @@ struct PipeWireAoApp {
 impl PipeWireAoApp {
     fn new() -> Self {
         let mut app = Self {
+            accessibility: None,
             management_state: backend::ManagementState::default(),
             session_client: None,
             sessions_attempted: false,
             connection_dialog: false,
             connection_failed: false,
+            bridge_lost: false,
             selection_request: None,
             cancelled_selection: None,
             pending_attachment: None,
@@ -278,7 +283,9 @@ impl PipeWireAoApp {
     }
 
     fn connect(&mut self, context: &egui::Context) {
+        let reconnecting = self.bridge_lost;
         self.disconnect();
+        self.bridge_lost = reconnecting;
         self.generation += 1;
         self.client_model = ClientModel::default();
         self.retire_stale_port_inspectors();
@@ -392,6 +399,7 @@ impl PipeWireAoApp {
         self.attachment = None;
         self.session_releases.clear();
         self.connection_failed = false;
+        self.bridge_lost = false;
         self.selection_request = None;
         self.cancelled_selection = None;
         self.pending_attachment = None;
@@ -411,7 +419,7 @@ impl PipeWireAoApp {
         }
         self.client_model.reduce_event(AdapterEvent::Disconnected {
             generation: ConnectionGeneration(self.generation),
-            diagnostic: Some("Browser observer disconnected".into()),
+            diagnostic: None,
         });
         self.event_log
             .observe_pipewire(self.client_model.snapshot());
@@ -455,8 +463,8 @@ impl PipeWireAoApp {
             events.extend(adapter.poll());
         }
         let topology_changed = events.iter().any(port_observation::changes_port_topology);
-        for event in events {
-            match &event {
+        for mut event in events {
+            match &mut event {
                 AdapterEvent::Graph {
                     generation,
                     revision,
@@ -469,10 +477,27 @@ impl PipeWireAoApp {
                     diagnostic,
                 } if generation.0 == self.generation => {
                     self.connection_failed = true;
-                    // An early close can precede the graph's first generation.
-                    if self.client_model.snapshot().connection_generation != Some(*generation) {
+                    let snapshot = self.client_model.snapshot();
+                    if self.bridge_lost
+                        || (snapshot.connection_generation == Some(*generation)
+                            && snapshot.connection_status
+                                == pipewireao_gui::client::ConnectionStatus::Connected)
+                    {
+                        self.bridge_lost = true;
+                        self.event_log.error(
+                            "Bridge",
+                            diagnostic.as_deref().unwrap_or("Bridge connection closed"),
+                        );
+                        *diagnostic = None;
+                        self.diagnostic = None;
+                        self.cancel_pending_connection();
+                        self.view_config.cancel();
+                        self.pending_view_config = None;
+                    } else if snapshot.connection_generation != Some(*generation) {
+                        // An early close can precede the graph's first generation.
                         self.diagnostic = diagnostic.clone();
                     }
+                    self.adapter = None;
                     self.retire_resource_loads();
                     self.disconnect_management();
                     self.engineering_requested = false;
@@ -543,6 +568,12 @@ impl PipeWireAoApp {
         self.reconcile_instrument_views();
         self.graph_panel.update(self.client_model.snapshot());
         if self.configuration_ready {
+            if !self.connection_failed
+                && self.client_model.snapshot().connection_status
+                    == pipewireao_gui::client::ConnectionStatus::Connected
+            {
+                self.bridge_lost = false;
+            }
             for view in &mut self.views {
                 view.update_sources(self.client_model.snapshot());
             }
@@ -1483,6 +1514,18 @@ impl PipeWireAoApp {
     }
 }
 impl eframe::App for PipeWireAoApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(accessibility) = &self.accessibility {
+            accessibility.input(ctx, input);
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(accessibility) = &mut self.accessibility {
+            accessibility.output(ctx, output);
+        }
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
@@ -1516,20 +1559,7 @@ impl eframe::App for PipeWireAoApp {
             self.show_workstation_menu(ui);
             self.show_connection_dialog(ui.ctx());
             self.update_event_log();
-            let observation = self.client_model.snapshot();
-            let rtc = self.rtc_model.snapshot_ref();
-            pipewireao_gui::workstation_menu::show_status_bar(ui, |ui| {
-                pipewireao_gui::view_panel::show_connection_status(
-                    ui,
-                    rtc,
-                    self.rtc_selected.as_ref(),
-                    observation,
-                    self.rtc_adapter.is_some() && !rtc.connected,
-                );
-                if self.direct_engineering_access {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Direct PipeWire controls");
-                }
-            });
+            self.show_connection_status(ui);
             if !self.view_config.required_companions().is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(
@@ -1935,22 +1965,30 @@ pub fn start() {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| {
-                    cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
-                    pipewireao_gui::export::set_available(&cc.egui_ctx);
-                    let clipboard_available = web_sys::window().is_some_and(|window| {
-                        window.is_secure_context()
-                            && js_sys::Reflect::get(
-                                window.navigator().as_ref(),
-                                &"clipboard".into(),
-                            )
-                            .is_ok_and(|value| !value.is_null() && !value.is_undefined())
-                    });
-                    pipewireao_gui::clipboard::set_available(&cc.egui_ctx, clipboard_available);
-                    let mut app = PipeWireAoApp::new();
-                    app.persistence_context = cc.egui_ctx.clone();
-                    app.pending_workspace = Some(persistence::read(cc.storage, &cc.egui_ctx));
-                    Ok(Box::new(app))
+                Box::new({
+                    let document = document.clone();
+                    move |cc| {
+                        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+                        pipewireao_gui::export::set_available(&cc.egui_ctx);
+                        let clipboard_available = web_sys::window().is_some_and(|window| {
+                            window.is_secure_context()
+                                && js_sys::Reflect::get(
+                                    window.navigator().as_ref(),
+                                    &"clipboard".into(),
+                                )
+                                .is_ok_and(|value| !value.is_null() && !value.is_undefined())
+                        });
+                        pipewireao_gui::clipboard::set_available(&cc.egui_ctx, clipboard_available);
+                        let mut app = PipeWireAoApp::new();
+                        app.accessibility = Some(
+                            accessibility::Accessibility::new(&cc.egui_ctx, &document).map_err(
+                                |error| format!("Browser accessibility initialization: {error:?}"),
+                            )?,
+                        );
+                        app.persistence_context = cc.egui_ctx.clone();
+                        app.pending_workspace = Some(persistence::read(cc.storage, &cc.egui_ctx));
+                        Ok(Box::new(app))
+                    }
                 }),
             )
             .await

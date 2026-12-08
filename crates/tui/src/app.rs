@@ -738,33 +738,31 @@ impl App {
     }
 
     pub fn editing_settings(&self) -> bool {
-        self.settings_focused()
-            && match self.page {
-                Page::Sessions => self
-                    .session_settings
-                    .as_ref()
-                    .is_some_and(SessionSettings::entering_text),
-                Page::Mirrors => self
-                    .mirrors
-                    .settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.entering_text()),
-                Page::Measurements => self
-                    .measurements
-                    .settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.entering_text()),
-                Page::Wfs => self.wfs.entering_text(),
-                _ => false,
-            }
+        self.settings_input().is_some()
     }
 
-    pub fn choosing_session_property(&self) -> bool {
-        self.settings_focused()
-            && self
+    pub fn settings_input(&self) -> Option<crate::settings::InputMode> {
+        if !self.settings_focused() {
+            return None;
+        }
+        match self.page {
+            Page::Sessions => self
                 .session_settings
                 .as_ref()
-                .is_some_and(SessionSettings::choosing)
+                .and_then(SessionSettings::input_mode),
+            Page::Mirrors => self
+                .mirrors
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.input_mode()),
+            Page::Measurements => self
+                .measurements
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.input_mode()),
+            Page::Wfs => self.wfs.settings_input(),
+            _ => None,
+        }
     }
 
     pub fn settings_focused(&self) -> bool {
@@ -845,7 +843,7 @@ impl App {
             return false;
         }
         let settings = self.mirrors.settings.as_ref().expect("Settings are open");
-        if !settings.entering_text() && matches!(key, KeyCode::Esc | KeyCode::Char('s')) {
+        if settings.input_mode().is_none() && matches!(key, KeyCode::Esc | KeyCode::Char('s')) {
             self.mirrors.close_settings();
             return true;
         }
@@ -1408,10 +1406,6 @@ impl App {
             KeyCode::Tab if event.modifiers.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
             key => key,
         };
-        if self.workspace.arrangement.editing() {
-            crate::arrange::key(self, key);
-            return false;
-        }
         let press = event.kind == KeyEventKind::Press;
         let plain_press = press && event.modifiers.is_empty();
         if key == KeyCode::F(1) && plain_press {
@@ -1428,6 +1422,10 @@ impl App {
                 KeyCode::End => *row = usize::MAX,
                 _ => {}
             }
+            return false;
+        }
+        if self.workspace.arrangement.editing() {
+            crate::arrange::key(self, key);
             return false;
         }
         if let Some(selection) = self.release_confirmation.take() {

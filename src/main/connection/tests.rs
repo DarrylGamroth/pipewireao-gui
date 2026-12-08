@@ -85,7 +85,7 @@ fn connection_action_is_visible_in_preview_and_disconnected_mode() {
             app.show_workspace_menu(ui);
         });
         text_position(&output, "File");
-        text_position(&output, "Settings");
+        text_position(&output, "Preferences");
         let position = text_position(&output, "Connect…");
         let _ = context.run_test_ui(click(position), |ui| {
             assert_eq!(

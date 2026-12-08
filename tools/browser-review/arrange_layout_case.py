@@ -1,4 +1,6 @@
-"""Exercise layout placement and persistence through the browser canvas."""
+"""Exercise browser layout placement and persistence with pointer and keyboard."""
+
+from playwright.sync_api import expect
 
 from browser_fixture import Fixture, PIXELS
 from review import click, text_at
@@ -57,4 +59,27 @@ def arranged_layout(page, url, attach):
         "key => JSON.parse(localStorage.getItem(key))?.current", arg=STORAGE_KEY
     ).json_value()
     assert restored == named, restored
+    keyboard_arrange(page, after, restored)
     return {"panels": after, "template": restored["template"]}
+
+
+def keyboard_arrange(page, before, saved):
+    workspace = page.get_by_role("navigation", name="Workspace", exact=True)
+    workspace.get_by_role("button", name="Arrange layout…", exact=True).press("Enter")
+    dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
+    arrange_slots = dialog.get_by_role("group", name="Layout slots", exact=True)
+    expect(arrange_slots).to_be_focused()
+
+    page.keyboard.press("Space")
+    expect(arrange_slots.get_by_role("button", name=f"Picked: 1. {before[0]}")).to_have_count(1)
+    page.keyboard.press("ArrowRight")
+    expect(arrange_slots.get_by_role("button", name=f"2. {before[1]}", pressed=True)).to_have_count(1)
+    page.keyboard.press("Enter")
+    text_at(page, f"1. {before[1]}")
+    text_at(page, f"2. {before[0]}")
+
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert page.evaluate(
+        "key => JSON.parse(localStorage.getItem(key))?.current", STORAGE_KEY
+    ) == saved

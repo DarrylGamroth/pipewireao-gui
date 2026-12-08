@@ -100,11 +100,21 @@ impl ArrangeUi {
         let editor = self.editor.as_mut()?;
         let mut apply = None;
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("arrange-layout")).show(context, |ui| {
+        let id = egui::Id::unique("arrange-layout");
+        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name("Arrange layout")).show(context, |ui| {
             let viewport = context.content_rect();
             let body_height = (viewport.height() - 120.0).max(40.0);
             ui.set_width((viewport.width() - 40.0).clamp(200.0, 640.0));
             ui.heading("Arrange layout");
+            let help_id = id.with("shortcuts");
+            let mut help = ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false);
+            if ui.button("Keyboard help").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) { help = !help; }
+            if help {
+                ui.label("Use Tab or Shift+Tab to move between the template, slots and named layout controls. In the slots, use arrows to select a panel and Enter or Space to pick or place it.");
+                ui.label("Escape cancels a pick. Apply layout uses the draft. Cancel returns to the workspace.");
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { help = false; }
+            }
+            ui.data_mut(|d| d.insert_temp(help_id, help));
             egui::ScrollArea::vertical().max_height(body_height).show(ui, |ui| {
                 ui.label("Choose a template, then pick a panel and place it in another slot to swap.");
                 ui.label("Arrow keys select a slot · Enter or Space picks / places · Escape cancels a pick");
@@ -120,34 +130,50 @@ impl ArrangeUi {
                 ui.separator();
                 let columns = editor.draft().template.columns(editor.draft().panels.len()).max(1);
                 let panels = editor.draft().panels.clone();
-                let grid_id = ui.scope_id().with("arrange-slots-keyboard");
-                let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
-                    if editor.draft().template == Template::MainAndSidebar && panels.len() > 1 {
-                        let width = ui.available_width();
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui(egui::vec2(width * 0.64, 140.0), |ui| {
-                                self.focus_slots |= slot(ui, editor, &panels[0], 0, choices);
+                let mut slot_activated = false;
+                let slots = egui::UiBuilder::new()
+                    .id_salt("arrange-slots-keyboard")
+                    .sense(egui::Sense::focusable_noninteractive())
+                    .accessibility_role(egui::Role::Group)
+                    .accessibility_label("Layout slots");
+                let response = ui.scope_builder(slots, |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_keyboard_shortcut("ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space");
+                        node.set_description("Arrow keys select a slot. Enter or Space picks or places its panel.");
+                    });
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        if editor.draft().template == Template::MainAndSidebar && panels.len() > 1 {
+                            let width = ui.available_width();
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui(egui::vec2(width * 0.64, 140.0), |ui| {
+                                    slot_activated |= slot(ui, editor, &panels[0], 0, choices);
+                                });
+                                ui.vertical(|ui| {
+                                    for (index, panel) in panels.iter().enumerate().skip(1) {
+                                        slot_activated |= slot(ui, editor, panel, index, choices);
+                                    }
+                                });
                             });
-                            ui.vertical(|ui| {
-                                for (index, panel) in panels.iter().enumerate().skip(1) {
-                                    self.focus_slots |= slot(ui, editor, panel, index, choices);
+                        } else {
+                            egui::Grid::new("arrange-slots").num_columns(columns).show(ui, |ui| {
+                                for (index, panel) in panels.iter().enumerate() {
+                                    slot_activated |= slot(ui, editor, panel, index, choices);
+                                    if (index + 1) % columns == 0 {
+                                        ui.end_row();
+                                    }
                                 }
                             });
-                        });
-                    } else {
-                        egui::Grid::new("arrange-slots").num_columns(columns).show(ui, |ui| {
-                            for (index, panel) in panels.iter().enumerate() {
-                                self.focus_slots |= slot(ui, editor, panel, index, choices);
-                                if (index + 1) % columns == 0 { ui.end_row(); }
-                            }
-                        });
-                    }
-                });
-                let response = ui.interact(frame.response.rect, grid_id, egui::Sense::focusable_noninteractive());
+                        }
+                    });
+                }).response;
                 // Register the grid before focusing it: the child owns pointer hover,
                 // so grid interaction would otherwise surrender focus on this click.
-                if self.focus_slots { response.request_focus(); context.request_repaint(); self.focus_slots = false; }
-                ui.memory_mut(|memory| memory.set_focus_lock_filter(grid_id, egui::EventFilter {
+                if self.focus_slots || slot_activated {
+                    response.request_focus();
+                    context.request_repaint();
+                    self.focus_slots = false;
+                }
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter {
                     horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false,
                 }));
                 ui.horizontal(|ui| {
@@ -188,14 +214,15 @@ impl ArrangeUi {
                         }
                     }
                 });
-                if !name_focused && response.has_focus() && !egui::Popup::is_any_open(context) {
-                    ui.input_mut(|input| {
-                        for (key, direction) in [(egui::Key::ArrowLeft, Direction::Left), (egui::Key::ArrowRight, Direction::Right), (egui::Key::ArrowUp, Direction::Up), (egui::Key::ArrowDown, Direction::Down)] {
-                            if input.consume_key(egui::Modifiers::NONE, key) { editor.move_slot(direction); }
-                        }
-                        if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || input.consume_key(egui::Modifiers::NONE, egui::Key::Space) { editor.place(); }
-                        if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) { editor.cancel_placement(); }
+                if !slot_activated && !name_focused && response.has_focus() && !egui::Popup::is_any_open(context) {
+                    let handled = ui.input_mut(|input| {
+                        let before = input.events.len();
+                        input.events.retain(|event| !arrange_key(editor, event));
+                        input.events.len() < before
                     });
+                    if handled {
+                        context.request_repaint();
+                    }
                 }
             });
             if let Some(notice) = &self.notice {
@@ -216,8 +243,12 @@ impl ArrangeUi {
                 }
             });
         });
+        if modal.should_close() && !editor.cancel_placement() {
+            close = true;
+        }
         if close {
             self.editor = None;
+            context.data_mut(|d| d.remove::<bool>(id.with("shortcuts")));
         }
         apply
     }
@@ -249,13 +280,38 @@ fn slot(
         panel_title(panel, choices)
     );
     let response = ui.selectable_label(editor.cursor() == index, text);
-    // Keyboard pick/place is handled once by the grid, independently of button activation.
-    if response.clicked_by(egui::PointerButton::Primary) {
+    if response.clicked() {
         editor.select(index);
         editor.place();
         return true;
     }
     false
+}
+
+fn arrange_key(editor: &mut Arrange, event: &egui::Event) -> bool {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    if modifiers.any() {
+        return false;
+    }
+    match key {
+        egui::Key::ArrowLeft => editor.move_slot(Direction::Left),
+        egui::Key::ArrowRight => editor.move_slot(Direction::Right),
+        egui::Key::ArrowUp => editor.move_slot(Direction::Up),
+        egui::Key::ArrowDown => editor.move_slot(Direction::Down),
+        egui::Key::Enter | egui::Key::Space => {
+            editor.place();
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]
@@ -304,6 +360,36 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.run();
         assert_eq!(harness.state().editor.as_ref().unwrap().picked(), None);
+    }
+
+    #[test]
+    fn escape_returns_from_help_then_pick_then_arrange_without_applying() {
+        let (tiles, choices) = fixture();
+        let mut state = ArrangeUi::default();
+        state.open(&tiles, &choices);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(850.0, 600.0))
+            .build_ui_state(
+                |ui, state| {
+                    assert!(state.show(ui.ctx(), &choices).is_none());
+                },
+                state,
+            );
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Space);
+        harness.run();
+        harness.key_press(egui::Key::F1);
+        harness.run();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().editor.as_ref().unwrap().picked(), Some(0));
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().editor.as_ref().unwrap().picked(), None);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().editor.is_none());
+        assert!(harness.state().saved.current.is_none());
     }
 
     #[test]

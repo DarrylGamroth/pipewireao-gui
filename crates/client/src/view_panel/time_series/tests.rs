@@ -1232,6 +1232,53 @@ fn xy_spec() -> TimeSeriesView {
 }
 
 #[test]
+fn chart_help_matches_the_displayed_chart_and_range_mode() {
+    let mut fixed = xy_spec();
+    let axes = fixed.xy_axes.as_mut().unwrap();
+    axes.x_range = Some([-1.0, 1.0]);
+    axes.y_range = Some([-1.0, 1.0]);
+    let indicator = parse_and_validate(INDICATOR_CONFIG, limits()).unwrap();
+    let cases = [
+        (
+            OperatorViewSpec::TimeSeries(spec()),
+            "nearest sample in time",
+            "near a point",
+        ),
+        (
+            OperatorViewSpec::TimeSeries(xy_spec()),
+            "Hover near a point",
+            "Turn on Autoscale",
+        ),
+        (
+            OperatorViewSpec::TimeSeries(fixed),
+            "Turn on Autoscale",
+            "Drag to pan",
+        ),
+        (
+            indicator.views()[0].clone(),
+            "current state published by the source",
+            "zoom",
+        ),
+    ];
+    for (configured, expected, misleading) in cases {
+        let view = ViewPanel::new(configured);
+        let ctx = egui::Context::default();
+        let output = ctx.run_test_ui(Default::default(), |ui| view.show_help(ui));
+        let rendered = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(rendered.contains(expected), "{rendered}");
+        assert!(!rendered.contains(misleading), "{rendered}");
+    }
+}
+
+#[test]
 fn xy_chart_pairs_owned_values_and_uses_bounded_trail_and_latest_marker() {
     let spec = xy_spec();
     let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
@@ -1486,6 +1533,13 @@ fn xy_stage_preserves_rank_one_normalized_pupil_opd_coefficients() {
 fn xy_hover_reports_real_sample_axes_units_and_time() {
     let (mut spec, mut panel, details) = interaction_fixture();
     spec.xy_axes = xy_spec().xy_axes;
+    let axes = spec.xy_axes.as_mut().unwrap();
+    axes.x_units = "V".into();
+    axes.y_units = "nV".into();
+    for point in &mut panel.history {
+        point.values[0] *= 1e-3;
+        point.values[1] *= 1e6;
+    }
     // Exclude the oldest sample to exercise indices into the visible trail.
     panel.presentation.time_window_seconds = 1.;
     let context = egui::Context::default();
@@ -1499,7 +1553,11 @@ fn xy_hover_reports_real_sample_axes_units_and_time() {
     }
     for (value, time) in [([4., 6.], 1.), ([7., 3.], 2.)] {
         let memory = egui_plot::PlotMemory::load(&context, id.with("measurement-xy")).unwrap();
-        let pointer = memory.transform().position_from_point(&value.into());
+        let [x, y] = memory.transform().dvalue_dpos();
+        assert!((x.abs() / y.abs() - 1.0).abs() < 1e-5);
+        let pointer = memory
+            .transform()
+            .position_from_point(&value.map(|coordinate| coordinate * 1e6).into());
         let mut output = interaction_frame(
             &context,
             &mut panel,
@@ -1525,13 +1583,50 @@ fn xy_hover_reports_real_sample_axes_units_and_time() {
             .collect::<Vec<_>>()
             .join("\n");
         for expected in [
-            format!("Mean X slope: {:.6} pixel", value[0]),
-            format!("Mean Y slope: {:.6} pixel", value[1]),
+            "Mean X slope (mV)".to_owned(),
+            "Mean Y slope (mV)".to_owned(),
+            format!("Mean X slope: {:.6} mV", value[0]),
+            format!("Mean Y slope: {:.6} mV", value[1]),
             format!("Elapsed time (s): {time:.6}"),
         ] {
             assert!(labels.contains(&expected), "missing {expected}: {labels}");
         }
     }
+}
+
+#[test]
+fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label() {
+    let mut spec = spec();
+    spec.units = "V".into();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.presentation.time_window_seconds = 0.002;
+    panel.presentation.selected_channels = vec![true, false];
+    for (time, values) in [(0.0, [9000.0, 9000.0]), (0.01, [0.012, 9000.0])] {
+        panel.history.push_back(Measurement {
+            elapsed_seconds: time,
+            values: values.to_vec(),
+        });
+    }
+    let plot = panel.measurement_plot(&spec).unwrap();
+    let MeasurementAxes::Time {
+        x_title,
+        x_unit,
+        y_unit,
+        ..
+    } = &plot.axes
+    else {
+        panic!()
+    };
+    assert_eq!(x_title.as_ref(), "Elapsed time (ms)");
+    assert_eq!(x_unit.to_display(0.01), 10.0);
+    assert_eq!(y_unit.label(), "mV");
+    assert_eq!(y_unit.to_display(0.012), 12.0);
+    assert_eq!(plot.points().next().unwrap(), (0.01, &[0.012, 9000.0][..]));
+
+    spec.time_axis_title = "Simulation time (s)".into();
+    let (title, unit) = panel.time_display_axis(&spec, panel.time_bounds());
+    assert_eq!(title, spec.time_axis_title);
+    assert_eq!(unit.to_display(0.01), 0.01);
 }
 
 #[test]

@@ -12,10 +12,10 @@ use ratatui::{Terminal, backend::TestBackend};
 const SCHEMA: &str = "test-measurements/1";
 
 pub(crate) fn measurements() -> Measurements {
-    measurements_with_xy_units("detector pixel")
+    measurements_with_xy_units(["detector pixel"; 2])
 }
 
-fn measurements_with_xy_units(units: &str) -> Measurements {
+fn measurements_with_xy_units([x_units, y_units]: [&str; 2]) -> Measurements {
     let document = parse_and_validate(
         &r#"
 schema_version: 11
@@ -54,7 +54,8 @@ view:
     units: nm OPD
     egui: { open_on_start: false }
 "#
-        .replace("detector pixel", units),
+        .replace("x_units: detector pixel", &format!("x_units: {x_units}"))
+        .replace("y_units: detector pixel", &format!("y_units: {y_units}")),
         crate::VIEW_LIMITS,
     )
     .unwrap();
@@ -412,7 +413,7 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
 fn equal_axes_keep_the_measured_extent_when_the_canvas_resizes() {
     for chart in [Rect::new(0, 0, 84, 20), Rect::new(0, 0, 32, 24)] {
         let mut ranges = [[-1., 1.], [-1., 1.]];
-        equalize_ranges(&mut ranges, chart);
+        equalize_ranges(&mut ranges, chart, 1.);
         let [[xmin, xmax], [ymin, ymax]] = ranges;
         let aspect = f64::from(chart.width - 1) / (2. * f64::from(chart.height - 1));
         assert!(((xmax - xmin) / (ymax - ymin) - aspect).abs() < 1.0e-9);
@@ -541,7 +542,7 @@ fn axis_ticks_use_egui_decimals_and_fit_the_terminal() {
 
 #[test]
 fn metre_opd_plot_uses_micrometre_ticks_without_altering_history() {
-    let mut measurements = measurements_with_xy_units("m OPD");
+    let mut measurements = measurements_with_xy_units(["m OPD"; 2]);
     let (mut model, [_, slopes]) =
         model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
     observe(&mut measurements, &mut model);
@@ -581,4 +582,40 @@ fn metre_opd_plot_uses_micrometre_ticks_without_altering_history() {
             .unwrap()[0][1],
         2.0e-6
     );
+}
+
+#[test]
+fn equal_axes_share_metric_prefix_and_bounds_accept_each_owners_input_unit() {
+    let mut measurements = measurements_with_xy_units(["V", "mV"]);
+    let (mut model, [_, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut measurements, &mut model);
+    sample(&mut model, slopes, 1, &[-1.2e-3, -1.2]);
+    measurements.ingest(model.snapshot(), &[1]);
+    sample(&mut model, slopes, 2, &[1.2e-3, 1.2]);
+    measurements.ingest(model.snapshot(), &[1]);
+
+    let plot = measurements.views[1].measurement_plot().unwrap();
+    let MeasurementAxes::Xy {
+        x_unit,
+        y_unit,
+        equal_axes_aspect: Some(aspect),
+        ..
+    } = plot.axes
+    else {
+        panic!()
+    };
+    assert_eq!([x_unit.label(), y_unit.label()], ["mV"; 2]);
+    assert_eq!(aspect, 1e-3);
+
+    measurements.select(1);
+    choose_setting(&mut measurements, model.snapshot(), "Center on zero");
+    choose_setting(&mut measurements, model.snapshot(), "X maximum (mV)");
+    type_setting(&mut measurements, model.snapshot(), "2");
+    choose_setting(&mut measurements, model.snapshot(), "Y maximum (mV)");
+    type_setting(&mut measurements, model.snapshot(), "2");
+    let settings = measurements.views[1].chart_settings().unwrap();
+    let range = settings.range().unwrap();
+    assert_eq!([range[0][1], range[1][1]], [2e-3, 2.0]);
+    assert_eq!(settings.presentation().xy_range, Some(range));
 }

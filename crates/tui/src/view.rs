@@ -17,6 +17,7 @@ use ratatui::{
 use crate::{
     app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
+    settings::InputMode,
     workspace::{PIN_MARKER, Panel, focused_panel, visible_panels},
 };
 
@@ -119,6 +120,17 @@ fn footer_rows(app: &App) -> u16 {
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
     app.workspace.resize(frame.area().width);
+    if app.workspace.arrangement.editing() {
+        if app.shortcut_help.is_some() {
+            let [help, footer] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+            draw_shortcut_help(frame, help, app);
+            draw_footer(frame, footer, app);
+        } else {
+            crate::arrange::draw(frame, app);
+        }
+        return mouse;
+    }
     let [header, toolbar, body, footer] = areas(frame.area(), app);
     let [workspace, browser] = app.workspace.regions(body);
 
@@ -189,10 +201,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         draw_shortcut_help(frame, body, app);
     }
     draw_footer(frame, footer, app);
-    if app.workspace.arrangement.editing() {
-        crate::arrange::draw(frame, app);
-        return MouseTargets::default();
-    }
     mouse
 }
 
@@ -350,6 +358,9 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 }
 
 fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
+    if app.workspace.arrangement.editing() {
+        return app.workspace.arrangement.shortcuts();
+    }
     let mut loop_hints;
     let hints: &[(&str, &str)] = match (app.edit.as_ref(), app.page) {
         (Some(Edit::Input(_)), _) => &[("Enter", "Stage"), ("Esc", "Cancel")],
@@ -395,12 +406,17 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("←→", "Expand/Collapse"),
             ("h", "Hide"),
         ],
-        _ if app.choosing_session_property() => &[
+        _ if app.settings_input() == Some(InputMode::Choices) => &[
             ("←→ / Space", "Choose"),
             ("Enter", "Apply"),
             ("Esc", "Cancel"),
         ],
-        _ if app.editing_settings() => &[("Enter", "Apply"), ("Esc", "Cancel")],
+        _ if app.settings_input() == Some(InputMode::Search) => {
+            &[("Enter", "Filter"), ("Esc", "Cancel")]
+        }
+        _ if app.settings_input() == Some(InputMode::Text) => {
+            &[("Enter", "Apply"), ("Esc", "Cancel")]
+        }
         _ if app.settings_focused() && app.page != Page::Mirrors => &[
             ("↑↓", "Setting"),
             ("←→", "Expand, collapse or change choice"),
@@ -545,19 +561,23 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
 fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(Clear, area);
     let mut commands = vec![("Ctrl+C", "Quit")];
-    let typing = app.workspace.searching()
-        || app.editing_settings()
-        || matches!(
-            app.edit,
-            Some(Edit::Input(_) | Edit::Property(_) | Edit::ExportLog(_))
-        )
-        || matches!(&app.edit, Some(Edit::Artifact(picker)) if matches!(picker.import_view(), Some(ArtifactImportView::Path(_))));
+    let arranging = &app.workspace.arrangement;
+    let settings_input = app.settings_input();
+    let typing = arranging.naming()
+        || !arranging.editing()
+            && (app.workspace.searching()
+                || matches!(settings_input, Some(InputMode::Search | InputMode::Text))
+                || matches!(
+                    app.edit,
+                    Some(Edit::Input(_) | Edit::Property(_) | Edit::ExportLog(_))
+                )
+                || matches!(&app.edit, Some(Edit::Artifact(picker)) if matches!(picker.import_view(), Some(ArtifactImportView::Path(_)))));
     if typing {
         commands.extend([
             ("←→ / Home / End", "Move the cursor"),
             ("Backspace / Delete", "Erase text"),
         ]);
-    } else if app.edit.is_none() {
+    } else if app.edit.is_none() && settings_input.is_none() && !arranging.editing() {
         commands.extend([
             ("Tab / Shift+Tab", "Move focus forward or backward"),
             ("F2", "Focus Workspace or return to the panel"),
@@ -599,9 +619,9 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         frame.render_widget(
             shortcut_line(
                 &[
-                    ("Esc / F1", "Close"),
+                    ("Esc/F1", "Close"),
                     ("↑↓", "Scroll"),
-                    ("Home / End", "First / Last"),
+                    ("Home/End", "First/Last"),
                 ],
                 footer.width,
             ),
@@ -783,15 +803,21 @@ fn draw_sessions(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let area = inner;
-    let loop_rows = app.correction_loops().len();
+    let loop_count = app.correction_loops().len();
+    let loop_row_height = if area.width < 64 { 2 } else { 1 };
+    let loop_height = if loop_count == 0 {
+        0
+    } else {
+        let desired =
+            (loop_count * usize::from(loop_row_height) + 2).min(usize::from(area.height) / 2);
+        (desired as u16)
+            .max(loop_row_height)
+            .min(area.height.saturating_sub(2))
+    };
     let [controls, sessions, loops] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(if loop_rows == 0 {
-            0
-        } else {
-            (loop_rows + 2).min(usize::from(area.height) / 2) as u16
-        }),
+        Constraint::Length(loop_height),
     ])
     .areas(area);
     draw_actions(
@@ -837,7 +863,7 @@ fn draw_sessions(
         mouse,
     );
     if !loops.is_empty() {
-        draw_loops(frame, loops, app, mouse);
+        draw_loops(frame, loops, loop_row_height, app, mouse);
     }
 }
 
@@ -890,11 +916,22 @@ fn draw_buttons(
     }
 }
 
-fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTargets) {
-    let block = Block::bordered().title("Loop controls");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let visible = usize::from(inner.height);
+fn draw_loops(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    row_height: u16,
+    app: &App,
+    mouse: &mut MouseTargets,
+) {
+    let inner = if area.height >= row_height + 2 {
+        let block = Block::bordered().title("Loop controls");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
+    } else {
+        area
+    };
+    let visible = usize::from((inner.height / row_height).max(1));
     let first = (app.loop_row + 1).saturating_sub(visible);
     let pending = app.pending_loop_change();
     for (index, binding) in app
@@ -904,7 +941,8 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
         .skip(first)
         .take(visible)
     {
-        let row = Rect::new(inner.x, inner.y + (index - first) as u16, inner.width, 1);
+        let y = inner.y + (index - first) as u16 * row_height;
+        let row = Rect::new(inner.x, y, inner.width, 1);
         let requested = pending
             .filter(|(graph, property, _)| *graph == binding.graph && *property == binding.property)
             .map(|(_, _, closed)| closed);
@@ -918,22 +956,12 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
             .sum::<u16>()
             .saturating_sub(1)
             .min(row.width);
-        let available = row.width - action_width;
-        let label_width = (available / 3).min(22);
-        let [label, state, detail, buttons] = Layout::horizontal([
-            Constraint::Length(label_width),
-            Constraint::Length((available - label_width).min(9)),
-            Constraint::Fill(1),
-            Constraint::Length(action_width),
-        ])
-        .areas(row);
-        let title = Span::raw(binding.title.as_str());
-        let title = if app.loop_row == index {
-            title.reversed()
+        let stack = row_height == 2;
+        let title_width = if stack {
+            row.width
         } else {
-            title
+            row.width - action_width
         };
-        frame.render_widget(Line::from(title), label);
         let state_label = match requested {
             Some(true) => "Closing…",
             Some(false) => "Opening…",
@@ -943,7 +971,41 @@ fn draw_loops(frame: &mut Frame<'_>, area: Rect, app: &App, mouse: &mut MouseTar
                 None => "Unknown",
             },
         };
-        frame.render_widget(Line::raw(state_label), state);
+        let state = Span::raw(format!(" · {state_label} "));
+        let state_width = (state.width() as u16).min(title_width);
+        let title = Span::raw(binding.title.as_str());
+        let label_capacity = title_width - state_width;
+        let label_width = (title.width() as u16).min(if stack {
+            label_capacity
+        } else {
+            label_capacity.min(22)
+        });
+        let title = if app.loop_row == index {
+            title.reversed()
+        } else {
+            title
+        };
+        frame.render_widget(Line::from(title), Rect::new(row.x, row.y, label_width, 1));
+        frame.render_widget(
+            Line::from(state),
+            Rect::new(row.x + label_width, row.y, state_width, 1),
+        );
+
+        let detail_start = row.x + label_width + state_width;
+        let (buttons, detail) = if stack {
+            let y = row.y + 1;
+            let height = u16::from(y < inner.bottom());
+            let used = (action_width + 1).min(row.width);
+            (
+                Rect::new(row.right() - action_width, y, action_width, height),
+                Rect::new(row.x, y, row.width - used, height),
+            )
+        } else {
+            (
+                Rect::new(row.x + title_width, row.y, action_width, 1),
+                Rect::new(detail_start, row.y, row.x + title_width - detail_start, 1),
+            )
+        };
         if let Some(message) = app.loop_detail(index).map(|(label, _)| label).or_else(|| {
             actions
                 .iter()
@@ -1025,9 +1087,13 @@ fn draw_list(
 ) {
     let count = rows.len();
     let mut state = ListState::default().with_selected((count != 0).then_some(index));
-    let block = Block::bordered()
-        .title(title)
-        .border_style(Style::new().fg(Color::Cyan));
+    let block = if matches!(target, MouseList::Sessions) && area.height < 3 {
+        Block::default()
+    } else {
+        Block::bordered()
+            .title(title)
+            .border_style(Style::new().fg(Color::Cyan))
+    };
     let inner = block.inner(area);
     frame.render_stateful_widget(
         List::new(rows)
@@ -1051,13 +1117,6 @@ pub(crate) fn map_regions(area: Rect, readout_rows: u16) -> [Rect; 2] {
     let map_height = (area.height / 2).clamp(2, 6);
     let details = readout_rows.min(area.height.saturating_sub(map_height));
     Layout::vertical([Constraint::Length(details), Constraint::Fill(1)]).areas(area)
-}
-
-pub(crate) fn opd_display_units(units: &str) -> (&str, f64) {
-    match units {
-        "m OPD" => ("µm OPD", 1e6),
-        _ => (units, 1.0),
-    }
 }
 
 pub(crate) fn pad_sign(mut number: String) -> String {

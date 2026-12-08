@@ -48,7 +48,7 @@ pub mod session_bridge;
 pub mod settings_search;
 pub mod simulated_adapter;
 pub mod simulator_settings;
-mod units;
+pub mod units;
 pub mod view_panel;
 pub mod workspace;
 pub mod workspace_navigation;

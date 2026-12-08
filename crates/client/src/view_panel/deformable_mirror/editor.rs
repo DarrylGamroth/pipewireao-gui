@@ -2,6 +2,7 @@
 
 use super::fixture::{DeformableMirrorFixture, Submission};
 use crate::settings_search;
+use crate::units::DisplayUnit;
 use crate::view_panel::layout::{settings_checkbox, show_settings_grid};
 
 pub(super) const FOURIER_SETTINGS: &str =
@@ -108,26 +109,67 @@ pub(super) fn slider_row_with_suffix(
     range: std::ops::RangeInclusive<f32>,
     suffix: &str,
 ) -> bool {
-    ui.add(egui::Label::new(label).truncate())
-        .on_hover_text(label);
     let small_range = range.start().abs().max(range.end().abs()) < 1e-4;
     let can_zero = range.contains(&0.0) && *value != 0.0;
-    let (edited, reset) = controls_with_zero(ui, label, can_zero, |ui| {
-        let slider = egui::Slider::new(&mut *value, range)
-            .clamping(egui::SliderClamping::Edits)
-            .suffix(suffix);
-        let slider = if small_range {
-            slider.custom_formatter(|value, _| crate::array_display::format_level(value))
-        } else {
-            slider.fixed_decimals(4)
-        };
-        numeric_slider(ui, slider, true).changed()
-    });
+    let slider = egui::Slider::new(&mut *value, range)
+        .clamping(egui::SliderClamping::Edits)
+        .suffix(suffix);
+    let slider = if small_range {
+        slider.custom_formatter(|value, _| crate::array_display::format_level(value))
+    } else {
+        slider.fixed_decimals(4)
+    };
+    let (edited, reset) = show_slider_row(ui, label, can_zero, slider);
     if reset {
         *value = 0.0;
     }
-    ui.end_row();
     edited || reset
+}
+
+pub(super) fn slider_row_in_display_units(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    native_range: std::ops::RangeInclusive<f32>,
+    unit: DisplayUnit<'_>,
+) -> bool {
+    let before = *value;
+    let can_zero = native_range.contains(&0.0) && before != 0.0;
+    let (lower, upper) = (*native_range.start(), *native_range.end());
+    let display_range = unit.to_display(lower.into())..=unit.to_display(upper.into());
+    let slider = egui::Slider::from_get_set(display_range, |input| {
+        if let Some(input) = input {
+            let native = unit.to_native(input) as f32;
+            // Fine adjustment can show a value set in the wider coarse range.
+            // Accepting its displayed text should preserve that value.
+            if !native.is_nan() && native != *value {
+                *value = native.clamp(lower, upper);
+            }
+        }
+        unit.to_display((*value).into())
+    })
+    .clamping(egui::SliderClamping::Never)
+    .custom_formatter(move |displayed, _| unit.format_f32(unit.to_native(displayed) as f32));
+    let (_, reset) = show_slider_row(ui, label, can_zero, slider);
+    if reset {
+        *value = 0.0;
+    }
+    *value != before
+}
+
+fn show_slider_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    can_zero: bool,
+    slider: egui::Slider<'_>,
+) -> (bool, bool) {
+    ui.add(egui::Label::new(label).truncate())
+        .on_hover_text(label);
+    let result = controls_with_zero(ui, label, can_zero, |ui| {
+        numeric_slider(ui, slider, true).changed()
+    });
+    ui.end_row();
+    result
 }
 
 pub(super) fn show_shape_editor(

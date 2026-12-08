@@ -399,7 +399,7 @@ impl TimeSeriesPanel {
         true
     }
 
-    pub(super) fn xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
+    pub(in crate::view_panel) fn xy_range(&self, spec: &TimeSeriesView) -> Option<[[f64; 2]; 2]> {
         if self.presentation.xy_auto_scale == Some(true) {
             None
         } else {
@@ -496,14 +496,33 @@ impl TimeSeriesPanel {
                         for (field, _) in ChartSetting::bounds(before) {
                             let ChartSetting::Bound { axis, upper } = field else { unreachable!() };
                             let range = &mut ranges[axis];
-                            let speed = ((range[1] - range[0]) * 0.01).max(f64::MIN_POSITIVE);
-                            let units = settings.axes().map(|axes| [&axes.x_units, &axes.y_units][axis]);
                             let label = ui.label(field.label());
-                            let response = ui.add(egui::DragValue::new(&mut range[usize::from(upper)]).speed(speed))
-                                .labelled_by(label.id);
-                            if let Some(units) = units {
-                                response.on_hover_text(units);
+                            let edit_id = ui.next_auto_id().with("range before edit");
+                            // A change of prefix during a drag or while committing text would
+                            // reinterpret a value entered in the previous prefix.
+                            let display_range = ui.data(|data| data.get_temp(edit_id)).unwrap_or(before);
+                            let unit = settings.range_display_units(display_range)[axis];
+                            let speed = (unit.to_display(range[1] - range[0]) * 0.01).max(f64::MIN_POSITIVE);
+                            let value = &mut range[usize::from(upper)];
+                            let mut display = unit.to_display(*value);
+                            let mut editor = egui::DragValue::new(&mut display)
+                                .speed(speed)
+                                .update_while_editing(false);
+                            if !unit.label().is_empty() {
+                                editor = editor.suffix(format!(" {}", unit.label()));
                             }
+                            let response = ui.add(editor).labelled_by(label.id);
+                            if response.changed() {
+                                *value = unit.to_native(display);
+                            }
+                            let editing = response.has_focus() || response.dragged();
+                            ui.data_mut(|data| {
+                                if editing {
+                                    data.insert_temp(edit_id, display_range);
+                                } else {
+                                    data.remove::<[[f64; 2]; 2]>(edit_id);
+                                }
+                            });
                             ui.end_row();
                         }
                     });

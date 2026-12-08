@@ -23,7 +23,7 @@ fn image_help_reports_actual_query_and_reset_gestures() {
             "Zoom",
             "Reset levels",
             "Double-click colour bar",
-            "Image menu",
+            "Panel Settings",
         ] {
             assert!(
                 rendered_text_position(&output, label).is_some(),

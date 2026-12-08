@@ -69,7 +69,7 @@ pub(super) fn show_summary(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
         if snapshot.connected && snapshot.fresh_status {
             ui.strong(snapshot.state.map(state_label).unwrap_or("State unknown"))
                 .on_hover_text("Lifecycle reported by the RTC owner. PipeWire node and link state do not establish RTC lifecycle.");
-            ui.weak("Connected");
+            ui.label("Connected");
         } else if snapshot.connected {
             ui.colored_label(ui.visuals().warn_fg_color, "Status stale · Refresh required")
                 .on_hover_text("Retained observations do not establish the current RTC lifecycle. Controls are disabled.");
