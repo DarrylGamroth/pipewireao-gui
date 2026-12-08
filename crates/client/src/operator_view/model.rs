@@ -52,6 +52,29 @@ impl OperatorViewDocument {
         &self.layout_preset
     }
 
+    /// Compare the configuration that an Arrange preset change can leave in place.
+    pub fn same_configuration_ignoring_layout_presets(&self, other: &Self) -> bool {
+        let Self {
+            schema_version,
+            colormap_files,
+            colormaps,
+            session,
+            parameter,
+            group,
+            layout_preset: _,
+            overlay,
+            view,
+        } = self;
+        *schema_version == other.schema_version
+            && *colormap_files == other.colormap_files
+            && *colormaps == other.colormaps
+            && *session == other.session
+            && *parameter == other.parameter
+            && *group == other.group
+            && *overlay == other.overlay
+            && *view == other.view
+    }
+
     /// Document schema version.
     pub const fn schema_version(&self) -> u16 {
         self.schema_version

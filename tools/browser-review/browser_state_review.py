@@ -232,7 +232,7 @@ def main():
         if args.case in ('all', 'arrange-layout'):
             from arrange_layout_case import arranged_layout
             context, page = new()
-            report['arrange_layout'] = arranged_layout(page, args.url, attach)
+            report['arrange_layout'] = arranged_layout(page, args.url, attach, reconnect)
             context.close()
         if args.case in ('all', 'dm-deadline'):
             report['dm_deadline'] = []

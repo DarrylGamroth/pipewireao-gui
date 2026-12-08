@@ -19,14 +19,14 @@ def slots(page):
     ).json_value()
 
 
-def arranged_layout(page, url, attach):
+def arranged_layout(page, url, attach, reconnect):
     extra = "".join(
         f"  - {{kind: ndarray, id: panel-{i}, title: Panel {i}, "
         f"source: {{node_name: queue-{i}, media_name: pixels}}, egui: {{open_on_start: false}}}}\n"
         for i in range(1, 12)
     )
     ids = ", ".join(f"panel-{i}" for i in range(1, 12))
-    Fixture(page, config=PIXELS + extra + "layout_preset:\n"
+    fixture = Fixture(page, config=PIXELS + extra + "layout_preset:\n"
             "  - {name: Observing, template: two_columns, views: [pixels]}\n"
             f"  - {{name: Full workspace, template: four_columns, views: [{ids}]}}\n")
     attach(page, url)
@@ -90,7 +90,19 @@ def arranged_layout(page, url, attach):
     page.wait_for_function("key => {const v = JSON.parse(localStorage.getItem(key)); return JSON.stringify(v.current) === JSON.stringify(v.named.Alignment);}", arg=STORAGE_KEY)
     keyboard_arrange(page, after, restored)
     drag_wide_layout(page, restored)
-    return {"panels": after, "template": restored["template"]}
+    panel = page.get_by_role("tab", name="Panel 11", exact=True)
+    before_reconnect = panel.bounding_box()
+    fixture.config = fixture.config.replace("Full workspace", "Wide workspace")
+    reconnect(page)
+    click(page, "Arrange layout…", side="tree", settled=True)
+    dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
+    expect(dialog.get_by_role("button", name="Wide workspace", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Full workspace", exact=True)).to_have_count(0)
+    click(page, "Cancel", settled=True)
+    expect(dialog).to_have_count(0)
+    expect(panel).to_be_visible()
+    assert panel.bounding_box() == before_reconnect
+    return {"panels": after, "template": restored["template"], "preset_reconnect": True}
 
 
 def drag_wide_layout(page, saved):

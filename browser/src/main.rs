@@ -239,6 +239,23 @@ impl PipeWireAoApp {
             return;
         }
 
+        self.arrange_ui.set_presets(
+            document
+                .as_ref()
+                .map_or(&[], OperatorViewDocument::layout_presets),
+        );
+        if self
+            .view_document
+            .as_ref()
+            .zip(document.as_ref())
+            .is_some_and(|(current, incoming)| {
+                current.same_configuration_ignoring_layout_presets(incoming)
+            })
+        {
+            self.view_document = document;
+            return;
+        }
+
         self.workspace_notice = None;
         self.instrument_state = None;
         self.instrument_check = None;
@@ -263,11 +280,6 @@ impl PipeWireAoApp {
             document
                 .as_ref()
                 .map_or_else(Default::default, |document| document.colormaps().clone()),
-        );
-        self.arrange_ui.set_presets(
-            document
-                .as_ref()
-                .map_or(&[], OperatorViewDocument::layout_presets),
         );
         self.view_document = document;
         let previous = self.tiles_workspace.as_ref();
