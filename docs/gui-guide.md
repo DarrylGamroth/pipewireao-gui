@@ -13,7 +13,7 @@ cargo run --locked -p pipewireao-tui
 
 The TUI opens on **RTC → Session** and stays there when you attach or reconnect.
 Click a session and **Attach**, or select with the arrow keys and press Enter.
-Press `r` to discover sessions again, `s` to refresh RTC status, and `d` to
+Press `r` to discover sessions again, `f` to refresh RTC status, and `d` to
 disconnect. The **Graph** page shows PipeWire nodes and ports for troubleshooting.
 
 With a view configuration that declares correction loops, **Session** shows
