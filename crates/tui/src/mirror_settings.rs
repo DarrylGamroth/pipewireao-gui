@@ -15,7 +15,7 @@ use ratatui::{
 
 use crate::{
     settings::{Action, Section},
-    view::MapScale,
+    view::{MapScale, opd_display_units},
 };
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -79,6 +79,13 @@ impl MapSettings {
             ColourRange::MirrorLimits if mirror_limit.is_none() => ColourRange::Auto,
             range => range,
         }
+    }
+
+    fn display_units<'a>(&self, view: &'a ViewPanel) -> (&'a str, f64) {
+        opd_display_units(
+            view.native_dm_units(self.presentation.values)
+                .unwrap_or_default(),
+        )
     }
 
     fn cycle_range(&mut self, view: &ViewPanel, forward: bool) {
@@ -209,9 +216,20 @@ impl Settings {
             ColourRange::MirrorLimits => mirror_limit,
             ColourRange::Custom => map.presentation.symmetric_limit,
         } {
+            let (units, factor) = map.display_units(view);
+            let label = if units.is_empty() {
+                "Display limit".to_owned()
+            } else {
+                format!("Display limit ({units})")
+            };
+            let display_limit = f64::from(limit) * factor;
+            let value = if display_limit <= f64::from(f32::MAX) {
+                (display_limit as f32).to_string()
+            } else {
+                display_limit.to_string()
+            };
             scale.push(
-                Row::new(Field::DisplayLimit, "Display limit", limit.to_string())
-                    .editable(range == ColourRange::Custom),
+                Row::new(Field::DisplayLimit, label, value).editable(range == ColourRange::Custom),
             );
         }
         sections.push((Group::ColourScale, "Colour scale", scale));
@@ -309,8 +327,9 @@ impl Settings {
                 let text = edit.text.text().trim();
                 let result = match edit.field {
                     Field::DisplayLimit => text
-                        .parse::<f32>()
+                        .parse::<f64>()
                         .ok()
+                        .map(|limit| (limit / map.display_units(view).1) as f32)
                         .filter(|limit| {
                             DeformableMirrorPresentation::CUSTOM_LIMIT_RANGE.contains(limit)
                         })
@@ -318,7 +337,7 @@ impl Settings {
                             map.presentation.symmetric_limit = Some(limit);
                             map.custom_limit = Some(limit);
                         })
-                        .ok_or("Enter a positive limit up to 1e6"),
+                        .ok_or("Enter a positive limit within the supported range"),
                     Field::Actuator => view
                         .dm_control_state()
                         .and_then(|control| {

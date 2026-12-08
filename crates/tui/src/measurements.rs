@@ -15,6 +15,8 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph},
 };
 
+use crate::view::{opd_display_units, pad_sign};
+
 mod settings;
 
 #[derive(Default)]
@@ -220,7 +222,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         Color::LightBlue,
         Color::LightRed,
     ];
-    let (x_title, y_title, series, fixed, equal_axes) = match &plot.axes {
+    let (x_title, y_title, display_scale, series, fixed, equal_axes) = match &plot.axes {
         MeasurementAxes::Time {
             x_title,
             y_title,
@@ -228,6 +230,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             channels,
             selected,
         } => {
+            let (units, scale) = opd_display_units(units);
             let series = channels
                 .iter()
                 .zip(*selected)
@@ -246,6 +249,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             (
                 x_title.to_string(),
                 axis_title(y_title, units),
+                [1.0, scale],
                 series,
                 None,
                 false,
@@ -260,6 +264,8 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             equal_axes,
             range,
         } => {
+            let (x_units, x_scale) = opd_display_units(x_units);
+            let (y_units, y_scale) = opd_display_units(y_units);
             let points = plot
                 .points()
                 .map(|(_, values)| (values[*x], values[*y]))
@@ -267,6 +273,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             (
                 axis_title(x_title, x_units),
                 axis_title(y_title, y_units),
+                [x_scale, y_scale],
                 vec![("Trajectory", COLOURS[0], points)],
                 *range,
                 *equal_axes,
@@ -348,7 +355,15 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             .y_axis(Axis::default().bounds(range[1])),
         canvas,
     );
-    draw_ticks(frame, canvas, y_labels, x_labels, range);
+    let [x_scale, y_scale] = display_scale;
+    let [x_range, y_range] = range;
+    draw_ticks(
+        frame,
+        canvas,
+        y_labels,
+        x_labels,
+        [x_range.map(|x| x * x_scale), y_range.map(|y| y * y_scale)],
+    );
     let caption = |area: Rect| Rect::new(canvas.x, area.y, canvas.width, area.height);
     frame.render_widget(Line::raw(y_title), caption(y_caption));
     frame.render_widget(Line::raw(x_title).centered(), caption(x_caption));
@@ -409,7 +424,7 @@ fn ticks(bounds: [f64; 2], extent: u16, width: u16, horizontal: bool) -> Vec<Tic
     let mut ticks: Vec<Tick> = Vec::new();
     let [low, high] = bounds;
     for mark in marks {
-        let label = measurement_tick_label(mark);
+        let label = pad_sign(measurement_tick_label(mark));
         let size = label.len() as u16;
         if size > width {
             continue;

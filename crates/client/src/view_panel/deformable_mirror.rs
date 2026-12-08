@@ -572,6 +572,10 @@ impl DeformableMirrorPanel {
         self.native_product(product)?.mirror_limit()
     }
 
+    pub(super) fn native_product_units(&self, product: DeformableMirrorValues) -> Option<&str> {
+        Some(&self.native_product(product)?.binding.units)
+    }
+
     fn native_product_mut(
         &mut self,
         product: DeformableMirrorValues,

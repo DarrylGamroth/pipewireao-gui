@@ -596,6 +596,11 @@ impl ViewPanel {
         self.dm()?.native_mirror_limit(product)
     }
 
+    /// Declared units of an owned mirror product, even before its first sample.
+    pub fn native_dm_units(&self, product: DeformableMirrorValues) -> Option<&str> {
+        self.dm()?.native_product_units(product)
+    }
+
     /// The selected zero-based command index shared by this mirror's products.
     pub fn selected_dm_actuator(&self) -> Option<usize> {
         self.dm()?.selected_actuator

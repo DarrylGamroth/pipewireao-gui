@@ -1053,6 +1053,20 @@ pub(crate) fn map_regions(area: Rect, readout_rows: u16) -> [Rect; 2] {
     Layout::vertical([Constraint::Length(details), Constraint::Fill(1)]).areas(area)
 }
 
+pub(crate) fn opd_display_units(units: &str) -> (&str, f64) {
+    match units {
+        "m OPD" => ("µm OPD", 1e6),
+        _ => (units, 1.0),
+    }
+}
+
+pub(crate) fn pad_sign(mut number: String) -> String {
+    if !number.starts_with(['-', '+']) {
+        number.insert(0, ' ');
+    }
+    number
+}
+
 pub(crate) fn readout_rows<'a>(
     rows: impl IntoIterator<Item = (&'a str, String)>,
     minimum_label_width: usize,

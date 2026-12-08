@@ -9,7 +9,10 @@ use ratatui::{
     layout::{Position, Rect},
 };
 
-use crate::settings::{Action, Section};
+use crate::{
+    settings::{Action, Section},
+    view::opd_display_units,
+};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
@@ -106,7 +109,14 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             .collect();
         if let Some(range) = settings.range() {
             range_rows.extend(ChartSetting::bounds(range).map(|(field, value)| {
-                Row::new(Field::Chart(field), field.label(), value.to_string())
+                let (units, scale) = bound_display_units(settings, field);
+                let name = field.label();
+                let label = if scale == 1.0 {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({units})")
+                };
+                Row::new(Field::Chart(field), label, (value * scale).to_string())
             }));
         }
         sections.push(("Plot range", range_rows));
@@ -150,6 +160,14 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
         .into_iter()
         .map(|(title, rows)| Section::new(title, title, rows))
         .collect()
+}
+
+fn bound_display_units<'a>(settings: &'a ChartSettings<'_>, field: ChartSetting) -> (&'a str, f64) {
+    let units = match (field, settings.axes()) {
+        (ChartSetting::Bound { axis, .. }, Some(axes)) => [&axes.x_units, &axes.y_units][axis],
+        _ => return ("", 1.0),
+    };
+    opd_display_units(units)
 }
 
 fn chart_row(settings: &ChartSettings<'_>, setting: ChartSetting) -> Row {
@@ -483,9 +501,10 @@ fn apply(settings: &mut ChartSettings<'_>, field: Field, value: &str) -> Result<
     };
     match field {
         Field::Chart(ChartSetting::TimeWindow) => settings.set_time_window(number()?)?,
-        Field::Chart(ChartSetting::Bound { axis, upper }) => {
+        Field::Chart(field @ ChartSetting::Bound { axis, upper }) => {
             let mut range = settings.range().ok_or("Turn off Autoscale to set bounds")?;
-            range[axis][usize::from(upper)] = number()?;
+            let (_, scale) = bound_display_units(settings, field);
+            range[axis][usize::from(upper)] = number()? / scale;
             settings.set_range(range)?;
         }
         Field::Units => settings.set_units(value)?,

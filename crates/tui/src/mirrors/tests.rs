@@ -7,8 +7,8 @@ use pipewireao_gui::{
     },
     operator_view::parse_and_validate,
     schemas::{
-        APPLIED_DM_COMMAND_OPD_UM_V1, DEMANDED_PDM_COMMAND_V1, PDM_CONSTRAINT_FEEDBACK_V1,
-        PDM_CORRECTION_ROLE_V1,
+        ACTUATOR_COMMAND_OPD_M_V1, APPLIED_DM_COMMAND_OPD_UM_V1, DEMANDED_PDM_COMMAND_V1,
+        PDM_CONSTRAINT_FEEDBACK_V1, PDM_CORRECTION_ROLE_V1,
     },
 };
 use ratatui::{Terminal, backend::TestBackend, style::Color};
@@ -23,6 +23,22 @@ fn mirrors_with_grid(columns: usize, rows: usize) -> Mirrors {
 }
 
 fn mirror_fixture(columns: usize, rows: usize, positions: &str, feedback: &str) -> Mirrors {
+    mirror_fixture_with_demanded(
+        columns,
+        rows,
+        positions,
+        feedback,
+        ("µm OPD", DEMANDED_PDM_COMMAND_V1),
+    )
+}
+
+fn mirror_fixture_with_demanded(
+    columns: usize,
+    rows: usize,
+    positions: &str,
+    feedback: &str,
+    (units, schema): (&str, &str),
+) -> Mirrors {
     let config = format!(
         r#"schema_version: 11
 view:
@@ -31,8 +47,8 @@ view:
   kind: deformable_mirror_actuator_map
 {feedback}
   native_demanded:
-    units: µm OPD
-    expected_schema: {DEMANDED_PDM_COMMAND_V1}
+    units: {units}
+    expected_schema: {schema}
     source: {{ node_name: dm.demanded, media_name: demand }}
     layout: &layout
       schema_version: 1
@@ -426,19 +442,19 @@ fn terminal_draws_command_order_units_and_measurements() {
     let (value_column, _) = field("Actuator");
     assert_eq!(field("column"), (value_column, "2"));
     assert_eq!(field("row"), (value_column, "2"));
-    assert_eq!(field("Value"), (value_column, "-2.0000e0"));
+    assert_eq!(field("Value"), (value_column, "-2.00000"));
     assert_eq!(field("Units"), (value_column, "µm"));
     let (measurements_column, rms) = field("RMS");
-    assert_eq!(rms, "1.2910e0");
-    assert_eq!(field("Minimum"), (measurements_column, "-2.0000e0"));
-    assert_eq!(field("Maximum"), (measurements_column, "1.0000e0"));
+    assert_eq!(rms, "1.29099");
+    assert_eq!(field("Minimum"), (measurements_column - 1, "-2.00000"));
+    assert_eq!(field("Maximum"), (measurements_column, "1.00000"));
     assert!(
         rows.iter()
             .any(|row| row.contains("µm OPD") && row.contains("Units"))
     );
     assert!(
         rows.iter()
-            .any(|row| row.contains("-2.000e0 █████████████████████████ +2.000e0"))
+            .any(|row| row.contains("-2.000 █████████████████████████ +2.000"))
     );
     let selected = frame
         .buffer
@@ -457,6 +473,52 @@ fn terminal_draws_command_order_units_and_measurements() {
     assert_eq!(mirrors.actuator(mirrors.selected()), 0);
     mirrors.switch_panel(false);
     assert_eq!(mirrors.selected(), 1);
+}
+
+#[test]
+fn terminal_displays_metre_opd_mirror_in_micrometres() {
+    let mut mirrors = mirror_fixture_with_demanded(
+        2,
+        2,
+        "[[2, 2], [2, 1], [1, 1]]",
+        "",
+        ("m OPD", ACTUATOR_COMMAND_OPD_M_V1),
+    );
+    let (mut model, [demanded, _]) = model();
+    apply_intents(&mut mirrors, &mut model, true);
+    let values = [-2.0e-6, 1.0e-6, 0.0];
+    publish(&mut model, demanded, ACTUATOR_COMMAND_OPD_M_V1, 1, values);
+    apply_intents(&mut mirrors, &mut model, true);
+    assert_eq!(mirrors.sample(0).unwrap().values, values);
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    let frame = terminal
+        .draw(|frame| {
+            crate::mirror_view::draw_panel(frame, frame.area(), &mirrors, 0, Default::default());
+        })
+        .unwrap();
+    let rendered: String = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    for label in [
+        "µm OPD", "-2.00000", " 1.00000", " 1.29099", "+2.000", "-2.000",
+    ] {
+        assert!(rendered.contains(label), "missing {label}");
+    }
+    mirrors.toggle_settings();
+    use_setting(&mut mirrors, "Range");
+    use_setting(&mut mirrors, "Display limit (µm OPD)");
+    setting_keys(
+        &mut mirrors,
+        [
+            crossterm::event::KeyCode::Char('3'),
+            crossterm::event::KeyCode::Enter,
+        ],
+    );
+    assert_eq!(mirrors.display(0).presentation.symmetric_limit, Some(3e-6));
 }
 
 fn setting_keys(mirrors: &mut Mirrors, keys: impl IntoIterator<Item = crossterm::event::KeyCode>) {
@@ -638,7 +700,7 @@ fn side_colorbar_preserves_grid_size_and_falls_back_in_a_narrow_pane() {
     );
     apply_intents(&mut mirrors, &mut model, true);
 
-    for (width, beside) in [(110, true), (36, false)] {
+    for (width, beside) in [(110, true), (33, false)] {
         let mut terminal = Terminal::new(TestBackend::new(width, 28)).unwrap();
         let mut grid = None;
         let frame = terminal

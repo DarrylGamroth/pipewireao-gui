@@ -9,7 +9,7 @@ use ratatui::{
 
 use crate::{
     mirrors::Mirrors,
-    view::{MapScale, PanelStyle},
+    view::{MapScale, PanelStyle, opd_display_units, pad_sign},
 };
 
 const CLIPPED: [u8; 3] = [255, 0, 255];
@@ -46,12 +46,24 @@ pub fn draw_panel(
         |position| position.map(|coordinate| coordinate.to_string()),
     );
     let [horizontal, vertical] = sample.layout.axis_labels();
+    let (units, scale) = opd_display_units(sample.units);
+    let opd = matches!(units, "µm OPD" | "nm OPD");
+    let readout = |value: f64| {
+        let value = value * scale;
+        let magnitude = value.abs();
+        pad_sign(
+            if opd && (value == 0.0 || (1e-5..1e6).contains(&magnitude)) {
+                format!("{value:.5}")
+            } else {
+                format!("{value:.4e}")
+            },
+        )
+    };
     let value = sample
         .values
         .get(actuator)
-        .map_or_else(|| "—".into(), |value| format!("{value:.4e}"));
+        .map_or_else(|| "—".into(), |&value| readout(f64::from(value)));
     let count = sample.values.len();
-    let units = sample.units;
     let feedback = sample.feedback(actuator);
     let feedback_available = sample.feedback(0).is_some();
     let show_roles = presentation.show_correction_roles && feedback_available;
@@ -72,9 +84,9 @@ pub fn draw_panel(
     let mut measurements = Vec::new();
     if let Some([minimum, maximum, rms]) = sample.measurements() {
         measurements.extend([
-            ("RMS", format!("{rms:.4e}")),
-            ("Minimum", format!("{minimum:.4e}")),
-            ("Maximum", format!("{maximum:.4e}")),
+            ("RMS", readout(rms)),
+            ("Minimum", readout(minimum)),
+            ("Maximum", readout(maximum)),
         ]);
     }
     let mut lines = readout_columns(
@@ -119,8 +131,14 @@ pub fn draw_panel(
     // Match the readout height for neighbouring products with and without feedback.
     let readout_rows = if inner.width >= 54 { 11 } else { 14 };
     let [details, map] = crate::view::map_regions(inner, readout_rows.max(lines.len() as u16 + 2));
-    let lower = format!("{:+.3e}", -limit);
-    let upper = format!("{limit:+.3e}");
+    let display_limit = f64::from(limit) * scale;
+    let label = if opd && (1e-3..1e6).contains(&display_limit) {
+        format!("{display_limit:.3}")
+    } else {
+        format!("{display_limit:.3e}")
+    };
+    let lower = format!("-{label}");
+    let upper = format!("+{label}");
     let colorbar = if show_roles {
         0
     } else {
@@ -145,7 +163,7 @@ pub fn draw_panel(
             .collect::<Vec<_>>(),
         ));
     } else if !side_colorbar {
-        lines.push(horizontal_colorbar(limit, details.width));
+        lines.push(horizontal_colorbar(limit, details.width, &lower, &upper));
     }
     let mut legend = vec![Span::raw("■ Selected").fg(rgb(SELECTED))];
     if feedback_available || mirrors.clipping_animating() {
@@ -185,12 +203,10 @@ fn readout_columns(
     left
 }
 
-fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
-    let lower = format!("{:+.3e} ", -limit);
-    let upper = format!(" {limit:+.3e}");
-    let label_width = lower.len() + upper.len();
+fn horizontal_colorbar(limit: f32, width: u16, lower: &str, upper: &str) -> Line<'static> {
+    let label_width = lower.len() + upper.len() + 2;
     let steps = usize::from(width).saturating_sub(label_width).min(25);
-    let mut spans = vec![Span::raw(lower)];
+    let mut spans = vec![Span::raw(format!("{lower} "))];
     spans.extend((0..steps).map(|step| {
         let value = if steps == 1 {
             0.0
@@ -199,7 +215,7 @@ fn horizontal_colorbar(limit: f32, width: u16) -> Line<'static> {
         };
         Span::raw("█").fg(rgb(value_color(value, limit)))
     }));
-    spans.push(Span::raw(upper));
+    spans.push(Span::raw(format!(" {upper}")));
     Line::from(spans)
 }
 

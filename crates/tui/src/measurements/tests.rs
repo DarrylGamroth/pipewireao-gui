@@ -12,8 +12,12 @@ use ratatui::{Terminal, backend::TestBackend};
 const SCHEMA: &str = "test-measurements/1";
 
 pub(crate) fn measurements() -> Measurements {
+    measurements_with_xy_units("detector pixel")
+}
+
+fn measurements_with_xy_units(units: &str) -> Measurements {
     let document = parse_and_validate(
-        r#"
+        &r#"
 schema_version: 11
 view:
   - id: rms
@@ -49,7 +53,8 @@ view:
     channels: [{ index: 0, title: Corrected }]
     units: nm OPD
     egui: { open_on_start: false }
-"#,
+"#
+        .replace("detector pixel", units),
         crate::VIEW_LIMITS,
     )
     .unwrap();
@@ -517,9 +522,9 @@ fn captions_and_legend_stay_outside_the_graduated_axes() {
 #[test]
 fn axis_ticks_use_egui_decimals_and_fit_the_terminal() {
     for (bounds, extent, width, horizontal, expected) in [
-        ([-0.042, 0.042], 40, 10, false, vec!["-0.04", "0", "0.04"]),
-        ([39.4, 592.], 32, 10, false, vec!["100", "300", "500"]),
-        ([0., 1.62], 42, 42, true, vec!["0", "1"]),
+        ([-0.042, 0.042], 40, 10, false, vec!["-0.04", " 0", " 0.04"]),
+        ([39.4, 592.], 32, 10, false, vec![" 100", " 300", " 500"]),
+        ([0., 1.62], 42, 42, true, vec![" 0", " 1"]),
     ] {
         let mut ticks = ticks(bounds, extent, width, horizontal);
         ticks.sort_by_key(|tick| tick.start);
@@ -532,4 +537,48 @@ fn axis_ticks_use_egui_decimals_and_fit_the_terminal() {
         assert!(ticks.iter().all(|tick| !tick.label.contains('e')));
         assert!(ticks.windows(2).all(|pair| pair[0].end < pair[1].start));
     }
+}
+
+#[test]
+fn metre_opd_plot_uses_micrometre_ticks_without_altering_history() {
+    let mut measurements = measurements_with_xy_units("m OPD");
+    let (mut model, [_, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut measurements, &mut model);
+    let values = [[-1.2e-6, -1.2e-6], [1.2e-6, 1.2e-6]];
+    for (index, value) in values.iter().enumerate() {
+        sample(&mut model, slopes, index as u64 + 1, value);
+        measurements.ingest(model.snapshot(), &[1]);
+    }
+    let plot = measurements.views[1].measurement_plot().unwrap();
+    assert_eq!(plot.points().last().unwrap().1, &values[1].map(f64::from));
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    let frame = terminal
+        .draw(|frame| measurements.draw_panel(frame, frame.area(), 1, Default::default()))
+        .unwrap();
+    let rendered: String = frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(rendered.contains("Mean X slope (µm OPD)"));
+    assert!(rendered.contains("Mean Y slope (µm OPD)"));
+    assert!(rendered.contains("-1├"));
+    assert!(rendered.contains(" 1├"));
+    assert!(!rendered.contains("0.000001"));
+
+    measurements.select(1);
+    choose_setting(&mut measurements, model.snapshot(), "Center on zero");
+    choose_setting(&mut measurements, model.snapshot(), "X maximum (µm OPD)");
+    type_setting(&mut measurements, model.snapshot(), "2");
+    assert_eq!(
+        measurements.views[1]
+            .chart_settings()
+            .unwrap()
+            .range()
+            .unwrap()[0][1],
+        2.0e-6
+    );
 }
