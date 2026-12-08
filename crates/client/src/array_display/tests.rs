@@ -2036,7 +2036,7 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
                         ui,
                         &frame,
                         true,
-                        &[],
+                        |_, _| 0.0,
                         Some(AdditionalScale {
                             automatic_levels: Some(automatic),
                             levels: &flux_levels,

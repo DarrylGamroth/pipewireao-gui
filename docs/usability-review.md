@@ -98,3 +98,23 @@ On the usability review branch at `69ef165` with the working changes, all
 workspace coverage run passed at **90.66%** (78,762 of 86,875 lines),
 including 66 of the 69 instrumented lines changed by this chart fix.
 Workspace Clippy, the shared WASM check and the browser release build passed.
+
+### GPI2 observing follow-up
+
+Chromium exercised the Arrange picker at 3840 × 2160 with eleven panels. A drag
+swapped the first and last slots. Cancel at 470 × 720 preserved the saved layout.
+Applying the four-column template produced three rows of docked panels. The
+keyboard walkthrough also opened Panel help through the browser accessibility tree.
+
+Detector and chart tests checked that each pupil keeps its colour when the
+operator changes the channel order. With seven-digit flux readings, the detector
+reserved enough height for all four percentage rows at widths of 118, 248 and
+480 points, including with fonts enlarged by 40%. Mirror feedback
+tests distinguished an idle count of zero from missing feedback, and counted
+clipped actuators independently of fading map markers. The optional tip/tilt
+history uses the same two published OPD coefficients as the X–Y plot.
+
+The native suite, including the private PipeWire fixtures, passed with **90.76%
+line coverage** (79,381 of 87,464 lines). LCOV recorded hits on 510 of the 526
+changed executable lines. Native and WASM Clippy passed, as did the browser
+release build. The Chromium runs used isolated fixture data.

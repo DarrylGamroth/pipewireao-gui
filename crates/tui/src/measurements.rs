@@ -4,6 +4,7 @@ use pipewireao_gui::{
     operator_view::{OperatorViewDocument, OperatorViewSpec},
     view_panel::{
         MeasurementAxes, MeasurementPlot, ViewPanel, measurement_grid, measurement_tick_label,
+        pupil_color,
     },
 };
 use ratatui::{
@@ -239,7 +240,12 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
                 .map(|(index, (channel, _))| {
                     (
                         &*channel.title,
-                        COLOURS[index % COLOURS.len()],
+                        if plot.schema == pipewireao_gui::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1 {
+                            let [r, g, b] = pupil_color(channel.index);
+                            Color::Rgb(r, g, b)
+                        } else {
+                            COLOURS[index % COLOURS.len()]
+                        },
                         plot.points()
                             .map(|(time, values)| (time, values[index]))
                             .collect::<Vec<_>>(),

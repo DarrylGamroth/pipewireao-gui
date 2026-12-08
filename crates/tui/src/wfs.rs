@@ -2,14 +2,14 @@ use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec, SourceBinding},
-    view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples},
+    view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages},
     workspace::PanelTab,
     workspace_navigation::ViewGroups,
 };
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
-    style::{Style, Stylize},
+    style::{Color, Style, Stylize},
     text::Line,
     widgets::{Paragraph, Row, Table, TableState},
 };
@@ -483,21 +483,36 @@ impl Wfs {
                 Some(WfsSamples::Pupils(values)) => Some(values),
                 _ => None,
             };
+            let percentages = pupil_flux_percentages(samples);
             let rows = origins
                 .iter()
                 .enumerate()
                 .map(|(index, &[row, column])| {
+                    let [r, g, b] = pupil_color(index);
                     Row::new(vec![
-                        (index + 1).to_string(),
-                        format!("({column}, {row})"),
+                        ratatui::text::Text::styled(
+                            (index + 1).to_string(),
+                            Style::new().fg(Color::Rgb(r, g, b)),
+                        ),
+                        format!("({column}, {row})").into(),
                         samples
-                            .map_or_else(|| "—".into(), |values| format!("{:.0}", values[index])),
+                            .map_or_else(
+                                || "—".to_string(),
+                                |values| format!("{:.0}", values[index]),
+                            )
+                            .into(),
+                        percentages
+                            .map_or_else(
+                                || "—".to_string(),
+                                |values| format!("{:.1}%", values[index]),
+                            )
+                            .into(),
                     ])
                 })
                 .collect();
             (
-                vec!["Pupil", "Origin (x, y)", "Flux"],
-                vec![6, 14, 15],
+                vec!["Pupil", "Origin (x, y)", "Flux", "Share of total"],
+                vec![6, 14, 15, 15],
                 rows,
             )
         };

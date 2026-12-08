@@ -66,6 +66,15 @@ impl ViewPanel {
         } else {
             show_controls(ui, &[("Properties", "Settings shelf")]);
         }
+        if self.overlay().is_some_and(|overlay| {
+            matches!(
+                overlay.spec(),
+                crate::operator_view::OverlaySpec::PyramidWavefrontSensor(_)
+            )
+        }) {
+            ui.separator();
+            ui.label("Each pupil’s outline and flux trace share a colour. The readout shows raw flux and its percentage of the four-pupil total. A missing or zero total has no percentage. Hover over a pupil for flux from the displayed exposure.");
+        }
     }
 
     /// Show controls and the symbol key for an independent DM value panel.

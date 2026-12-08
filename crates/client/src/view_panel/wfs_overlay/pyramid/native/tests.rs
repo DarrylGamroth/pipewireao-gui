@@ -499,7 +499,7 @@ fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels(
     overlay.native_pyramid = None;
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
         overlay.show_measurement_settings(ui);
-        assert_eq!(overlay.summary_height(ui), 0.);
+        assert_eq!(overlay.summary_height(ui, ui.available_width()), 0.);
     });
     assert!(texts(&output).iter().any(|text| text == "Unavailable"));
 }
@@ -637,5 +637,108 @@ fn invalid_native_flux_keeps_the_latest_raw_image_displayed() {
                 .is_none(),
             invalid
         );
+    }
+}
+
+#[test]
+fn live_pupil_summary_fits_reserved_height_at_narrow_width() {
+    let spec = OverlaySpec::PyramidWavefrontSensor(PyramidWavefrontSensorOverlay {
+        instrument: None,
+        id: "pyramid".into(),
+        native_layout: Some(layout()),
+        native_flux: Some(binding()),
+        regions: None,
+        flux: None,
+        egui: None,
+    });
+    let mut overlay = crate::view_panel::wfs_overlay::WfsOverlay::new(
+        spec,
+        std::rc::Rc::new(std::cell::OnceCell::new()),
+    );
+    let mut snapshot = snapshot(7);
+    snapshot.ndarray_frames.get_mut(&source(2)).unwrap().bytes = Arc::new(SampleBytes::new(
+        [4_511_000_f64; 4]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect(),
+    ));
+    overlay.update(&snapshot, "pwfs", Some(source(1)));
+    let panel = crate::view_panel::ViewPanel::new(crate::operator_view::OperatorViewSpec::NdArray(
+        crate::operator_view::NdArrayView {
+            plane_name: None,
+            expected_schema: None,
+            id: "pwfs".into(),
+            title: "Raw pyramid".into(),
+            group: None,
+            overlay: Some("pyramid".into()),
+            source: SourceBinding {
+                optical_classification: None,
+                trigger_state: None,
+                node_name: "raw".into(),
+                media_name: "pixels".into(),
+            },
+            egui: None,
+            ratatui: None,
+        },
+    ));
+    let details = panel.details();
+    let image_context = crate::view_panel::PixelPanelContext {
+        panel_id: egui::Id::unique("live-pyramid-summary"),
+        details: &details,
+    };
+    for width in [118.0, 248.0, 480.0] {
+        for font_scale in [1.0, 1.4] {
+            let context = egui::Context::default();
+            context.global_style_mut(|style| {
+                for font in style.text_styles.values_mut() {
+                    font.size *= font_scale;
+                }
+            });
+            let mut display = crate::array_display::ArrayDisplay::new(
+                crate::operator_view::ScalarColormap::Grayscale,
+            );
+            let mut reserved = egui::Rect::NOTHING;
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    reserved = ui.available_rect_before_wrap();
+                    image_context
+                        .show_display(ui, &mut display, Some(&overlay), pixels(&snapshot), false)
+                        .unwrap()
+                        .expect("detector image");
+                },
+            );
+            let shares: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "25.0% total" => {
+                        Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shares.len(), 4, "missing percentages at width {width}");
+            for share in shares {
+                assert!(
+                    share.bottom() <= reserved.bottom() + 0.1,
+                    "percentage below reserved summary at width {width}, font scale {font_scale}: {share:?} vs {reserved:?}"
+                );
+                // At enlarged fonts a card may exceed a panel narrower than its minimum width.
+                if width >= 248.0 || font_scale == 1.0 {
+                    assert!(
+                        share.right() <= reserved.right() + 0.1,
+                        "percentage outside panel at width {width}: {share:?} vs {reserved:?}"
+                    );
+                }
+            }
+            assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "4511000")).count(), 4);
+        }
     }
 }

@@ -2,6 +2,15 @@
 
 use super::*;
 
+fn series_color(schema: &str, series_index: usize, channel_index: usize) -> egui::Color32 {
+    let index = if schema == crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1 {
+        channel_index
+    } else {
+        series_index
+    };
+    channel_color(index)
+}
+
 fn tick_label(mut mark: GridMark, unit: DisplayUnit<'_>) -> String {
     mark.value = unit.to_display(mark.value);
     mark.step_size = unit.to_display(mark.step_size);
@@ -45,6 +54,12 @@ impl TimeSeriesPanel {
             plot
         };
         let channels = self.channels(spec);
+        let schema = self
+            .input_contract
+            .as_ref()
+            .map_or(spec.expected_schema.as_str(), |contract| {
+                contract.schema.as_str()
+            });
         let (time_axis, x_unit) = self.time_display_axis(spec, time_bounds);
         let (_, y_axis) = self.time_labels(spec);
         let selected_channels = &self.presentation.selected_channels;
@@ -112,12 +127,7 @@ impl TimeSeriesPanel {
                     .and_then(|position| self.nearest_measurement(position.x, start));
                 for (index, channel) in channels.iter().enumerate() {
                     if selected_channels[index] {
-                        let color = egui::Color32::from(egui::ecolor::Hsva::new(
-                            (index as f32 * 0.618_034).fract(),
-                            0.7,
-                            0.85,
-                            1.,
-                        ));
+                        let color = series_color(schema, index, channel.index);
                         let points = self
                             .visible_history(start)
                             .map(|point| [point.elapsed_seconds, point.values[index]])
@@ -247,5 +257,32 @@ impl TimeSeriesPanel {
                 }
                 plot.line(egui_plot::Line::new("Trajectory", points));
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pupil_trace_colors_follow_published_indices_after_reordering_or_removal() {
+        for (series_index, channel_index) in [3, 1, 0, 2].into_iter().enumerate() {
+            assert_eq!(
+                series_color(
+                    crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1,
+                    series_index,
+                    channel_index
+                ),
+                channel_color(channel_index)
+            );
+            assert_eq!(
+                series_color("other-schema", series_index, channel_index),
+                channel_color(series_index)
+            );
+        }
+        assert_eq!(
+            series_color(crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1, 0, 2),
+            channel_color(2)
+        );
     }
 }

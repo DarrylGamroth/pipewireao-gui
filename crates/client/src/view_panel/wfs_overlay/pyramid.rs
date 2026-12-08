@@ -8,14 +8,16 @@ use crate::settings_search::Section;
 use crate::view_panel::{
     hover,
     image_region::{ImageRegion, image_coordinate_at, region_at},
-    layout::{measurement_checkboxes, settings_checkbox, show_readouts, show_settings_grid},
+    layout::{
+        measurement_checkboxes, settings_checkbox, show_readouts_with_lines, show_settings_grid,
+    },
     shack_hartmann::render::image_canvas,
 };
 use crate::{
     array_display::{ScalarFrame, Viewport},
     operator_view::PyramidOverlayEguiPresentation,
 };
-use egui::{Color32, Stroke};
+use egui::Stroke;
 use serde::{Deserialize, Serialize};
 
 /// Existing pupil flux summaries available in each pyramid pixel panel.
@@ -165,6 +167,15 @@ pub(super) fn paint(
             fixture.pupil_images[index].flux.into(),
             "fixture units",
         );
+        let percentages =
+            super::readout::pupil_flux_percentages(Some(std::array::from_fn(|index| {
+                f64::from(fixture.pupil_images[index].flux)
+            })));
+        hover::show_row(
+            ui,
+            "Share of total",
+            percentages.map_or_else(|| "—".into(), |values| format!("{:.1}%", values[index])),
+        );
     });
 }
 
@@ -182,13 +193,8 @@ fn paint_regions(
     let alpha = (layers.overlay_opacity * 255.0).round() as u8;
     for (index, region) in regions {
         let rect = region.canvas_rect(canvas);
-        let [r, g, b] = [
-            [90, 220, 255],
-            [255, 190, 70],
-            [125, 235, 125],
-            [220, 130, 255],
-        ][index];
-        let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+        let [r, g, b] = crate::view_panel::pupil_color(index);
+        let color = egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
         if layers.show_regions {
             painter.rect_stroke(
                 rect,
@@ -269,7 +275,7 @@ pub(super) fn paint_native(
             hover::show_row(
                 ui,
                 "Flux",
-                egui::RichText::new(format!("{:.0} {units}", values[index])).monospace(),
+                egui::RichText::new(native_flux_text(values, index, units)).monospace(),
             );
         } else {
             hover::show_row(ui, "Flux", "—");
@@ -322,12 +328,22 @@ pub(super) fn show_summary(
     fixture: &FourFacePyramidFixture,
     layers: &PyramidPresentation,
 ) {
+    let percentages = super::readout::pupil_flux_percentages(Some(std::array::from_fn(|index| {
+        f64::from(fixture.pupil_images[index].flux)
+    })));
     let readouts = PyramidMeasurement::OPTIONS
         .into_iter()
         .enumerate()
         .filter(|(_, (measurement, _, _))| layers.measurements.contains(measurement))
-        .map(|(index, (_, label, _))| (label, format!("{:.3}", fixture.pupil_images[index].flux)));
-    show_readouts(ui, ("wfs-overlay-summary", id), readouts)
+        .map(|(index, (_, label, _))| {
+            let share =
+                percentages.map_or_else(|| "—%".into(), |values| format!("{:.1}%", values[index]));
+            (
+                label,
+                format!("{:.3}\n{share} total", fixture.pupil_images[index].flux),
+            )
+        });
+    show_readouts_with_lines(ui, ("wfs-overlay-summary", id), readouts, 2)
         .on_hover_text_at_pointer("Flux summed over each pupil region.");
 }
 
@@ -345,18 +361,48 @@ pub(super) fn show_native_summary(
         .map(|(index, (_, label, _))| {
             (
                 label,
-                values.map_or_else(|| "—".into(), |values| format!("{:.0}", values[index])),
+                values.map_or_else(
+                    || "—\n—% total".into(),
+                    |values| {
+                        let share = super::readout::pupil_flux_percentages(Some(values))
+                            .map_or_else(
+                                || "—%".into(),
+                                |percentages| format!("{:.1}%", percentages[index]),
+                            );
+                        format!("{:.0}\n{share} total", values[index])
+                    },
+                ),
             )
         });
-    show_readouts(ui, ("wfs-overlay-summary", id), readouts).on_hover_text(format!(
-        "Latest owner-published pupil flux in {units}. Hover over a pupil for flux matched to the displayed exposure."
+    show_readouts_with_lines(ui, ("wfs-overlay-summary", id), readouts, 2).on_hover_text(format!(
+        "Latest owner-published pupil flux in {units}, with percentage of the complete observed total (unavailable for a missing or zero total). Pupil outline colors match the raw pupil flux history by published pupil number. Hover over a pupil for flux matched to the displayed exposure."
     ));
+}
+
+fn native_flux_text(values: [f64; 4], index: usize, units: &str) -> String {
+    let share = super::readout::pupil_flux_percentages(Some(values)).map_or_else(
+        || "—%".into(),
+        |percentages| format!("{:.1}%", percentages[index]),
+    );
+    format!("{:.0} {units} ({share})", values[index])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_ui::HeadlessContext as _;
+
+    #[test]
+    fn native_pupil_readout_preserves_adu_and_marks_unavailable_percentages() {
+        assert_eq!(
+            native_flux_text([10., 20., 30., 40.], 1, "ADU per exposure"),
+            "20 ADU per exposure (20.0%)"
+        );
+        assert_eq!(
+            native_flux_text([0.; 4], 0, "ADU per exposure"),
+            "0 ADU per exposure (—%)"
+        );
+    }
 
     #[test]
     fn native_pyramid_registration_rejects_other_sources_and_shapes() {
@@ -432,6 +478,27 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(rectangles.len(), 4);
+        let colors: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.width == 1.5 => {
+                    Some(rect.stroke.color.to_srgba_unmultiplied())
+                }
+                _ => None,
+            })
+            .collect();
+        for (index, color) in colors.iter().enumerate() {
+            let [r, g, b] = crate::view_panel::pupil_color(index);
+            // Alpha is independent of the trace hue and follows the overlay setting.
+            assert!(
+                color[..3]
+                    .iter()
+                    .zip([r, g, b])
+                    .all(|(&actual, expected)| actual.abs_diff(expected) <= 1)
+            );
+        }
+
         assert_eq!(rectangles[0].min, canvas.min + egui::vec2(30., 30.));
         assert_eq!(rectangles[0].size(), egui::vec2(90., 60.));
         assert_eq!(rectangles[1].min, canvas.min + egui::vec2(210., 30.));

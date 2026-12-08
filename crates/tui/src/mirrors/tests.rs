@@ -156,10 +156,10 @@ pub(crate) fn publish_array(
     element_type: NdArrayElementType,
     bytes: Vec<u8>,
 ) {
-    let element_size = if element_type == NdArrayElementType::U8 {
-        1
-    } else {
-        4
+    let element_size = match element_type {
+        NdArrayElementType::U8 => 1,
+        NdArrayElementType::F64Le => 8,
+        _ => 4,
     };
     let count = (bytes.len() / element_size) as u32;
     model.reduce_event(AdapterEvent::Sample {

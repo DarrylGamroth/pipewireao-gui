@@ -432,9 +432,21 @@ impl WfsOverlay {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn summary_height(&self, ui: &egui::Ui) -> f32 {
-        super::layout::readout_block_height(ui, ui.available_width(), self.summary_labels())
+    pub(super) fn summary_height(&self, ui: &egui::Ui, available_width: f32) -> f32 {
+        let value_lines = if matches!(
+            self.presentation,
+            WfsOverlayPresentation::PyramidWavefrontSensor(_)
+        ) {
+            2
+        } else {
+            1
+        };
+        super::layout::readout_block_height_with_lines(
+            ui,
+            available_width,
+            self.summary_labels(),
+            value_lines,
+        )
     }
 
     pub(super) fn show_summary(&self, ui: &mut egui::Ui, frame: &dyn ScalarFrame) {
@@ -748,7 +760,7 @@ mod tests {
             layers.measurements = measurements.clone();
             let mut reserved = 0.0;
             let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-                reserved = overlay.summary_height(ui);
+                reserved = overlay.summary_height(ui, ui.available_width());
                 overlay.show_summary(ui, overlay.frame(false).unwrap());
             });
             assert_eq!(reserved == 0.0, measurements.is_empty());

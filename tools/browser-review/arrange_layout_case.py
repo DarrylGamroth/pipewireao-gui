@@ -20,7 +20,15 @@ def slots(page):
 
 
 def arranged_layout(page, url, attach):
-    Fixture(page, config=PIXELS + "\nlayout_preset: [{name: Observing, template: two_columns, views: [pixels]}]\n")
+    extra = "".join(
+        f"  - {{kind: ndarray, id: panel-{i}, title: Panel {i}, "
+        f"source: {{node_name: queue-{i}, media_name: pixels}}, egui: {{open_on_start: false}}}}\n"
+        for i in range(1, 12)
+    )
+    ids = ", ".join(f"panel-{i}" for i in range(1, 12))
+    Fixture(page, config=PIXELS + extra + "layout_preset:\n"
+            "  - {name: Observing, template: two_columns, views: [pixels]}\n"
+            f"  - {{name: Full workspace, template: four_columns, views: [{ids}]}}\n")
     attach(page, url)
     click(page, "Arrange layout…", side="tree", settled=True)
     click(page, "Two columns")
@@ -76,11 +84,50 @@ def arranged_layout(page, url, attach):
     click(page, "Arrange layout…", side="tree", settled=True)
     text_at(page, "1. Fixture pixels")
     click(page, "Load named layout")
-    click(page, "Alignment")
-    click(page, "Apply layout")
+    click(page, "Alignment", settled=True)
+    text_at(page, f"1. {after[0]}")
+    click(page, "Apply layout", settled=True)
     page.wait_for_function("key => {const v = JSON.parse(localStorage.getItem(key)); return JSON.stringify(v.current) === JSON.stringify(v.named.Alignment);}", arg=STORAGE_KEY)
     keyboard_arrange(page, after, restored)
+    drag_wide_layout(page, restored)
     return {"panels": after, "template": restored["template"]}
+
+
+def drag_wide_layout(page, saved):
+    dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
+    page.set_viewport_size({"width": 3840, "height": 2160})
+    click(page, "Arrange layout…", side="tree", settled=True)
+    click(page, "Full workspace", settled=True)
+    first = text_at(page, "1. Panel 1")
+    fourth = text_at(page, "4. Panel 4")
+    last = text_at(page, "11. Panel 11")
+    assert fourth["x"] - first["x"] > 1500 and abs(first["y"] - fourth["y"]) < 3
+    assert last["y"] - first["y"] > 450
+    page.mouse.move(first["x"], first["y"])
+    page.mouse.down()
+    page.mouse.move(last["x"], last["y"], steps=12)
+    page.mouse.up()
+    text_at(page, "1. Panel 11")
+    text_at(page, "11. Panel 1")
+    page.set_viewport_size({"width": 470, "height": 720})
+    click(page, "Cancel", settled=True)
+    expect(dialog).to_have_count(0)
+    assert page.evaluate("k => JSON.parse(localStorage.getItem(k)).current", STORAGE_KEY) == saved
+
+    page.set_viewport_size({"width": 3840, "height": 2160})
+    click(page, "Arrange layout…", side="tree", settled=True)
+    expect(dialog).to_have_count(1)
+    click(page, "Full workspace", settled=True)
+    text_at(page, "11. Panel 11")
+    click(page, "Apply layout", settled=True)
+    expect(dialog).to_have_count(0)
+    # Workspace and Settings can repeat titles. Measure the actual dock tabs.
+    first, fourth, last = (
+        page.get_by_role("tab", name=f"Panel {i}", exact=True).bounding_box()
+        for i in (1, 4, 11)
+    )
+    assert abs(fourth["y"] - first["y"]) < 3 and fourth["x"] - first["x"] > 2000
+    assert last["y"] - first["y"] > 900
 
 
 def keyboard_arrange(page, before, saved):

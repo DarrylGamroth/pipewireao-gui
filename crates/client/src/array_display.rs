@@ -288,7 +288,7 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
     ) -> Result<Option<DisplayedImage>, String> {
-        self.show_with_readouts(ui, frame, preserve_square_pixels, &[], None, |_| {})
+        self.show_with_readouts(ui, frame, preserve_square_pixels, |_, _| 0.0, None, |_| {})
     }
 
     pub(crate) fn show_with_readouts(
@@ -296,7 +296,7 @@ impl ArrayDisplay {
         ui: &mut egui::Ui,
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
-        additional_labels: &[&str],
+        additional_height: impl Fn(&egui::Ui, f32) -> f32,
         scale: Option<AdditionalScale<'_>>,
         show_additional: impl FnOnce(&mut egui::Ui),
     ) -> Result<Option<DisplayedImage>, String> {
@@ -350,7 +350,7 @@ impl ArrayDisplay {
             scale.is_some(),
             |ui, width| {
                 let own = self.measurement_footer_height(ui, width);
-                let additional = readout_block_height(ui, width, additional_labels.iter().copied());
+                let additional = additional_height(ui, width);
                 own + additional
                     + if own > 0.0 && additional > 0.0 {
                         ui.spacing().item_spacing.y
@@ -393,9 +393,7 @@ impl ArrayDisplay {
             if has_readouts {
                 self.show_measurement_readouts(ui, statistics);
             }
-            if !additional_labels.is_empty() {
-                show_additional(ui);
-            }
+            show_additional(ui);
         });
         if histogram_height > 0.0 {
             self.show_histogram(

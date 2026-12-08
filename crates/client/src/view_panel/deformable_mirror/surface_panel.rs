@@ -60,6 +60,28 @@ pub(super) struct SurfaceInput<'a> {
 }
 
 impl SurfaceData<'_> {
+    fn feedback_declared(&self, panel: &SurfacePanel) -> bool {
+        match self {
+            Self::Preview(_) => !panel.draft && panel.values == DeformableMirrorValues::Demanded,
+            Self::Native { data, draft: None } => data.feedback_declared,
+            Self::Native { draft: Some(_), .. } => false,
+        }
+    }
+
+    fn clipped_count(&self) -> Option<usize> {
+        match self {
+            Self::Preview(fixture) => Some(
+                fixture
+                    .clipping
+                    .iter()
+                    .filter(|clip| clip.side.is_some())
+                    .count(),
+            ),
+            Self::Native { data, draft: None } => data.clipped_count(),
+            Self::Native { draft: Some(_), .. } => None,
+        }
+    }
+
     fn layout(&self) -> &ActuatorMapLayout {
         match self {
             Self::Preview(fixture) => &fixture.layout,
@@ -354,6 +376,7 @@ impl SurfacePanel {
                                     &summary_title,
                                     &displayed.values,
                                     unit,
+                                    &data,
                                 );
                             });
                         });
@@ -657,10 +680,14 @@ impl SurfacePanel {
     fn summary_measurements<'a>(
         &'a self,
         units: &'a str,
+        feedback_declared: bool,
     ) -> impl Iterator<Item = (DeformableMirrorMeasurement, Cow<'static, str>)> + 'a {
         DeformableMirrorMeasurement::OPTIONS
             .into_iter()
-            .filter(|(measurement, _, _)| self.presentation.measurements.contains(measurement))
+            .filter(move |(measurement, _, _)| {
+                self.presentation.measurements.contains(measurement)
+                    && (*measurement != DeformableMirrorMeasurement::Clipped || feedback_declared)
+            })
             .map(move |(measurement, label, _)| {
                 let label = if measurement == DeformableMirrorMeasurement::RmsSquared
                     && !units.is_empty()
@@ -687,7 +714,9 @@ impl SurfacePanel {
             width,
             egui::TextStyle::Body,
         );
-        let measurements: Vec<_> = self.summary_measurements(units).collect();
+        // Reserve selected rows even while their owner capability is unavailable.
+        // The scientific map must not move as feedback appears, disappears or recovers.
+        let measurements: Vec<_> = self.summary_measurements(units, true).collect();
         title.size().y
             + ui.spacing().item_spacing.y
             + readout_block_height(
@@ -703,6 +732,7 @@ impl SurfacePanel {
         title: &str,
         displayed_values: &[f32],
         unit: DisplayUnit<'_>,
+        data: &SurfaceData<'_>,
     ) {
         if self.presentation.measurements.is_empty() {
             return;
@@ -710,7 +740,9 @@ impl SurfacePanel {
         ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
         let [minimum, maximum, rms] = self.displayed_readouts.unwrap_or([0.0; 3]);
         let rms = unit.to_display(rms);
-        let measurements: Vec<_> = self.summary_measurements(unit.label()).collect();
+        let measurements: Vec<_> = self
+            .summary_measurements(unit.label(), data.feedback_declared(self))
+            .collect();
         use DeformableMirrorMeasurement::*;
         show_readouts(
             ui,
@@ -719,6 +751,9 @@ impl SurfacePanel {
                 let value = match measurement {
                     Actuators if !displayed_values.is_empty() => displayed_values.len().to_string(),
                     Actuators => "—".to_owned(),
+                    Clipped => data
+                        .clipped_count()
+                        .map_or_else(|| "—".to_owned(), |count| count.to_string()),
                     _ if self.displayed_readouts.is_none() => "—".to_owned(),
                     Rms => format_readout(rms),
                     Minimum => format_readout(unit.to_display(minimum)),
@@ -785,8 +820,9 @@ impl SurfacePanel {
                 });
                 self.show_colour_limit_controls(ui, data, &displayed.values);
             });
+        let feedback_declared = data.feedback_declared(self);
         Section::new("Measurements")
-            .keywords("Actuators RMS Minimum Maximum RMS²")
+            .keywords("Actuators RMS Clipped Minimum Maximum RMS²")
             .id_salt(("deformable-mirror-measurements", &self.view_id))
             .show(ui, |ui| {
                 show_settings_grid(
@@ -796,7 +832,12 @@ impl SurfacePanel {
                         measurement_checkboxes(
                             ui,
                             &mut self.presentation.measurements,
-                            DeformableMirrorMeasurement::OPTIONS,
+                            DeformableMirrorMeasurement::OPTIONS.into_iter().filter(
+                                |(measurement, _, _)| {
+                                    *measurement != DeformableMirrorMeasurement::Clipped
+                                        || feedback_declared
+                                },
+                            ),
                         );
                     },
                 );
@@ -1665,6 +1706,7 @@ mod tests {
                     &panel.summary_title(&data, unit.label()),
                     &values,
                     unit,
+                    &data,
                 );
                 height = ui.min_rect().height();
             });
@@ -1740,7 +1782,7 @@ mod tests {
         eframe::set_value(&mut storage, "dm", &DeformableMirrorPresentation::default());
         let legacy = storage
             .0
-            .replace(",measurements:[actuators,rms,minimum,maximum]", "");
+            .replace(",measurements:[actuators,rms,clipped,minimum,maximum]", "");
         assert_ne!(legacy, storage.0);
         storage.0 = legacy;
         assert_eq!(
@@ -1889,6 +1931,94 @@ mod tests {
                 assert_eq!(data.values, [1.0, 2.0, 3.0]);
             }
         }
+    }
+
+    #[test]
+    fn clipped_measurement_requires_feedback_capability_without_changing_saved_selection() {
+        let mut data = live_data();
+        let panel = SurfacePanel::new("dm", DeformableMirrorValues::Applied, false);
+        let saved = panel.presentation.measurements.clone();
+        let capable = |data: &NativeDmData| {
+            SurfaceData::Native { data, draft: None }.feedback_declared(&panel)
+        };
+        assert!(!capable(&data));
+        assert!(
+            !panel
+                .summary_measurements("µm OPD", capable(&data))
+                .any(|(measurement, _)| measurement == DeformableMirrorMeasurement::Clipped)
+        );
+        data.feedback_declared = true;
+        assert!(capable(&data));
+        assert!(
+            panel
+                .summary_measurements("µm OPD", capable(&data))
+                .any(|(measurement, _)| measurement == DeformableMirrorMeasurement::Clipped)
+        );
+        assert!(
+            !SurfaceData::Native {
+                data: &data,
+                draft: Some(&[0.0; 3])
+            }
+            .feedback_declared(&panel)
+        );
+        assert_eq!(panel.presentation.measurements, saved);
+    }
+
+    #[test]
+    fn clipped_count_uses_snapshot_feedback_not_marker_hold_or_readout_envelope() {
+        let context = egui::Context::default();
+        let mut data = live_data();
+        let mut panel = SurfacePanel::new("dm", DeformableMirrorValues::Demanded, false);
+        panel.presentation.measurements = vec![DeformableMirrorMeasurement::Clipped];
+        data.feedback_declared = true;
+        data.constraint_feedback_matched = true;
+        data.correction_roles_matched = true;
+        data.clipping = vec![super::super::fixture::ActuatorClipping::default(); data.values.len()];
+        data.clipping[0].side = Some(ClipSide::Upper);
+        data.clipping[0].last_sequence = 1;
+        panel.clipping.update(0.0, &data.clipping);
+        panel.clipping.update(0.1, &data.clipping);
+        assert_eq!(data.sample().unwrap().clipped_count(), Some(1));
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, "Clipped").is_some())
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, "1").is_some())
+        );
+
+        data.clipping[0].side = None;
+        panel.clipping.update(0.11, &data.clipping);
+        assert!(
+            panel.clipping.clip_level() > 0.0,
+            "marker still holds the previous clip"
+        );
+        assert_eq!(data.sample().unwrap().clipped_count(), Some(0));
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, "0").is_some())
+        );
+
+        data.clear_feedback();
+        assert_eq!(data.sample().unwrap().clipped_count(), None);
+        let output = frame(&context, &mut panel, &data, PanelContent::Display, vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, "—").is_some())
+        );
+        data.clear();
+        assert_eq!(data.clipped_count(), None);
     }
 
     fn live_data() -> NativeDmData {
@@ -2497,6 +2627,7 @@ mod tests {
                 &panel.summary_title(&data, unit.label()),
                 &values,
                 unit,
+                &data,
             );
         });
         let native = live_data();

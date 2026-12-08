@@ -119,7 +119,9 @@ views.
 Press `s` for **Settings** to enter a subaperture number or choose **Fit**
 or **1×** under **Map scale**.
 For pyramid sensors, each **Pupil** row shows its detector origin and raw
-flux in ADU per exposure. Origins are shown as zero-based `(x, y)` pixels.
+flux in ADU per exposure. The percentage is that pupil’s share of the four-pupil
+total for the same sample. A missing or zero total has no percentage.
+Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and
 right arrows select a sensor when more than one is configured.
 
@@ -183,16 +185,15 @@ before deciding whether to submit another change.
 
 Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
 `F2` and press Shift+A. Choose **Auto grid**, **Two columns**, **Three
-columns**, or **Main panel + side stack**. The first slot is the main panel in
-the side-stack template. The terminal fits the arrangement to the available
+columns**, or **Four columns**. The terminal fits the arrangement to the available
 rows and columns.
 
 Use the arrow keys to select a slot and Space to pick up its panel. Move to
 another slot and press Space again to swap them. Press Esc to cancel a pick or
 close Arrange. In the TUI, `F1` opens the Arrange shortcuts and keeps the current
-preview. In egui you can also click
-the source and destination slots. Add or remove panels in the editor to
-choose what the layout shows. **Apply layout** commits the preview.
+preview. In egui, drag a panel onto another panel to swap their slots, or click
+the two panels in order. A saved main-panel and side-stack layout keeps its
+original split. Add or remove panels to choose what the layout shows. **Apply layout** commits the preview.
 
 When the instrument declares a preset, choose it in **Arrange layout…** to
 preview its panels. In the TUI press `l` and select the entry marked **Preset**.
@@ -200,6 +201,14 @@ For GPI2, **Observing** pairs the pyramid detector with raw pupil flux history,
 the demanded woofer map with the demanded tweeter map, and the tip/tilt X–Y
 plot with Wavefront RMS. **Apply layout** switches to the preview. **Cancel**
 keeps the active layout. Presets and user-saved layouts can share a name.
+
+In the Observing layout, match each detector outline to its trace in **Raw pupil
+flux** by colour. **Clipped** beside RMS counts actuators reporting an upper or
+lower limit in the observed mirror feedback. The count can return to zero while
+a map marker fades. To add the count to a previously saved measurement selection,
+open the mirror’s **Settings → Measurements** and select **Clipped**.
+For the timing of a tip/tilt excursion, open **Correction → Tip/tilt OPD
+coefficient history** to plot both coefficients against simulation time.
 
 Use **Save named layout** to keep a copy, then **Load named layout** to bring
 it back into the preview. Apply the preview to change the current workspace.
@@ -211,8 +220,8 @@ one skips panels unavailable in the current configuration.
 ## Operator-view configuration
 
 An optional `layout_preset` list defines instrument layouts. Each entry has a
-unique `name`, a `template` (`auto`, `two_columns`, `three_columns`, or
-`main_and_sidebar`), and a nonempty `views` list of distinct configured view
+unique `name`, a `template` (`auto`, `two_columns`, `three_columns`,
+`four_columns`, or `main_and_sidebar`), and a nonempty `views` list of distinct configured view
 IDs in reading order. A mirror ID selects its Demanded map.
 
 Load a view file from **File > Open view configuration…** or provide

@@ -695,10 +695,20 @@ pub(crate) fn readout_block_height<'a>(
     available_width: f32,
     labels: impl IntoIterator<Item = &'a str>,
 ) -> f32 {
+    readout_block_height_with_lines(ui, available_width, labels, 1)
+}
+
+/// Returns the grid height with an explicit number of numeric lines per card.
+pub(crate) fn readout_block_height_with_lines<'a>(
+    ui: &egui::Ui,
+    available_width: f32,
+    labels: impl IntoIterator<Item = &'a str>,
+    value_lines: usize,
+) -> f32 {
     let content_width = readout_content_width(ui);
     let heights: Vec<_> = labels
         .into_iter()
-        .map(|label| readout_content_height(ui, label, content_width))
+        .map(|label| readout_content_height(ui, label, content_width, value_lines))
         .collect();
     if heights.is_empty() {
         return 0.0;
@@ -743,7 +753,12 @@ fn readout_content_width(ui: &egui::Ui) -> f32 {
     READOUT_CONTENT_WIDTH.max(numeric_width.ceil())
 }
 
-fn readout_content_height(ui: &egui::Ui, label: &str, content_width: f32) -> f32 {
+fn readout_content_height(
+    ui: &egui::Ui,
+    label: &str,
+    content_width: f32,
+    value_lines: usize,
+) -> f32 {
     let label_height = egui::WidgetText::from(egui::RichText::new(label))
         .into_galley(
             ui,
@@ -753,7 +768,7 @@ fn readout_content_height(ui: &egui::Ui, label: &str, content_width: f32) -> f32
         )
         .size()
         .y;
-    label_height + ui.text_style_height(&egui::TextStyle::Monospace)
+    label_height + value_lines as f32 * ui.text_style_height(&egui::TextStyle::Monospace)
 }
 
 /// Shows compact readouts in a deterministic fixed-cell grid.
@@ -761,6 +776,16 @@ pub(crate) fn show_readouts<'a>(
     ui: &mut egui::Ui,
     id_salt: impl Hash + std::fmt::Debug,
     readouts: impl IntoIterator<Item = (&'a str, String)>,
+) -> egui::Response {
+    show_readouts_with_lines(ui, id_salt, readouts, 1)
+}
+
+/// Shows fixed-height readout cards with multiple numeric lines.
+pub(crate) fn show_readouts_with_lines<'a>(
+    ui: &mut egui::Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    readouts: impl IntoIterator<Item = (&'a str, String)>,
+    value_lines: usize,
 ) -> egui::Response {
     let readouts: Vec<_> = readouts.into_iter().collect();
     if readouts.is_empty() {
@@ -782,14 +807,20 @@ pub(crate) fn show_readouts<'a>(
         .spacing(ui.spacing().item_spacing)
         .show(ui, |ui| {
             for (index, (label, value)) in readouts.into_iter().enumerate() {
-                let content_height = readout_content_height(ui, label, content_width);
+                let content_height = readout_content_height(ui, label, content_width, value_lines);
                 frame.show(ui, |ui| {
                     ui.set_width(content_width);
                     ui.set_height(content_height);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add(egui::Label::new(label).wrap());
-                        ui.monospace(value);
+                        if value_lines == 1 {
+                            ui.monospace(value);
+                        } else {
+                            for line in value.lines() {
+                                ui.monospace(line);
+                            }
+                        }
                     });
                 });
                 if (index + 1) % columns == 0 {

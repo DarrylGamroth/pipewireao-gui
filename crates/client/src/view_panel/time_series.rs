@@ -13,6 +13,16 @@ use input::InputContract;
 
 use serde::{Deserialize, Serialize};
 
+/// Stable series-slot palette, also used for published pyramid pupil indices.
+pub(super) fn channel_color(index: usize) -> egui::Color32 {
+    egui::Color32::from(egui::ecolor::Hsva::new(
+        (index as f32 * 0.618_034).fract(),
+        0.7,
+        0.85,
+        1.,
+    ))
+}
+
 const TIME_WINDOW_RANGE: std::ops::RangeInclusive<f64> = 0.001..=86400.0;
 
 use crate::settings_search::Section;
@@ -121,6 +131,8 @@ pub enum MeasurementAxes<'a> {
 
 /// Read-only access to the same trailing history shown by the graphical plot.
 pub struct MeasurementPlot<'a> {
+    /// Schema of the admitted source, for source-specific display conventions.
+    pub schema: &'a str,
     pub axes: MeasurementAxes<'a>,
     pub time_bounds: [f64; 2],
     history: &'a VecDeque<Measurement>,
@@ -374,6 +386,12 @@ impl TimeSeriesPanel {
             }
         };
         Some(MeasurementPlot {
+            schema: self
+                .input_contract
+                .as_ref()
+                .map_or(spec.expected_schema.as_str(), |contract| {
+                    contract.schema.as_str()
+                }),
             axes,
             time_bounds,
             history: &self.history,

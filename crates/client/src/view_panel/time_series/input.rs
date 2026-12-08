@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Debug, PartialEq)]
 pub(super) struct InputContract {
-    schema: String,
+    pub(super) schema: String,
     element_type: NdArrayElementType,
     layout: NdArrayLayout,
     rank: u32,

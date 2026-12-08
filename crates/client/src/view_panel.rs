@@ -38,7 +38,9 @@ pub use time_series::{
     measurement_grid, measurement_tick_label,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
-pub use wfs_overlay::readout::{SubapertureMeasurement, WfsReadout, WfsSamples};
+pub use wfs_overlay::readout::{
+    SubapertureMeasurement, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages,
+};
 
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc};
 
@@ -152,7 +154,7 @@ impl PixelPanelContext<'_> {
                 ui,
                 frame,
                 square_pixels,
-                &overlay.summary_labels(),
+                |ui, width| overlay.summary_height(ui, width),
                 overlay.flux_colorbar(frame),
                 |ui| overlay.show_summary(ui, frame),
             )?

@@ -70,6 +70,25 @@ view:
       media_name: tiptilt-command
     egui:
       open_on_start: true
+  # Optional waveform of the same owner coefficients; not an angular stage position.
+  - id: tiptilt-history
+    kind: time_series
+    title: Tip/tilt OPD coefficient history
+    group: correction
+    expected_schema: pipewireao/tip-tilt-opd-coefficients-m-f32/1
+    units: m OPD
+    y_axis_title: Normalized-pupil OPD coefficient
+    channels:
+      - index: 0
+        title: X coefficient
+      - index: 1
+        title: Y coefficient
+    history_capacity: 2048
+    source:
+      node_name: rtc-tiptilt-command-queue-output
+      media_name: tiptilt-command
+    egui:
+      open_on_start: false
   - id: pyramid-detector
     kind: ndarray
     title: Pyramid detector

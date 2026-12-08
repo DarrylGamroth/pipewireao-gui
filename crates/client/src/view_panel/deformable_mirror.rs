@@ -91,6 +91,11 @@ impl<'a> DeformableMirrorSample<'a> {
         surface_panel::readout_targets(self.values)
     }
 
+    /// Count in the matched observed snapshot, independent of marker hold and fade.
+    pub fn clipped_count(&self) -> Option<usize> {
+        self.data.clipped_count()
+    }
+
     /// Symmetric colour scale in the sample's units, using published limits when available.
     pub fn symmetric_limit(&self) -> f32 {
         self.data
@@ -155,6 +160,8 @@ pub enum DeformableMirrorMeasurement {
     Actuators,
     /// Root mean square of displayed actuator values.
     Rms,
+    /// Actuators clipped in the matched observed constraint-feedback snapshot.
+    Clipped,
     /// Minimum displayed actuator value.
     Minimum,
     /// Maximum displayed actuator value.
@@ -164,7 +171,7 @@ pub enum DeformableMirrorMeasurement {
 }
 
 impl DeformableMirrorMeasurement {
-    const OPTIONS: [(Self, &'static str, &'static str); 5] = [
+    const OPTIONS: [(Self, &'static str, &'static str); 6] = [
         (
             Self::Actuators,
             "Actuators",
@@ -174,6 +181,11 @@ impl DeformableMirrorMeasurement {
             Self::Rms,
             "RMS",
             "RMS of displayed actuator values, using the existing display envelope.",
+        ),
+        (
+            Self::Clipped,
+            "Clipped",
+            "Currently clipped actuators in the matched observed feedback snapshot; excludes marker hold and fade. Unavailable feedback is shown as —.",
         ),
         (
             Self::Minimum,
@@ -193,7 +205,13 @@ impl DeformableMirrorMeasurement {
     ];
 
     fn defaults() -> Vec<Self> {
-        vec![Self::Actuators, Self::Rms, Self::Minimum, Self::Maximum]
+        vec![
+            Self::Actuators,
+            Self::Rms,
+            Self::Clipped,
+            Self::Minimum,
+            Self::Maximum,
+        ]
     }
 
     #[cfg(test)]

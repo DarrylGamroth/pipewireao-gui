@@ -16,6 +16,7 @@ pub struct ArrangeUi {
     name: String,
     notice: Option<String>,
     focus_slots: bool,
+    scroll_to_slot: bool,
     pending_save: bool,
     changed_names: std::collections::BTreeSet<String>,
     changed_current: bool,
@@ -94,6 +95,7 @@ impl ArrangeUi {
             layout.template = current.template;
         }
         self.editor = Some(Arrange::new(layout));
+        self.scroll_to_slot = false;
         self.focus_slots = true;
         self.notice = None;
     }
@@ -111,7 +113,8 @@ impl ArrangeUi {
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name("Arrange layout")).show(context, |ui| {
             let viewport = context.content_rect();
             let body_height = (viewport.height() - 120.0).max(40.0);
-            ui.set_width((viewport.width() - 40.0).clamp(200.0, 640.0));
+            ui.set_width((viewport.width() * 0.75).max(720.0).min((viewport.width() - 32.0).max(1.0)));
+            ui.set_max_height((viewport.height() - 32.0).max(1.0));
             ui.heading("Arrange layout");
             let help_id = id.with("shortcuts");
             let mut help = ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false);
@@ -137,11 +140,11 @@ impl ArrangeUi {
                         }
                     });
                 }
-                ui.label("Choose a template, then pick a panel and place it in another slot to swap.");
-                ui.label("Arrow keys select a slot · Enter or Space picks / places · Escape cancels a pick");
+                ui.label("Drag a panel onto another to swap them, or click the two panels in order.");
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Template");
                     for template in Template::ALL {
+                        if template == Template::MainAndSidebar && editor.draft().template != template { continue; }
                         if ui.selectable_label(editor.draft().template == template, template.label()).clicked() {
                             editor.set_template(template);
                             self.focus_slots = true;
@@ -149,8 +152,6 @@ impl ArrangeUi {
                     }
                 });
                 ui.separator();
-                let columns = editor.draft().template.columns(editor.draft().panels.len()).max(1);
-                let panels = editor.draft().panels.clone();
                 let mut slot_activated = false;
                 let slots = egui::UiBuilder::new()
                     .id_salt("arrange-slots-keyboard")
@@ -163,28 +164,7 @@ impl ArrangeUi {
                         node.set_description("Arrow keys select a slot. Enter or Space picks or places its panel.");
                     });
                     egui::Frame::group(ui.style()).show(ui, |ui| {
-                        if editor.draft().template == Template::MainAndSidebar && panels.len() > 1 {
-                            let width = ui.available_width();
-                            ui.horizontal_top(|ui| {
-                                ui.allocate_ui(egui::vec2(width * 0.64, 140.0), |ui| {
-                                    slot_activated |= slot(ui, editor, &panels[0], 0, choices);
-                                });
-                                ui.vertical(|ui| {
-                                    for (index, panel) in panels.iter().enumerate().skip(1) {
-                                        slot_activated |= slot(ui, editor, panel, index, choices);
-                                    }
-                                });
-                            });
-                        } else {
-                            egui::Grid::new("arrange-slots").num_columns(columns).show(ui, |ui| {
-                                for (index, panel) in panels.iter().enumerate() {
-                                    slot_activated |= slot(ui, editor, panel, index, choices);
-                                    if (index + 1) % columns == 0 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        }
+                        slot_activated = slot_preview(ui, editor, choices, viewport.height() * 0.5, std::mem::take(&mut self.scroll_to_slot));
                     });
                 }).response;
                 // Register the grid before focusing it: the child owns pointer hover,
@@ -212,9 +192,9 @@ impl ArrangeUi {
                 });
                 ui.separator();
                 let mut name_focused = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Name");
-                    let response = ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Layout name")).labelled_by(label.id);
+                    let response = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0_f32.min(ui.available_width())).hint_text("Layout name")).labelled_by(label.id);
                     name_focused = response.has_focus();
                     if ui.button("Save named layout").clicked() {
                         self.notice = Some(match self.saved.save(&self.name, editor.draft()) {
@@ -236,12 +216,14 @@ impl ArrangeUi {
                     }
                 });
                 if !slot_activated && !name_focused && response.has_focus() && !egui::Popup::is_any_open(context) {
+                    let cursor = editor.cursor();
                     let handled = ui.input_mut(|input| {
                         let before = input.events.len();
                         input.events.retain(|event| !arrange_key(editor, event));
                         input.events.len() < before
                     });
                     if handled {
+                        self.scroll_to_slot = cursor != editor.cursor();
                         context.request_repaint();
                     }
                 }
@@ -286,27 +268,129 @@ fn panel_title(panel: &LayoutPanel, choices: &[(PanelTab, String)]) -> String {
     }
 }
 
-fn slot(
+/// Draw the same panel order and proportions as the applied dock.
+fn slot_preview(
     ui: &mut egui::Ui,
     editor: &mut Arrange,
-    panel: &LayoutPanel,
-    index: usize,
     choices: &[(PanelTab, String)],
+    height: f32,
+    scroll_to_slot: bool,
 ) -> bool {
-    let picked = editor.picked() == Some(index);
-    let text = format!(
-        "{}{}. {}",
-        if picked { "Picked: " } else { "" },
-        index + 1,
-        panel_title(panel, choices)
-    );
-    let response = ui.selectable_label(editor.cursor() == index, text);
-    if response.clicked() {
+    let layout = editor.draft();
+    let count = layout.panels.len();
+    if count == 0 {
+        ui.label("No panels in this layout");
+        return false;
+    }
+    let sidebar = layout.template == Template::MainAndSidebar && count > 1;
+    let columns = layout.template.columns(count);
+    let rows = if sidebar {
+        count - 1
+    } else {
+        count.div_ceil(columns)
+    };
+    let width = ui.available_width().max(72.0 * columns as f32);
+    let height = height.max(rows as f32 * 36.0);
+    let mut clicked = None;
+    let mut dropped = None;
+    egui::ScrollArea::horizontal()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+            let (main, side) = area.split_left_right_at_fraction(2.0 / 3.0);
+            for (index, panel) in layout.panels.iter().enumerate() {
+                let rect = if sidebar && index == 0 {
+                    main
+                } else {
+                    let (grid, col, row, cols) = if sidebar {
+                        (side, 0, index - 1, 1)
+                    } else {
+                        (area, index % columns, index / columns, columns)
+                    };
+                    let size = egui::vec2(grid.width() / cols as f32, grid.height() / rows as f32);
+                    egui::Rect::from_min_size(
+                        grid.min + egui::vec2(size.x * col as f32, size.y * row as f32),
+                        size,
+                    )
+                };
+                let rect = rect.shrink(2.0);
+                let title = panel_title(panel, choices);
+                let picked = editor.picked() == Some(index);
+                let label = format!(
+                    "{}{}. {title}",
+                    if picked { "Picked: " } else { "" },
+                    index + 1
+                );
+                let button = egui::Button::new(label)
+                    .selected(editor.cursor() == index || picked)
+                    .sense(egui::Sense::click_and_drag())
+                    .truncate();
+                let response = ui
+                    .place(rect, button)
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if scroll_to_slot && editor.cursor() == index {
+                    response.scroll_to_me(None);
+                }
+                if response.drag_started() {
+                    response.dnd_set_drag_payload(panel.clone());
+                }
+                if let Some(source) = response.dnd_hover_payload::<LayoutPanel>()
+                    && source.as_ref() != panel
+                {
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(source) = response.dnd_release_payload::<LayoutPanel>() {
+                    dropped = layout
+                        .panels
+                        .iter()
+                        .position(|known| known == source.as_ref())
+                        .map(|from| (from, index));
+                } else if response.clicked() {
+                    clicked = Some(index);
+                }
+                response.on_hover_text(title);
+            }
+            if let Some(panel) = egui::DragAndDrop::payload::<LayoutPanel>(ui.ctx())
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let painter = ui
+                    .ctx()
+                    .layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id()));
+                let text = painter.layout_no_wrap(
+                    panel_title(&panel, choices),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                );
+                let pos = pointer + egui::vec2(12.0, 16.0);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(pos, text.size()).expand(4.0),
+                    3.0,
+                    ui.visuals().window_fill(),
+                );
+                painter.galley(pos, text, ui.visuals().text_color());
+                if ui.clip_rect().intersect(area).contains(pointer) {
+                    ui.scroll_to_rect(
+                        egui::Rect::from_center_size(pointer, egui::vec2(32.0, 32.0)),
+                        None,
+                    );
+                }
+            }
+        });
+    if let Some((from, to)) = dropped {
+        editor.swap_slots(from, to);
+        true
+    } else if let Some(index) = clicked {
         editor.select(index);
         editor.place();
-        return true;
+        true
+    } else {
+        false
     }
-    false
 }
 
 fn arrange_key(editor: &mut Arrange, event: &egui::Event) -> bool {
@@ -351,6 +435,58 @@ mod tests {
     }
 
     #[test]
+    fn wide_grid_drag_swaps_only_on_a_slot_and_cancel_keeps_the_workspace() {
+        let (tiles, choices) = fixture();
+        let mut state = ArrangeUi::default();
+        state.open(&tiles, &choices);
+        let original = state.editor.as_ref().unwrap().draft().clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(3840.0, 2160.0))
+            .build_ui_state(
+                |ui, state| {
+                    state.show(ui.ctx(), &choices);
+                },
+                state,
+            );
+        harness.run();
+        harness.get_by_label("Four columns").click();
+        harness.run();
+        let from = harness.get_by_label("1. PipeWire graph").rect();
+        let to = harness.get_by_label("3. File inspection").rect();
+        assert!(to.right() - from.left() > 1900.0);
+        assert!(from.height() > 500.0);
+        assert!((to.center().y - from.center().y).abs() < 1.0);
+
+        // Start away from the title to exercise the whole tile as a drag target.
+        let grab = from.left_top() + egui::vec2(12.0, 12.0);
+        for destination in [harness.get_by_label("Cancel").rect().center(), to.center()] {
+            harness.hover_at(grab);
+            harness.run_steps(2);
+            harness.drag_at(grab);
+            harness.run_steps(1);
+            harness.hover_at(grab + egui::vec2(16.0, 0.0));
+            harness.run_steps(2);
+            harness.hover_at(destination);
+            harness.run_steps(2);
+            assert_eq!(
+                harness.state().editor.as_ref().unwrap().draft().panels,
+                original.panels
+            );
+            harness.drop_at(destination);
+            harness.run_steps(3);
+        }
+        let draft = harness.state().editor.as_ref().unwrap();
+        assert_eq!(draft.draft().panels[2], original.panels[0]);
+        assert_eq!(draft.draft().panels[0], original.panels[2]);
+        assert_eq!(draft.cursor(), 2);
+        assert!(draft.picked().is_none());
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().saved.current.is_none());
+        assert_eq!(tiles.arrange_layout(), original);
+    }
+
+    #[test]
     fn instrument_preset_is_a_preview_until_applied() {
         let (mut tiles, mut choices) = fixture();
         let panel = PanelTab::View("detector".into());
@@ -375,7 +511,7 @@ mod tests {
                 },
                 state,
             );
-        harness.run_steps(3);
+        harness.run();
         harness.get_by_label("Observing").click();
         harness.run();
         assert_eq!(harness.state().editor.as_ref().unwrap().draft(), &expected);
@@ -491,6 +627,23 @@ mod tests {
         state.saved.current = Some(layout.clone());
         state.open(&tiles, &choices);
         assert_eq!(state.editor.as_ref().unwrap().draft(), &layout);
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1000.0, 800.0))
+            .build_ui_state(
+                |ui, state| {
+                    state.show(ui.ctx(), &choices);
+                },
+                state,
+            );
+        harness.run();
+        let main = harness.get_by_label("1. PipeWire graph").rect();
+        let upper = harness.get_by_label("2. RTC session").rect();
+        let lower = harness.get_by_label("3. File inspection").rect();
+        assert_eq!(upper.left(), lower.left());
+        assert!(lower.top() > upper.bottom());
+        assert!(main.width() > 1.9 * upper.width());
+        assert!(main.height() >= 2.0 * upper.height());
     }
 }
 

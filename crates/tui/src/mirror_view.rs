@@ -89,29 +89,29 @@ pub fn draw_panel(
             ("Maximum", readout(maximum)),
         ]);
     }
+    if sample.feedback_declared() {
+        measurements.insert(
+            1.min(measurements.len()),
+            (
+                "Clipped",
+                sample
+                    .clipped_count()
+                    .map_or_else(|| "—".into(), |count| count.to_string()),
+            ),
+        );
+    }
     let mut lines = readout_columns(
         crate::view::readout_rows(selection, 15),
         crate::view::readout_rows(measurements, 7),
         inner.width,
     );
     if let Some(feedback) = &feedback {
-        let clipped = (0..count)
-            .filter(|&index| {
-                sample
-                    .feedback(index)
-                    .is_some_and(|feedback| feedback.clipping.is_some())
-            })
-            .count();
         let side = feedback.clipping.map_or("None", ClipSide::label);
         let role = feedback
             .correction_role
             .map_or("Unavailable", ActuatorCorrectionRole::label);
         lines.extend(crate::view::readout_rows(
-            [
-                ("Correction role", role.into()),
-                ("Clipping", side.into()),
-                ("Clipped", clipped.to_string()),
-            ],
+            [("Correction role", role.into()), ("Clipping", side.into())],
             15,
         ));
     } else if sample.feedback_declared() {

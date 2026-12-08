@@ -619,3 +619,69 @@ fn equal_axes_share_metric_prefix_and_bounds_accept_each_owners_input_unit() {
     assert_eq!([range[0][1], range[1][1]], [2e-3, 2.0]);
     assert_eq!(settings.presentation().xy_range, Some(range));
 }
+
+#[test]
+fn pupil_history_legend_keeps_shared_colors_after_reordering() {
+    let schema = pipewireao_gui::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1;
+    let document = parse_and_validate(
+        &format!(
+            r#"
+schema_version: 11
+view:
+- id: pupils
+  kind: time_series
+  title: Raw pupil flux
+  expected_schema: {schema}
+  source: {{node_name: pupils, media_name: measurements}}
+  channels: [{{index: 3, title: Pupil 4}}, {{index: 1, title: Pupil 2}}]
+  units: ADU per exposure
+  history_capacity: 4
+"#
+        ),
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    let mut measurements = Measurements::new(Some(&document));
+    let (mut model, [source]) = model_with_sources([("pupils", "measurements")]);
+    observe(&mut measurements, &mut model);
+    publish_array(
+        &mut model,
+        source,
+        schema,
+        1,
+        Some(SampleHeader {
+            sequence: 1,
+            timestamp_nanoseconds: Some(1_000_000_000),
+            flags: 0,
+            offset: 0,
+            discontinuity: false,
+            corrupted: false,
+        }),
+        NdArrayElementType::F64Le,
+        [10_f64, 20., 30., 40.]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect(),
+    );
+    measurements.ingest(model.snapshot(), &[0]);
+    let plot = measurements.views[0]
+        .measurement_plot()
+        .expect("valid four-element F64 pupil frame");
+    assert_eq!(plot.points().next().unwrap().1, &[40., 20.]);
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let rendered = terminal
+        .draw(|frame| measurements.draw_panel(frame, frame.area(), 0, Default::default()))
+        .unwrap();
+    for index in [3, 1] {
+        let [r, g, b] = pupil_color(index);
+        assert!(
+            rendered
+                .buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "P" && cell.fg == Color::Rgb(r, g, b)),
+            "missing pupil {} legend color",
+            index + 1
+        );
+    }
+}

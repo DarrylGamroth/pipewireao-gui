@@ -109,6 +109,16 @@ impl NativeDmData {
         }
     }
 
+    /// Missing or unmatched feedback is unknown, never a zero count.
+    pub(super) fn clipped_count(&self) -> Option<usize> {
+        (self.has_sample() && self.constraint_feedback_matched).then(|| {
+            self.clipping
+                .iter()
+                .filter(|clip| clip.side.is_some())
+                .count()
+        })
+    }
+
     pub(super) fn has_sample(&self) -> bool {
         self.revision.is_some()
     }

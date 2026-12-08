@@ -44,13 +44,22 @@ pub enum Template {
     ThreeColumns,
     #[serde(alias = "main_and_sidebar")]
     MainAndSidebar,
+    #[serde(alias = "four_columns")]
+    FourColumns,
 }
 
 impl Template {
-    pub const ALL: [Self; 4] = [
+    pub const GRIDS: [Self; 4] = [
         Self::Auto,
         Self::TwoColumns,
         Self::ThreeColumns,
+        Self::FourColumns,
+    ];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::TwoColumns,
+        Self::ThreeColumns,
+        Self::FourColumns,
         Self::MainAndSidebar,
     ];
 
@@ -59,6 +68,7 @@ impl Template {
             Self::Auto => "Auto grid",
             Self::TwoColumns => "Two columns",
             Self::ThreeColumns => "Three columns",
+            Self::FourColumns => "Four columns",
             Self::MainAndSidebar => "Main panel + side stack",
         }
     }
@@ -72,6 +82,7 @@ impl Template {
             }
             Self::TwoColumns | Self::MainAndSidebar => count.min(2),
             Self::ThreeColumns => count.min(3),
+            Self::FourColumns => count.min(4),
         }
     }
 }
@@ -265,11 +276,17 @@ impl Arrange {
         if self.draft.panels.is_empty() {
             return;
         }
-        if let Some(source) = self.picked.take() {
-            self.draft.panels.swap(source, self.cursor);
+        if let Some(source) = self.picked {
+            self.swap_slots(source, self.cursor);
         } else {
             self.picked = Some(self.cursor);
         }
+    }
+
+    pub(super) fn swap_slots(&mut self, source: usize, destination: usize) {
+        self.draft.panels.swap(source, destination);
+        self.cursor = destination;
+        self.picked = None;
     }
 
     pub fn cancel_placement(&mut self) -> bool {

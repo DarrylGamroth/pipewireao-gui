@@ -302,11 +302,11 @@ pub fn key(app: &mut App, key: KeyCode) {
             }
         }
         KeyCode::Char('t') => {
-            let index = Template::ALL
+            let next = Template::GRIDS
                 .iter()
                 .position(|template| *template == editor.draft().template)
-                .unwrap_or(0);
-            editor.set_template(Template::ALL[(index + 1) % Template::ALL.len()]);
+                .map_or(0, |index| (index + 1) % Template::GRIDS.len());
+            editor.set_template(Template::GRIDS[next]);
         }
         KeyCode::Char('j') => {
             state.catalog_cursor = (state.catalog_cursor + 1).min(catalog.len().saturating_sub(1))

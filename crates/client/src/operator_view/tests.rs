@@ -1139,7 +1139,7 @@ fn parses_multi_corrector_pyramid_and_stage_presentation_example() {
         limits(),
     )
     .unwrap();
-    assert_eq!(document.views().len(), 4);
+    assert_eq!(document.views().len(), 5);
     assert!(document.requires_instrument());
     let OperatorViewSpec::TimeSeries(stage) = &document.views()[2] else {
         panic!()
@@ -1153,6 +1153,15 @@ fn parses_multi_corrector_pyramid_and_stage_presentation_example() {
         [0, 1]
     );
     assert_eq!(stage.xy_axes.as_ref().unwrap().x_units, "m OPD");
+    let OperatorViewSpec::TimeSeries(history) = &document.views()[3] else {
+        panic!("coefficient history")
+    };
+    assert_eq!(history.units, stage.units);
+    assert_eq!(history.expected_schema, stage.expected_schema);
+    assert_eq!(history.source, stage.source);
+    assert_eq!(history.channels, stage.channels);
+    assert!(history.xy_axes.is_none());
+    assert!(!history.egui.as_ref().unwrap().open_on_start);
 }
 
 #[test]

@@ -24,6 +24,27 @@ pub enum WfsSamples {
     Pupils([f64; 4]),
 }
 
+/// RGB color for a zero-based pupil index in the published order.
+/// Shared by detector outlines, history traces and terminal pupil labels.
+pub fn pupil_color(index: usize) -> [u8; 3] {
+    let [r, g, b, _] = crate::view_panel::time_series::channel_color(index).to_array();
+    [r, g, b]
+}
+
+/// Each pupil's percentage of the complete observed total, in published order.
+/// Missing, negative, non-finite, overflowing or zero totals have no percentages.
+pub fn pupil_flux_percentages(values: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let values = values?;
+    if !values
+        .iter()
+        .all(|value| value.is_finite() && *value >= 0.0)
+    {
+        return None;
+    }
+    let total: f64 = values.iter().sum();
+    (total.is_finite() && total > 0.0).then(|| values.map(|value| value / total * 100.0))
+}
+
 enum Products {
     ShackHartmann(NativeShackHartmannLayout, Box<NativeShackHartmannProducts>),
     Pyramid(NativePyramidLayout, NativePyramidFlux),
@@ -220,6 +241,33 @@ impl WfsReadout {
                 super::pyramid::native::decode_flux(frame, &product.expected_schema)
                     .map(WfsSamples::Pupils)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pupil_flux_percentages;
+
+    #[test]
+    fn pupil_percentages_require_a_complete_positive_total() {
+        assert_eq!(
+            pupil_flux_percentages(Some([1., 2., 3., 4.])),
+            Some([10., 20., 30., 40.])
+        );
+        assert_eq!(
+            pupil_flux_percentages(Some([0., 0., 0., 1.])),
+            Some([0., 0., 0., 100.])
+        );
+        for values in [
+            None,
+            Some([0.; 4]),
+            Some([f64::NAN, 1., 2., 3.]),
+            Some([f64::INFINITY; 4]),
+            Some([-1., 2., 3., 4.]),
+            Some([f64::MAX; 4]),
+        ] {
+            assert_eq!(pupil_flux_percentages(values), None);
         }
     }
 }

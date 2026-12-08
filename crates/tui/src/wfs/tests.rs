@@ -346,11 +346,51 @@ fn pupils_keep_owner_order_and_reject_corrupted_flux() {
     let screen = render(&mut wfs, model.snapshot());
     assert!(screen.contains("Flux (ADU per exposure)"));
     assert!(screen.find("700").unwrap() < screen.find("200").unwrap());
+    for share in ["0.8%", "53.4%", "15.3%", "30.5%"] {
+        assert!(screen.contains(share), "missing {share}: {screen}");
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    let rendered = terminal
+        .draw(|frame| {
+            wfs.draw_panel(
+                frame,
+                frame.area(),
+                wfs.selected(),
+                model.snapshot(),
+                &mut MouseTargets::default(),
+                Default::default(),
+            );
+        })
+        .unwrap();
+    for index in 0..4 {
+        let [r, g, b] = pupil_color(index);
+        assert!(
+            rendered
+                .buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == (index + 1).to_string()
+                    && cell.fg == Color::Rgb(r, g, b))
+        );
+    }
 
     flux.sample_revision += 1;
     flux.header.as_mut().unwrap().corrupted = true;
+    model.reduce_event(sample(flux.clone()));
+    let screen = render(&mut wfs, model.snapshot());
+    assert!(!screen.contains("700"));
+    assert!(!screen.contains('%'));
+
+    flux.sample_revision += 1;
+    flux.header.as_mut().unwrap().corrupted = false;
+    flux.bytes = Arc::new(SampleBytes::new(vec![0; 32]));
     model.reduce_event(sample(flux));
-    assert!(!render(&mut wfs, model.snapshot()).contains("700"));
+    let screen = render(&mut wfs, model.snapshot());
+    assert!(screen.contains("Flux (ADU per exposure)"));
+    assert!(!screen.contains('%'));
+    assert!(screen.contains('—'));
+    assert!(!screen.contains("Geometry only"));
     wfs.configure(None);
     assert!(!wfs.has_sensors());
 }
