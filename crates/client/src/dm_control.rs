@@ -63,6 +63,31 @@ impl Basis {
         (label, settings.is_some_and(|settings| settings.collapsed))
     }
 
+    /// Use the owner's full coefficient range so the display scale stays stable during edits.
+    pub fn coefficient_unit(&self) -> crate::units::DisplayUnit<'_> {
+        crate::units::DisplayUnit::for_range(&self.units, self.coefficient_limit.into())
+    }
+
+    pub fn coefficient_label(&self, name: &str) -> String {
+        let unit = self.coefficient_unit();
+        if unit.label().is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ({})", unit.label())
+        }
+    }
+
+    pub fn settings_title(
+        &self,
+        presentation: &[crate::operator_view::instrument::ModalBasisPresentation],
+    ) -> String {
+        let (name, _) = self.display(presentation);
+        match self.definition {
+            BasisDefinition::Fourier(_) => name.to_owned(),
+            _ => self.coefficient_label(name),
+        }
+    }
+
     fn prepare(&self, count: usize, units: &str) -> Result<Vec<ShapeMode>, String> {
         let text = |s: &str, max| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
         let id = self.id.as_bytes();

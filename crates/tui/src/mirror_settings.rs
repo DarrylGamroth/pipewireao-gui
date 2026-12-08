@@ -1,7 +1,9 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::NodeIdentity,
-    dm_control::{BasisDefinition, BasisEdit, ShapeControl, ShapeEdit},
+    dm_control::{
+        Basis, BasisDefinition, BasisEdit, FourierControlBinding, ShapeControl, ShapeEdit,
+    },
     rtc::RtcSnapshot,
     units::DisplayUnit,
     view_panel::{
@@ -178,7 +180,7 @@ impl Settings {
         let mut sections = Vec::new();
         if let Some(control) = view.dm_control_state().filter(|_| shape_control) {
             for (index, basis) in control.binding().bases.iter().enumerate() {
-                let (label, _) = basis.display(control.basis_presentation());
+                let label = basis.settings_title(control.basis_presentation());
                 sections.push((Group::Basis(index), label, shape_rows(control, index)));
             }
             let actuator = view.selected_dm_actuator().unwrap_or_default();
@@ -187,7 +189,7 @@ impl Settings {
             let unit = offset_display_unit(control, range.as_ref());
             sections.push((
                 Group::ManualOffsets,
-                "Manual actuator offsets",
+                "Manual actuator offsets".into(),
                 vec![
                     Row::new(Field::Actuator, "Actuator", (actuator + 1).to_string()),
                     Row::new(
@@ -205,7 +207,7 @@ impl Settings {
         }
         sections.push((
             Group::Display,
-            "Display",
+            "Display".into(),
             vec![
                 Row::toggle(
                     Field::RemovePiston,
@@ -244,7 +246,7 @@ impl Settings {
                     .editable(range == ColourRange::Custom),
             );
         }
-        sections.push((Group::ColourScale, "Colour scale", scale));
+        sections.push((Group::ColourScale, "Colour scale".into(), scale));
 
         let product = map.presentation.values;
         let metadata = view.native_dm_sample(product).map_or_else(
@@ -257,7 +259,7 @@ impl Settings {
                     .collect()
             },
         );
-        sections.push((Group::Metadata, "Metadata", metadata));
+        sections.push((Group::Metadata, "Metadata".into(), metadata));
 
         let mut details = vec![read_only("View ID", view.id().into())];
         if let Some(source) = view.dm_product_source_binding(product) {
@@ -266,14 +268,14 @@ impl Settings {
                 read_only("Media name", source.media_name.clone()),
             ]);
         }
-        sections.push((Group::Details, "Details", details));
+        sections.push((Group::Details, "Details".into(), details));
         let mut result = Vec::new();
         let mut shape = Section::new(Group::ShapeContributions, SHAPE_CONTRIBUTIONS, Vec::new());
         for (group, title, rows) in sections {
             let title = if group == Group::Metadata && shape_control {
                 format!("{title} · {OBSERVED_OFFSET_LABEL}")
             } else {
-                title.to_owned()
+                title
             };
             let branch = Section::new(group, title, rows);
             if matches!(group, Group::Basis(_) | Group::ManualOffsets) {
@@ -306,7 +308,7 @@ impl Settings {
             Some(Action::Activate(row, key)) if row.field == Field::Range => {
                 map.cycle_range(view, shape_control, key != KeyCode::Left);
             }
-            Some(Action::Activate(row, KeyCode::Enter)) => {
+            Some(Action::Activate(mut row, KeyCode::Enter)) => {
                 let token = match row.field {
                     Field::Roles => {
                         map.presentation.show_correction_roles ^= true;
@@ -341,8 +343,10 @@ impl Settings {
                             .factor(),
                             Field::Mode(index, _) | Field::Amplitude(index) => {
                                 let basis = &control.binding().bases[index];
-                                DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into())
-                                    .factor()
+                                if matches!(row.field, Field::Mode(..)) {
+                                    row.label = basis.coefficient_label(&row.label);
+                                }
+                                basis.coefficient_unit().factor()
                             }
                             _ => 1.0,
                         };
@@ -358,7 +362,9 @@ impl Settings {
             Some(Action::Apply(edit)) => {
                 let text = edit.text.text().trim();
                 let result = match &edit.token {
-                    EditToken::DisplayFactor(factor) => map.set_display_limit(text, *factor),
+                    EditToken::DisplayFactor(factor) => {
+                        map.set_display_limit(text, *factor).map_err(String::from)
+                    }
                     EditToken::Actuator => view
                         .dm_control_state()
                         .and_then(|control| {
@@ -366,7 +372,7 @@ impl Settings {
                             (index < control.manual().len()).then_some(index)
                         })
                         .map(|index| view.select_dm_actuator(index))
-                        .ok_or("Enter a valid actuator number"),
+                        .ok_or_else(|| "Enter a valid actuator number".into()),
                     EditToken::OffsetReadback {
                         source,
                         observed,
@@ -384,7 +390,7 @@ impl Settings {
                         apply(view, rtc, session_matches, edit.field, text, *factor)
                     }
                     EditToken::OffsetReadback { .. } => {
-                        Err("The observed offset changed. Select the setting again")
+                        Err("The observed offset changed. Select the setting again".into())
                     }
                 };
                 if let Err(error) = result {
@@ -462,27 +468,27 @@ fn offset_display_unit<'a>(
 
 fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
     let basis = &control.binding().bases[index];
-    let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
+    let unit = basis.coefficient_unit();
     if let Some(contribution) = control.fourier_contribution(index) {
         [
             (
                 Field::XCycles(index),
-                "X cycles".into(),
+                FourierControlBinding::X_LABEL.into(),
                 contribution.frequency[0].to_string(),
             ),
             (
                 Field::YCycles(index),
-                "Y cycles".into(),
+                FourierControlBinding::Y_LABEL.into(),
                 contribution.frequency[1].to_string(),
             ),
             (
                 Field::Phase(index),
-                "Phase (°)".into(),
+                FourierControlBinding::PHASE_LABEL.into(),
                 contribution.phase_degrees.to_string(),
             ),
             (
                 Field::Amplitude(index),
-                format!("Amplitude ({})", unit.label()),
+                basis.coefficient_label(FourierControlBinding::AMPLITUDE_LABEL),
                 unit.format_f32(contribution.amplitude),
             ),
         ]
@@ -497,7 +503,7 @@ fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
             .map(|(mode, (shape, value))| {
                 Row::new(
                     Field::Mode(index, mode),
-                    format!("{} ({})", shape.name, unit.label()),
+                    shape.name.as_str(),
                     unit.format_f32(*value),
                 )
             })
@@ -514,7 +520,7 @@ fn apply(
     field: Field,
     text: &str,
     factor: f64,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let control = view.dm_control_state().ok_or("Shape control unavailable")?;
     let number = || {
         let value = if factor == 1.0 {
@@ -533,7 +539,7 @@ fn apply(
             if index != view.selected_dm_actuator().unwrap_or_default()
                 || index >= control.manual().len()
             {
-                return Err("Select an actuator available for manual offsets");
+                return Err("Select an actuator available for manual offsets".into());
             }
             let value = number()?;
             if !control.binding().controls_actuator(index)
@@ -541,7 +547,7 @@ fn apply(
                     .dm_actuator_range(index)
                     .is_some_and(|range| range.contains(&value))
             {
-                return Err("Offset is outside the actuator limits");
+                return Err("Offset is outside the actuator limits".into());
             }
             view.edit_dm_control(rtc, session_matches, |edit| {
                 assign(&mut edit.manual[index], value)
@@ -551,7 +557,7 @@ fn apply(
             let invalid = "Enter a supported cycle count";
             let cycles = text.trim().parse().map_err(|_| invalid)?;
             let BasisDefinition::Fourier(basis) = &control.binding().bases[index].definition else {
-                return Err(invalid);
+                return Err(invalid.into());
             };
             let [x, y] = control
                 .fourier_contribution(index)
@@ -574,10 +580,7 @@ fn apply(
             });
         }
         Field::Mode(index, mode) => {
-            let value = number()?;
-            if value.abs() > control.binding().bases[index].coefficient_limit {
-                return Err("Coefficient is outside the basis limits");
-            }
+            let value = coefficient(number()?, &control.binding().bases[index])?;
             view.edit_dm_control(rtc, session_matches, |mut edit| {
                 match edit.bases_mut().nth(index) {
                     Some(BasisEdit::Modes { coefficients, .. }) => {
@@ -588,17 +591,16 @@ fn apply(
             });
         }
         Field::Phase(index) | Field::Amplitude(index) => {
-            let value = number()?;
             let phase = matches!(field, Field::Phase(_));
-            let range = if phase {
-                -180.0..=180.0
+            let value = if phase {
+                let value = number()?;
+                if !(-180.0..=180.0).contains(&value) {
+                    return Err("Value is outside the allowed range".into());
+                }
+                value
             } else {
-                let limit = control.binding().bases[index].coefficient_limit;
-                -limit..=limit
+                coefficient(number()?, &control.binding().bases[index])?
             };
-            if !range.contains(&value) {
-                return Err("Value is outside the allowed range");
-            }
             view.edit_dm_control(rtc, session_matches, |edit| {
                 assign_fourier(edit, index, |contribution| {
                     let target = if phase {
@@ -620,6 +622,21 @@ fn apply(
         | Field::ReadOnly(_) => unreachable!("Only shape settings enter this editor"),
     }
     Ok(())
+}
+
+fn coefficient(value: f32, basis: &Basis) -> Result<f32, String> {
+    let limit = basis.coefficient_limit;
+    if value.abs() <= limit {
+        return Ok(value);
+    }
+    let unit = basis.coefficient_unit();
+    let lower = unit.format_f32(-limit);
+    let upper = unit.format_f32(limit);
+    Err(
+        format!("Enter a value from {lower} to {upper} {}", unit.label())
+            .trim_end()
+            .to_owned(),
+    )
 }
 
 fn assign_fourier(

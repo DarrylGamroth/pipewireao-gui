@@ -84,6 +84,11 @@ scale**, Enter on **Range** cycles through **Auto**, **Mirror limits** when
 available, and **Custom**. Select **Display limit** to enter a custom limit. These settings
 affect only the display and are kept separately for each DM panel.
 
+In **Shape contributions**, the GUI and TUI show the unit once for each modal
+basis. For example, under **Zernike (nm OPD)**, entering `10` for **Tip** means
+10 nm of OPD. Fourier labels **Amplitude** separately because its other controls
+specify cycles and phase.
+
 Open **Metadata** for the latest observed sample. Shape control shows
 **Observed offset** metadata from RTC readback. **Details** shows the
 configured node and media names, including when sample data is unavailable.

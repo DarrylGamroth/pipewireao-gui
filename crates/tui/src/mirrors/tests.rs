@@ -1072,10 +1072,28 @@ fn shape_editors_display_metric_values_and_submit_native_metres() {
         ..Default::default()
     };
     let original = [8e-7, 0.0, 0.0];
-    for (label, unchanged, invalid, replacement) in [
-        ("Offset (µm OPD)", "0.8", "3", "1.2"),
-        ("Piston (nm OPD)", "0", "51", "5"),
-        ("Amplitude (nm OPD)", "0", "51", "5"),
+    for (label, unchanged, invalid, replacement, error) in [
+        (
+            "Offset (µm OPD)",
+            "0.8",
+            "3",
+            "1.2",
+            "Offset is outside the actuator limits",
+        ),
+        (
+            "Piston (nm OPD)",
+            "0",
+            "51",
+            "5",
+            "Enter a value from -50 to 50 nm OPD",
+        ),
+        (
+            "Amplitude (nm OPD)",
+            "0",
+            "51",
+            "5",
+            "Enter a value from -50 to 50 nm OPD",
+        ),
     ] {
         let (mut mirrors, mut model, source) =
             shape_fixture_in_units("m OPD", REQUESTED_PDM_COMMAND_V1, 2e-6, 5e-8);
@@ -1085,13 +1103,42 @@ fn shape_editors_display_metric_values_and_submit_native_metres() {
         apply_intents(&mut mirrors, &mut model, true);
         mirrors.views[0].update_dm_control_at(&rtc, 0.0);
 
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut render = |mirrors: &mut Mirrors| {
+            let (settings, view, display) = mirrors.settings_parts().unwrap();
+            terminal
+                .draw(|frame| {
+                    settings.draw(frame, frame.area(), view, &rtc, true, display);
+                })
+                .unwrap()
+                .buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let screen = render(&mut mirrors);
+        for text in [
+            "Sampled (nm OPD)",
+            "Piston ",
+            "Fourier",
+            "X cycles",
+            "Y cycles",
+            "Phase (°)",
+            "Amplitude (nm OPD)",
+        ] {
+            assert!(screen.contains(text), "Missing {text}");
+        }
+        assert!(!screen.contains("Piston ("));
+        assert!(!screen.contains("Fourier ("));
+
         let send = |mirrors: &mut Mirrors, keys: Vec<KeyCode>| {
             let (settings, view, display) = mirrors.settings_parts().unwrap();
             for key in keys {
                 settings.key(key, view, &rtc, true, display);
             }
         };
-        let edit = |mirrors: &mut Mirrors, value: &str| {
+        let mut edit = |mirrors: &mut Mirrors, value: &str| {
             send(
                 mirrors,
                 std::iter::once(KeyCode::Char('/'))
@@ -1100,10 +1147,7 @@ fn shape_editors_display_metric_values_and_submit_native_metres() {
                     .chain([KeyCode::Enter, KeyCode::Enter])
                     .collect(),
             );
-            assert!(
-                mirrors.settings.as_ref().unwrap().input_mode().is_some(),
-                "{label}"
-            );
+            assert!(render(mirrors).contains(&format!("{label}  {unchanged}")));
             send(
                 mirrors,
                 value
@@ -1112,6 +1156,7 @@ fn shape_editors_display_metric_values_and_submit_native_metres() {
                     .chain([KeyCode::Enter])
                     .collect(),
             );
+            render(mirrors)
         };
         edit(&mut mirrors, unchanged);
         assert_eq!(
@@ -1123,7 +1168,7 @@ fn shape_editors_display_metric_values_and_submit_native_metres() {
                 .take_dm_control_action(&rtc, true, 0.1)
                 .is_none()
         );
-        edit(&mut mirrors, invalid);
+        assert!(edit(&mut mirrors, invalid).contains(error));
         assert!(
             mirrors.views[0]
                 .take_dm_control_action(&rtc, true, 0.2)

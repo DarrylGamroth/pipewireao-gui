@@ -52,6 +52,11 @@ pub struct FourierControlBinding {
 }
 
 impl FourierControlBinding {
+    pub const X_LABEL: &str = "X cycles";
+    pub const Y_LABEL: &str = "Y cycles";
+    pub const PHASE_LABEL: &str = "Phase (°)";
+    pub const AMPLITUDE_LABEL: &str = "Amplitude";
+
     /// Select a declared pair for a new X value, retaining Y when supported.
     pub fn frequency_with_x(&self, x: i32, y: i32) -> Option<[i32; 2]> {
         self.frequencies

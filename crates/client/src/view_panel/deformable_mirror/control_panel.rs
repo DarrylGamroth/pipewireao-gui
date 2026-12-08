@@ -1,7 +1,7 @@
 //! Owner and preview engineering-offset controls.
 
 use super::{DeformableMirrorPanel, PanelContent, show_unavailable_content};
-use crate::units::DisplayUnit;
+use crate::{dm_control::FourierControlBinding, units::DisplayUnit};
 
 impl DeformableMirrorPanel {
     pub(in crate::view_panel) fn control_state(&self) -> Option<&crate::dm_control::ShapeControl> {
@@ -107,18 +107,10 @@ impl DeformableMirrorPanel {
                 let part = match area {
                     crate::view_panel::layout::PanelArea::Display => PanelContent::Display,
                     crate::view_panel::layout::PanelArea::Settings => {
-                        let matching_basis = control
-                            .binding()
-                            .bases
-                            .iter()
-                            .any(|basis| basis_matches(ui, basis))
-                            || crate::settings_search::matches_any(
-                                ui,
-                                control
-                                    .presentation
-                                    .iter()
-                                    .filter_map(|basis| basis.label.as_deref()),
-                            );
+                        let matching_basis =
+                            control.binding().bases.iter().any(|basis| {
+                                basis_matches(ui, basis, control.basis_presentation())
+                            });
                         self.control
                             .show_shape_contributions(ui, matching_basis, |ui| {
                                 show_live_editor(
@@ -220,26 +212,31 @@ impl DeformableMirrorPanel {
     }
 }
 
-fn basis_matches(ui: &egui::Ui, basis: &crate::dm_control::Basis) -> bool {
+fn basis_matches(
+    ui: &egui::Ui,
+    basis: &crate::dm_control::Basis,
+    presentation: &[crate::operator_view::instrument::ModalBasisPresentation],
+) -> bool {
     use crate::dm_control::BasisDefinition;
     crate::settings_search::query(ui).is_some_and(|query| {
         if query.is_empty() {
             return false;
         }
         let matches = |name: &str| crate::settings_search::matches(query, name);
-        let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
         matches(&basis.name)
+            || matches(&basis.settings_title(presentation))
             || match &basis.definition {
                 BasisDefinition::Zernike(binding) => binding
                     .modes
                     .iter()
-                    .any(|mode| matches(&format!("{} ({})", mode.name, unit.label()))),
+                    .any(|mode| matches(&basis.coefficient_label(&mode.name))),
                 BasisDefinition::Sampled { modes, .. } => modes
                     .iter()
-                    .any(|mode| matches(&format!("{} ({})", mode.name, unit.label()))),
+                    .any(|mode| matches(&basis.coefficient_label(&mode.name))),
                 BasisDefinition::Fourier(_) => {
                     matches(super::editor::FOURIER_SETTINGS)
-                        || matches(&format!("Amplitude ({})", unit.label()))
+                        || matches(FourierControlBinding::PHASE_LABEL)
+                        || matches(&basis.coefficient_label(FourierControlBinding::AMPLITUDE_LABEL))
                 }
             }
     })
@@ -272,16 +269,16 @@ fn show_live_editor(
                 let basis = match &contribution {
                     BasisEdit::Modes { basis, .. } | BasisEdit::Fourier { basis, .. } => *basis,
                 };
-                let (label, collapsed) = basis.display(&presentation);
+                let (_, collapsed) = basis.display(&presentation);
                 let limit = super::editor::coefficient_limit(basis.coefficient_limit, *coarse);
-                let unit = DisplayUnit::for_range(&basis.units, basis.coefficient_limit.into());
+                let unit = basis.coefficient_unit();
                 let category = if crate::settings_search::searching(ui) {
                     "modal-basis-search"
                 } else {
                     "modal-basis"
                 };
-                Section::new(label)
-                    .matching_child(basis_matches(ui, basis))
+                Section::new(&basis.settings_title(&presentation))
+                    .matching_child(basis_matches(ui, basis, &presentation))
                     .id_salt((category, view_id, &basis.id))
                     .default_open(!collapsed)
                     .show(ui, |ui| {
@@ -295,7 +292,7 @@ fn show_live_editor(
                                     for (mode, coefficient) in modes.iter().zip(coefficients) {
                                         edited |= super::editor::slider_row_in_display_units(
                                             ui,
-                                            &format!("{} ({})", mode.name, unit.label()),
+                                            &mode.name,
                                             coefficient,
                                             -limit..=limit,
                                             unit,
@@ -439,7 +436,13 @@ fn show_fourier_selector(
         .iter()
         .map(|pair| pair[0])
         .collect::<std::collections::BTreeSet<_>>();
-    cycle_slider(ui, "X cycles", &definition.axis_units, &mut x, &choices);
+    cycle_slider(
+        ui,
+        FourierControlBinding::X_LABEL,
+        &definition.axis_units,
+        &mut x,
+        &choices,
+    );
     if x != before[0] {
         // Commit an allowed pair together, retaining Y when the new X supports it.
         contribution.frequency = definition
@@ -455,22 +458,21 @@ fn show_fourier_selector(
         .collect::<std::collections::BTreeSet<_>>();
     cycle_slider(
         ui,
-        "Y cycles",
+        FourierControlBinding::Y_LABEL,
         &definition.axis_units,
         &mut contribution.frequency[1],
         &choices,
     );
     let mut edited = contribution.frequency != before;
-    edited |= super::editor::slider_row_with_suffix(
+    edited |= super::editor::slider_row(
         ui,
-        "Phase",
+        FourierControlBinding::PHASE_LABEL,
         &mut contribution.phase_degrees,
         -180.0..=180.0,
-        "°",
     );
     edited |= super::editor::slider_row_in_display_units(
         ui,
-        &format!("Amplitude ({})", unit.label()),
+        &basis.coefficient_label(FourierControlBinding::AMPLITUDE_LABEL),
         &mut contribution.amplitude,
         -limit..=limit,
         unit,
@@ -559,7 +561,7 @@ mod tests {
             *edit.coefficients_mut().next().unwrap().1 = before;
             false
         });
-        let label = "Owner Zernike (nm OPD)";
+        let label = "Owner Zernike";
         let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
         let position = numeric_position(&output, label);
         click_at(&context, &mut control, &snapshot, &mut actions, position);
@@ -635,7 +637,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(texts.contains(&"Shape contributions"));
-        assert!(!texts.contains(&"Owner Zernike (nm OPD)"));
+        assert!(!texts.contains(&"Owner Zernike"));
         assert!(!panel.presentation.show_shape_editor);
         assert_eq!(control.draft(), before);
         assert!(
@@ -1072,6 +1074,28 @@ mod tests {
         let before = control.draft().to_vec();
         let context = egui::Context::default();
         context.global_style_mut(|style| style.animation_time = 0.0);
+        for (query, expected) in [
+            ("Owner basis (nm OPD)", 0),
+            ("Owner Zernike (nm OPD)", 0),
+            ("Phase (°)", 1),
+            ("Amplitude (nm OPD)", 1),
+        ] {
+            let _ = context.run_test_ui(egui::RawInput::default(), |ui| {
+                let id = ui.make_persistent_id(("settings-search", "shape-filter"));
+                ui.data_mut(|data| data.insert_temp(id, query.to_owned()));
+                crate::settings_search::show(ui, "shape-filter", |ui| {
+                    let matching: Vec<_> = control
+                        .binding()
+                        .bases
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, basis)| basis_matches(ui, basis, control.basis_presentation()))
+                        .map(|(index, _)| index)
+                        .collect();
+                    assert_eq!(matching, [expected], "{query}");
+                });
+            });
+        }
         let mut actions = Vec::new();
         let output = frame(&context, &mut control, &snapshot, &mut actions, vec![]);
         let texts = output
@@ -1083,18 +1107,23 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for label in [
-            "Owner basis",
+            "Owner basis (nm OPD)",
             "Spatial modes",
-            "Owner Zernike (nm OPD)",
+            "Owner Zernike",
             "X cycles",
             "Y cycles",
-            "Phase",
+            "Phase (°)",
             "Amplitude (nm OPD)",
             "Manual actuator offsets",
         ] {
             assert!(texts.contains(&label), "missing shape control {label}");
         }
-        for obsolete in ["sin (1, 0)", "cos (1, 0)", "Shape family"] {
+        for obsolete in [
+            "Owner Zernike (nm OPD)",
+            "sin (1, 0)",
+            "cos (1, 0)",
+            "Shape family",
+        ] {
             assert!(!texts.contains(&obsolete));
         }
         click(
@@ -1318,9 +1347,9 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert!(texts.contains(&"Custom modes"));
-        assert!(!texts.contains(&"Owner basis"));
-        assert!(!texts.contains(&"Owner Zernike (nm OPD)"));
+        assert!(texts.contains(&"Custom modes (nm OPD)"));
+        assert!(!texts.contains(&"Owner basis (nm OPD)"));
+        assert!(!texts.contains(&"Owner Zernike"));
         assert_eq!(control.binding().bases[0].name, "Owner basis");
         assert_eq!(control.draft(), [0.01, 0.02]);
         assert!(actions.is_empty());
