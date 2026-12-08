@@ -194,6 +194,13 @@ preview. In egui you can also click
 the source and destination slots. Add or remove panels in the editor to
 choose what the layout shows. **Apply layout** commits the preview.
 
+When the instrument declares a preset, choose it in **Arrange layout…** to
+preview its panels. In the TUI press `l` and select the entry marked **Preset**.
+For GPI2, **Observing** pairs the pyramid detector with raw pupil flux history,
+the demanded woofer map with the demanded tweeter map, and the tip/tilt X–Y
+plot with Wavefront RMS. **Apply layout** switches to the preview. **Cancel**
+keeps the active layout. Presets and user-saved layouts can share a name.
+
 Use **Save named layout** to keep a copy, then **Load named layout** to bring
 it back into the preview. Apply the preview to change the current workspace.
 The desktop and browser save the applied dock placement and keep the usual
@@ -202,6 +209,11 @@ the same view configuration. Layouts refer to view and product IDs, so loading
 one skips panels unavailable in the current configuration.
 
 ## Operator-view configuration
+
+An optional `layout_preset` list defines instrument layouts. Each entry has a
+unique `name`, a `template` (`auto`, `two_columns`, `three_columns`, or
+`main_and_sidebar`), and a nonempty `views` list of distinct configured view
+IDs in reading order. A mirror ID selects its Demanded map.
 
 Load a view file from **File > Open view configuration…** or provide
 one at startup:

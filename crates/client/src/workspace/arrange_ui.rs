@@ -11,6 +11,7 @@ use super::{
 pub struct ArrangeUi {
     /// Catalog persisted by the host independently of dock geometry.
     pub saved: SavedLayouts,
+    presets: Vec<crate::operator_view::LayoutPreset>,
     editor: Option<Arrange>,
     name: String,
     notice: Option<String>,
@@ -27,6 +28,12 @@ impl ArrangeUi {
             saved,
             ..Self::default()
         }
+    }
+
+    /// Replace the instrument choices when loading a new view document.
+    pub fn set_presets(&mut self, presets: &[crate::operator_view::LayoutPreset]) {
+        self.presets = presets.to_vec();
+        self.editor = None;
     }
 
     /// Request an immediate host save after an explicit save or apply.
@@ -110,12 +117,26 @@ impl ArrangeUi {
             let mut help = ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false);
             if ui.button("Keyboard help").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) { help = !help; }
             if help {
-                ui.label("Use Tab or Shift+Tab to move between the template, slots and named layout controls. In the slots, use arrows to select a panel and Enter or Space to pick or place it.");
+                ui.label("Use Tab or Shift+Tab to move between presets, templates, slots and named layouts. In the slots, use arrows to select a panel and Enter or Space to pick or place it.");
                 ui.label("Escape cancels a pick. Apply layout uses the draft. Cancel returns to the workspace.");
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { help = false; }
             }
             ui.data_mut(|d| d.insert_temp(help_id, help));
             egui::ScrollArea::vertical().max_height(body_height).show(ui, |ui| {
+                if !self.presets.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Preset");
+                        for preset in &self.presets {
+                            let available = preset.views.iter().all(|id| choices.iter().any(|(tab, _)| matches!(tab, PanelTab::View(view) if view == id)));
+                            if ui.add_enabled(available, egui::Button::new(&preset.name)).clicked() {
+                                editor.set_layout(preset.layout());
+                                self.name.clear();
+                                self.notice = None;
+                                self.focus_slots = true;
+                            }
+                        }
+                    });
+                }
                 ui.label("Choose a template, then pick a panel and place it in another slot to swap.");
                 ui.label("Arrow keys select a slot · Enter or Space picks / places · Escape cancels a pick");
                 ui.horizontal_wrapped(|ui| {
@@ -327,6 +348,41 @@ mod tests {
         ];
         let workspace = TileWorkspace::with_visibility(&choices, &[], |_| true);
         (workspace, choices)
+    }
+
+    #[test]
+    fn instrument_preset_is_a_preview_until_applied() {
+        let (mut tiles, mut choices) = fixture();
+        let panel = PanelTab::View("detector".into());
+        tiles.register(panel.clone());
+        choices.push((panel, "Detector".into()));
+        let preset = crate::operator_view::LayoutPreset {
+            name: "Observing".into(),
+            template: Template::TwoColumns,
+            views: vec!["detector".into()],
+        };
+        let expected = preset.layout();
+        let original = tiles.arrange_layout();
+        let mut state = ArrangeUi::default();
+        state.saved.current = Some(original.clone());
+        state.set_presets(&[preset]);
+        state.open(&tiles, &choices);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1000.0, 800.0))
+            .build_ui_state(
+                |ui, state| {
+                    state.show(ui.ctx(), &choices);
+                },
+                state,
+            );
+        harness.run_steps(3);
+        harness.get_by_label("Observing").click();
+        harness.run();
+        assert_eq!(harness.state().editor.as_ref().unwrap().draft(), &expected);
+        assert_eq!(harness.state().saved.current.as_ref(), Some(&original));
+        harness.get_by_label("Apply layout").click();
+        harness.run();
+        assert_eq!(harness.state().saved.current.as_ref(), Some(&expected));
     }
 
     #[test]

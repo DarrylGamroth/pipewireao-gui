@@ -11,7 +11,7 @@ mod validation;
 
 pub use model::{
     BinaryIndicator, ComponentStatusView, ConfigLimits, CorrectionLoopBinding,
-    DeformableMirrorActuatorMapView, DeformableMirrorEguiPresentation, GroupSpec,
+    DeformableMirrorActuatorMapView, DeformableMirrorEguiPresentation, GroupSpec, LayoutPreset,
     MAX_NODE_PROPERTIES, MAX_SESSION_GRAPHS, NativeDeformableMirrorClearAperture,
     NativeDeformableMirrorDemand, NativeDeformableMirrorFeedback,
     NativeDeformableMirrorFeedbackProduct, NativeDeformableMirrorLimiter,

@@ -20,7 +20,7 @@ def slots(page):
 
 
 def arranged_layout(page, url, attach):
-    Fixture(page, config=PIXELS)
+    Fixture(page, config=PIXELS + "\nlayout_preset: [{name: Observing, template: two_columns, views: [pixels]}]\n")
     attach(page, url)
     click(page, "Arrange layout…", side="tree", settled=True)
     click(page, "Two columns")
@@ -59,6 +59,26 @@ def arranged_layout(page, url, attach):
         "key => JSON.parse(localStorage.getItem(key))?.current", arg=STORAGE_KEY
     ).json_value()
     assert restored == named, restored
+    click(page, "Arrange layout…", side="tree", settled=True)
+    click(page, "Observing")
+    text_at(page, "1. Fixture pixels")
+    click(page, "Cancel")
+    assert page.evaluate("key => JSON.parse(localStorage.getItem(key)).current", STORAGE_KEY) == named
+    click(page, "Arrange layout…", side="tree", settled=True)
+    click(page, "Observing")
+    click(page, "Apply layout")
+    applied = page.wait_for_function(
+        "key => { const v = JSON.parse(localStorage.getItem(key)).current; return v.panels.length === 1 && v; }",
+        arg=STORAGE_KEY,
+    ).json_value()
+    assert applied == {"template": "TwoColumns", "panels": [{"Tab": {"View": "pixels"}}]}
+    attach(page, url)
+    click(page, "Arrange layout…", side="tree", settled=True)
+    text_at(page, "1. Fixture pixels")
+    click(page, "Load named layout")
+    click(page, "Alignment")
+    click(page, "Apply layout")
+    page.wait_for_function("key => {const v = JSON.parse(localStorage.getItem(key)); return JSON.stringify(v.current) === JSON.stringify(v.named.Alignment);}", arg=STORAGE_KEY)
     keyboard_arrange(page, after, restored)
     return {"panels": after, "template": restored["template"]}
 

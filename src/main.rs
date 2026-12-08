@@ -306,6 +306,7 @@ impl PipeWireAoApp {
             panel_preview: panel_preview && restore_layout,
         };
         app.set_panel_preview(panel_preview);
+        app.arrange_ui.set_presets(config.document.layout_presets());
         app.rtc_graph_controls_panel
             .set_parameter_bindings(config.document.parameters());
         let capabilities = pipewireao_gui::rtc::RtcCapabilities::NATIVE;
@@ -423,6 +424,8 @@ impl PipeWireAoApp {
                 self.rtc_graph_controls_panel
                     .set_parameter_bindings(config.document.parameters());
                 self.session_binding = config.document.session().cloned();
+                self.arrange_ui
+                    .set_presets(config.document.layout_presets());
                 self.view_document = config.document.clone();
                 self.instrument_generation = None;
                 self.queue_session_properties();

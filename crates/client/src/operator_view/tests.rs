@@ -11,6 +11,51 @@ fn limits() -> ConfigLimits {
 }
 
 #[test]
+fn layout_presets_resolve_ordered_views_and_reject_ambiguous_references() {
+    use crate::workspace::{
+        PanelTab,
+        arrange::{Layout, LayoutPanel, Template},
+    };
+    let document = r#"schema_version: 11
+view:
+  - {kind: ndarray, id: a, title: A, source: {node_name: detector, media_name: pixels}}
+  - {kind: ndarray, id: b, title: B, source: {node_name: camera, media_name: pixels}}
+"#;
+    assert!(
+        parse_and_validate(document, limits())
+            .unwrap()
+            .layout_presets()
+            .is_empty()
+    );
+    let preset = "{name: Observing, template: two_columns, views: [b, a]}";
+    let parse = |entries: &str| {
+        parse_and_validate(&format!("{document}layout_preset: [{entries}]"), limits())
+    };
+    let parsed = parse(preset).unwrap();
+    assert_eq!(
+        parsed.layout_presets()[0].layout(),
+        Layout {
+            template: Template::TwoColumns,
+            panels: ["b", "a"]
+                .map(|id| LayoutPanel::Tab(PanelTab::View(id.into())))
+                .into(),
+        }
+    );
+    for wrong in ["[]", "[b, x]", "[a, a]"] {
+        assert!(parse(&preset.replace("[b, a]", wrong)).is_err());
+    }
+    assert!(parse(&format!("{preset}, {preset}")).is_err());
+    let too_many = (0..=limits().max_views.get())
+        .map(|i| preset.replace("Observing", &format!("Preset {i}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(parse(&too_many).is_err());
+    assert!(parse(&preset.replace("Observing", "' '")).is_err());
+    assert!(parse(&preset.replace("Observing", "' Observing'")).is_err());
+    assert!(parse(&preset.replace("two_columns", "circular")).is_err());
+}
+
+#[test]
 fn measurement_defaults_are_typed_ordered_and_optional() {
     let source = r#"
 schema_version: 11

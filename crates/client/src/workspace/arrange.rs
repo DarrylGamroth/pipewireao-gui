@@ -36,9 +36,13 @@ impl LayoutPanel {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub enum Template {
     #[default]
+    #[serde(alias = "auto")]
     Auto,
+    #[serde(alias = "two_columns")]
     TwoColumns,
+    #[serde(alias = "three_columns")]
     ThreeColumns,
+    #[serde(alias = "main_and_sidebar")]
     MainAndSidebar,
 }
 
@@ -79,6 +83,19 @@ pub struct Layout {
     /// Configured panel identities, in reading order. The first panel is the main panel
     /// in the side-stack template.
     pub panels: Vec<LayoutPanel>,
+}
+
+impl crate::operator_view::LayoutPreset {
+    pub fn layout(&self) -> Layout {
+        Layout {
+            template: self.template,
+            panels: self
+                .views
+                .iter()
+                .map(|id| LayoutPanel::Tab(PanelTab::View(id.clone())))
+                .collect(),
+        }
+    }
 }
 
 impl Layout {

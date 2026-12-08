@@ -29,10 +29,15 @@ pub struct Arrangement {
     path: Option<PathBuf>,
     editor: Option<Arrange>,
     catalog_cursor: usize,
-    loading: Option<usize>,
+    loading: Option<LayoutPicker>,
     pub terminal_width: u16,
     name: Option<TextInput>,
     message: String,
+}
+
+struct LayoutPicker {
+    selected: usize,
+    choices: Vec<(String, PanelLayout)>,
 }
 
 impl Arrangement {
@@ -75,7 +80,7 @@ impl Arrangement {
             ("+", "Add available panel"),
             ("- / Del", "Remove selected panel"),
             ("s", "Save named layout"),
-            ("l", "Load named layout"),
+            ("l", "Load layout"),
             ("r", "Return to automatic layout"),
         ]
     }
@@ -206,31 +211,25 @@ pub fn begin(app: &mut App) {
 pub fn key(app: &mut App, key: KeyCode) {
     let catalog = layout_catalog(app);
     let state = &mut app.workspace.arrangement;
-    if let Some(selected) = state.loading.take() {
-        let names: Vec<_> = state.saved.named.keys().cloned().collect();
+    if let Some(mut picker) = state.loading.take() {
         match key {
-            KeyCode::Esc => {}
-            KeyCode::Up => state.loading = Some(selected.saturating_sub(1)),
-            KeyCode::Down => {
-                state.loading = Some((selected + 1).min(names.len().saturating_sub(1)))
-            }
+            KeyCode::Esc => return,
+            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Down => picker.selected = (picker.selected + 1).min(picker.choices.len() - 1),
             KeyCode::Enter => {
-                if let Some(mut layout) = names
-                    .get(selected)
-                    .and_then(|name| state.saved.named.get(name))
-                    .cloned()
-                {
-                    let original = layout.panels.len();
-                    layout.retain_available(|id| catalog.iter().any(|(key, _, _)| key == id));
-                    state.message = format!(
-                        "Loaded into preview; {} unavailable panels skipped. Enter applies",
-                        original - layout.panels.len()
-                    );
-                    state.editor.as_mut().unwrap().set_layout(layout);
-                }
+                let (_, mut layout) = picker.choices.swap_remove(picker.selected);
+                let original = layout.panels.len();
+                layout.retain_available(|id| catalog.iter().any(|(key, _, _)| key == id));
+                state.message = format!(
+                    "Loaded into preview; {} unavailable panels skipped. Enter applies",
+                    original - layout.panels.len()
+                );
+                state.editor.as_mut().unwrap().set_layout(layout);
+                return;
             }
-            _ => state.loading = Some(selected),
+            _ => {}
         }
+        state.loading = Some(picker);
         return;
     }
     if let Some(mut input) = state.name.take() {
@@ -324,10 +323,33 @@ pub fn key(app: &mut App, key: KeyCode) {
             if let Some(latest) = state.path.as_deref().and_then(|path| read(path).ok()) {
                 state.saved.named = latest.named;
             }
-            if state.saved.named.is_empty() {
-                state.message = "No named layouts saved".into();
+            let mut choices: Vec<_> = app
+                .mirrors
+                .document()
+                .into_iter()
+                .flat_map(|doc| doc.layout_presets())
+                .map(|preset| (format!("Preset · {}", preset.name), preset.layout()))
+                .filter(|(_, layout)| {
+                    layout
+                        .panels
+                        .iter()
+                        .all(|id| catalog.iter().any(|(key, _, _)| key == id))
+                })
+                .collect();
+            choices.extend(
+                state
+                    .saved
+                    .named
+                    .iter()
+                    .map(|(name, layout)| (format!("Saved · {name}"), layout.clone())),
+            );
+            if choices.is_empty() {
+                state.message = "No layouts available".into();
             } else {
-                state.loading = Some(0);
+                state.loading = Some(LayoutPicker {
+                    selected: 0,
+                    choices,
+                });
             }
         }
         KeyCode::Char('r') => {
@@ -414,11 +436,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         ]),
         controls,
     );
-    if let Some(selected) = state.loading {
-        let lines: Vec<_> = state
-            .saved
-            .named
-            .keys()
+    if let Some(picker) = &state.loading {
+        let selected = picker.selected;
+        let lines: Vec<_> = picker
+            .choices
+            .iter()
+            .map(|(name, _)| name)
             .enumerate()
             .map(|(index, name)| {
                 let line = Line::raw(format!(
@@ -435,7 +458,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         frame.render_widget(
             Paragraph::new(lines)
                 .scroll((selected.saturating_sub(1) as u16, 0))
-                .block(Block::bordered().title("Load named layout · [F1] Help · [Esc] Back")),
+                .block(Block::bordered().title("Load layout · [F1] Help · [Esc] Back")),
             inner,
         );
     } else if let Some(input) = &state.name {
@@ -510,6 +533,71 @@ mod tests {
         assert_eq!(state.current.unwrap().template, Template::ThreeColumns);
         assert_eq!(state.saved.named["Night shift"].panels, layout.panels);
     }
+    #[test]
+    fn observing_preset_previews_without_replacing_a_saved_layout_of_the_same_name() {
+        let config = format!(
+            "{}\nlayout_preset: [{{name: Observing, template: two_columns, views: [mean-slopes]}}]",
+            include_str!("../../../config/xy-plot.example.yaml")
+        );
+        let doc =
+            pipewireao_gui::operator_view::parse_and_validate(&config, crate::VIEW_LIMITS).unwrap();
+        let preset = doc.layout_presets()[0].layout();
+        let mut app = App::new(None, None);
+        app.measurements = crate::measurements::Measurements::new(Some(&doc));
+        app.mirrors = crate::mirrors::Mirrors::new(Some(doc));
+        let saved = PanelLayout {
+            template: Template::Auto,
+            panels: vec![LayoutPanel::RequestHistory],
+        };
+        begin(&mut app);
+        app.workspace
+            .arrangement
+            .saved
+            .save("Observing", &saved)
+            .unwrap();
+        key(&mut app, KeyCode::Char('l'));
+        key(&mut app, KeyCode::Down);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+        let screen: String = terminal
+            .draw(|frame| draw(frame, &app))
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Preset · Observing"));
+        assert!(screen.contains("▶ Saved · Observing"));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.workspace.arrangement.editor.as_ref().unwrap().draft(),
+            &saved
+        );
+        key(&mut app, KeyCode::Char('l'));
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(
+            app.workspace.arrangement.editor.as_ref().unwrap().draft(),
+            &saved
+        );
+        key(&mut app, KeyCode::Char('l'));
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.workspace.arrangement.editor.as_ref().unwrap().draft(),
+            &preset
+        );
+        key(&mut app, KeyCode::Esc);
+        assert!(app.workspace.arrangement.current.is_none());
+        begin(&mut app);
+        key(&mut app, KeyCode::Char('l'));
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.workspace.arrangement.current.as_ref(), Some(&preset));
+        assert_eq!(app.workspace.arrangement.saved.named["Observing"], saved);
+    }
+
     #[test]
     fn keyboard_preview_cancel_apply_save_and_restore() {
         use pipewireao_gui::workspace::PanelTab;

@@ -16,12 +16,11 @@ pub const MAX_SESSION_GRAPHS: usize = 16;
 /// Caller-selected finite limits for one candidate document.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfigLimits {
-    /// Maximum logical views, and independently maximum navigation groups and
-    /// overlay declarations, in one document.
+    /// Maximum count of views, groups, layout presets, or overlays, applied separately.
     pub max_views: NonZeroUsize,
     /// Maximum byte length of a logical identifier or an exact RTC graph name.
     pub max_identifier_bytes: NonZeroUsize,
-    /// Maximum byte length of a view or group title, or a session discovery label.
+    /// Maximum byte length of a title, layout preset name, or session discovery label.
     pub max_title_bytes: NonZeroUsize,
 }
 
@@ -34,6 +33,7 @@ pub struct OperatorViewDocument {
     session: Option<SessionBinding>,
     parameter: Box<[crate::artifact::ParameterBinding]>,
     group: Vec<GroupSpec>,
+    layout_preset: Vec<LayoutPreset>,
     overlay: Vec<OverlaySpec>,
     view: Vec<OperatorViewSpec>,
 }
@@ -45,6 +45,11 @@ impl OperatorViewDocument {
 
     pub fn colormaps(&self) -> &Arc<ColormapCatalog> {
         &self.colormaps
+    }
+
+    /// Instrument-authored layout previews, in declaration order.
+    pub fn layout_presets(&self) -> &[LayoutPreset] {
+        &self.layout_preset
     }
 
     /// Document schema version.
@@ -122,6 +127,15 @@ pub struct CorrectionLoopBinding {
     pub graph: String,
     /// Exact qualified scalar property, `node:property`.
     pub property: String,
+}
+
+/// A workspace preset refers to primary views by their stable configuration IDs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutPreset {
+    pub name: String,
+    pub template: crate::workspace::arrange::Template,
+    pub views: Vec<String>,
 }
 
 /// Scientist-defined GUI navigation group, with no transport or control role.
@@ -1036,6 +1050,8 @@ struct DocumentFields {
     parameter: Box<[crate::artifact::ParameterBinding]>,
     #[serde(default)]
     group: Vec<GroupSpec>,
+    #[serde(default)]
+    layout_preset: Vec<LayoutPreset>,
     #[serde(default)]
     overlay: Vec<OverlaySpec>,
     view: Vec<OperatorViewSpec>,

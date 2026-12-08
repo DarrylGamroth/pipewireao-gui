@@ -452,6 +452,34 @@ pub fn validate(document: &OperatorViewDocument, limits: ConfigLimits) -> Result
             }
         }
     }
+    let mut names = BTreeSet::new();
+    if document.layout_presets().len() > limits.max_views.get() {
+        return Err(ConfigError::Decode("Too many layout presets".into()));
+    }
+    for preset in document.layout_presets() {
+        validate_title(&preset.name, limits.max_title_bytes.get())?;
+        if preset.name.trim() != preset.name
+            || preset.name.chars().any(char::is_control)
+            || !names.insert(&preset.name)
+        {
+            return Err(ConfigError::Decode(format!(
+                "Invalid or duplicate layout preset name {:?}",
+                preset.name
+            )));
+        }
+        let mut panels = BTreeSet::new();
+        if preset.views.is_empty()
+            || preset
+                .views
+                .iter()
+                .any(|view| !ids.contains(view.as_str()) || !panels.insert(view))
+        {
+            return Err(ConfigError::Decode(format!(
+                "Layout preset {:?} requires distinct, declared views",
+                preset.name
+            )));
+        }
+    }
     Ok(())
 }
 

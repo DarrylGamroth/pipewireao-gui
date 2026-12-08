@@ -105,6 +105,7 @@ impl PipeWireAoApp {
             },
         )
         .expect("maintained review configuration");
+        self.arrange_ui.set_presets(document.layout_presets());
         self.view_groups = document.groups().to_vec();
         self.view_group_ids = document
             .views()

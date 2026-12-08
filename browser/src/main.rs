@@ -264,6 +264,11 @@ impl PipeWireAoApp {
                 .as_ref()
                 .map_or_else(Default::default, |document| document.colormaps().clone()),
         );
+        self.arrange_ui.set_presets(
+            document
+                .as_ref()
+                .map_or(&[], OperatorViewDocument::layout_presets),
+        );
         self.view_document = document;
         let previous = self.tiles_workspace.as_ref();
         let log_visible = previous.is_some_and(|tiles| tiles.visible(&PanelTab::EventLog));
