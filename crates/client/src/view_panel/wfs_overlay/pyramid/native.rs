@@ -27,6 +27,7 @@ pub(in crate::view_panel::wfs_overlay) struct NativePyramidData {
     source: Option<NodeIdentity>,
     last_pair: Option<PairIdentity>,
     pair: Option<PupilFlux>,
+    latest_flux: Option<[f64; 4]>,
 }
 
 impl NativePyramidData {
@@ -41,6 +42,7 @@ impl NativePyramidData {
             source: None,
             last_pair: None,
             pair: None,
+            latest_flux: None,
         }
     }
     pub(in crate::view_panel::wfs_overlay) fn update(
@@ -62,6 +64,7 @@ impl NativePyramidData {
         self.source = snapshot
             .resolve_ndarray_source(&self.binding.source)
             .and_then(|node| node.identity);
+        self.latest_flux = None;
         let decoded = (|| {
             if snapshot.connection_status != ConnectionStatus::Connected
                 || !snapshot.uses_ndarray_observation_group(view_id)
@@ -92,6 +95,12 @@ impl NativePyramidData {
                     return None;
                 }
             }
+            // The summary reports the latest owner measurement. Pixel hover
+            // still requires the detector and flux to share a Header.
+            self.latest_flux = snapshot
+                .ndarray_frame(source)
+                .filter(|frame| frame.source == source)
+                .and_then(|frame| decode_flux(frame, &self.binding.expected_schema));
             let group = snapshot.ndarray_observation_group(view_id)?;
             let [pixels, flux] = group.frames.as_slice() else {
                 return None;
@@ -196,6 +205,15 @@ impl NativePyramidData {
     ) -> Option<[f64; 4]> {
         self.values_at(frame, Instant::now())
     }
+    pub(in crate::view_panel::wfs_overlay) fn summary_values(
+        &self,
+        frame: &dyn ScalarFrame,
+    ) -> Option<[f64; 4]> {
+        if frame.node_identity() != self.detector || !self.compatible(frame) {
+            return None;
+        }
+        self.latest_flux.or_else(|| self.values(frame))
+    }
     fn values_at(&self, frame: &dyn ScalarFrame, now: Instant) -> Option<[f64; 4]> {
         let pair = self.pair.as_ref()?;
         (pair
@@ -263,6 +281,7 @@ impl NativePyramidData {
             kind: ObservationKind::NdArray,
         });
         self.pair = None;
+        self.latest_flux = None;
         self.source = None;
         self.detector = None;
     }

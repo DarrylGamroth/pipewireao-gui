@@ -349,7 +349,7 @@ pub(super) fn show_native_summary(
             )
         });
     show_readouts(ui, ("wfs-overlay-summary", id), readouts).on_hover_text(format!(
-        "Owner-published pupil flux in {units}, associated with this raw image."
+        "Latest owner-published pupil flux in {units}. Hover over a pupil for flux matched to the displayed exposure."
     ));
 }
 

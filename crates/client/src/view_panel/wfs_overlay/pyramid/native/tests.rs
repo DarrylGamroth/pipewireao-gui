@@ -408,6 +408,32 @@ fn native_pyramid_invalidations_replacement_and_hide_do_not_revive_old_pairs() {
 }
 
 #[test]
+fn native_pyramid_summary_uses_valid_flux_without_a_matching_exposure() {
+    let now = Instant::now();
+    let mut data = NativePyramidData::new(layout(), binding());
+    let mut snapshot = snapshot(7);
+    snapshot.ndarray_observation_groups.clear();
+    snapshot
+        .ndarray_frames
+        .get_mut(&source(2))
+        .unwrap()
+        .header
+        .as_mut()
+        .unwrap()
+        .sequence += 1;
+    data.update_at(&snapshot, "pwfs", Some(source(1)), now);
+    assert_eq!(
+        data.summary_values(pixels(&snapshot)),
+        Some([16_777_217., 0., 41., 700.])
+    );
+    assert!(data.values_at(pixels(&snapshot), now).is_none());
+
+    snapshot.observations[1].state = ObservationState::Stale;
+    data.update_at(&snapshot, "pwfs", Some(source(1)), now);
+    assert!(data.summary_values(pixels(&snapshot)).is_none());
+}
+
+#[test]
 fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels() {
     let context = egui::Context::default();
     let spec = OverlaySpec::PyramidWavefrontSensor(PyramidWavefrontSensorOverlay {
@@ -453,7 +479,9 @@ fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels(
             "missing {label}"
         );
     }
-    overlay.native_pyramid.as_mut().unwrap().pair = None;
+    let mut stale = snapshot.clone();
+    stale.observations[1].state = ObservationState::Stale;
+    overlay.update(&stale, "pwfs", Some(source(1)));
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
         overlay.show_summary(ui, pixels(&snapshot))
     });

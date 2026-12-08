@@ -445,7 +445,7 @@ impl WfsOverlay {
                 ui,
                 self.spec.id(),
                 layers,
-                native.values(frame),
+                native.summary_values(frame),
                 native.units(),
             );
             return;
