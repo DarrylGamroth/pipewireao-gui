@@ -278,9 +278,6 @@ impl PipeWireAoApp {
                 }
                 RtcPanelAction::Disconnect => self.disconnect_rtc(),
                 RtcPanelAction::ViewGraph => self.rtc_graph_pending = Some(true),
-                RtcPanelAction::OpenTransaction => {
-                    self.reveal_panel(super::workspace::PanelTab::RtcTransaction);
-                }
                 RtcPanelAction::Command(command) => self.submit_rtc_command(command),
                 RtcPanelAction::SetCorrectionLoop {
                     binding,

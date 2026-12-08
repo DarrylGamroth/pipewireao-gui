@@ -222,6 +222,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
     if app.settings_open() {
         let focused = app.settings_focused();
         mouse.settings = match app.page {
+            Page::Sessions => app.draw_session_settings(frame, sidebar),
             Page::Mirrors => {
                 let matches = app.graph_matches();
                 let rtc = app.rtc.snapshot_ref();
@@ -394,12 +395,25 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("←→", "Expand/Collapse"),
             ("h", "Hide"),
         ],
+        _ if app.choosing_session_property() => &[
+            ("←→ / Space", "Choose"),
+            ("Enter", "Apply"),
+            ("Esc", "Cancel"),
+        ],
         _ if app.editing_settings() => &[("Enter", "Apply"), ("Esc", "Cancel")],
+        _ if app.settings_focused() && app.page != Page::Mirrors => &[
+            ("↑↓", "Setting"),
+            ("←→", "Expand, collapse or change choice"),
+            ("Enter", "Edit"),
+            ("/", "Search"),
+            ("Esc", "Close"),
+        ],
         (_, Page::Sessions) => {
             loop_hints = vec![
                 ("↑↓", "Session"),
                 ("Enter", "Attach"),
                 ("i", "Request history"),
+                ("s", "Settings"),
             ];
             if app.can_reconnect() {
                 loop_hints.push(("C", "Reconnect"));
@@ -456,13 +470,6 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("v", "Correction roles"),
             ("c", "Sessions"),
             ("q", "Quit"),
-        ],
-        _ if app.settings_focused() => &[
-            ("↑↓", "Setting"),
-            ("←→", "Expand, collapse or change choice"),
-            ("Enter", "Edit"),
-            ("/", "Search"),
-            ("Esc", "Close"),
         ],
         (_, Page::Measurements) => &[
             ("←→", "Plot"),

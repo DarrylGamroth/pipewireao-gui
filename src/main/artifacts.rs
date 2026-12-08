@@ -35,7 +35,7 @@ struct StagedCatalogArtifact {
 }
 
 enum Pending {
-    List,
+    List(Option<u64>),
     Register {
         epoch: u64,
     },
@@ -142,7 +142,7 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn refresh_catalog(&mut self, after: Option<u64>) {
-        self.configuration_request("list", catalog_list_arguments(after), Pending::List);
+        self.configuration_request("list", catalog_list_arguments(after), Pending::List(after));
     }
     fn configuration_request(&mut self, op: &str, arguments: Value, pending: Pending) {
         let result = self
@@ -257,12 +257,8 @@ impl PipeWireAoApp {
     ) -> Result<(), String> {
         self.artifact_import.shared.status = "Configuration store connected.".into();
         match pending {
-            Some(Pending::List) => {
-                let page: CatalogPage = serde_json::from_value(value).map_err(|e| e.to_string())?;
-                if page.items.len() > 100 {
-                    return Err("Catalog page exceeds owner limit".into());
-                }
-                self.artifact_import.shared.catalog = page;
+            Some(Pending::List(after)) => {
+                self.artifact_import.shared.catalog = CatalogPage::decode(value, after)?;
             }
             Some(Pending::Register { epoch }) => {
                 let artifact: CatalogArtifact =

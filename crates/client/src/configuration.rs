@@ -22,6 +22,16 @@ impl CatalogArtifact {
             .and_then(Value::as_str)
             .unwrap_or(&self.id)
     }
+
+    /// Graph and parameter named in the owner manifest.
+    pub fn scope_label(&self) -> String {
+        let scope = &self.manifest["scope"];
+        format!(
+            "{} / {}",
+            scope["graph"].as_str().unwrap_or("—"),
+            scope["parameter"].as_str().unwrap_or("—"),
+        )
+    }
 }
 
 /// One bounded page of immutable catalog registrations.
@@ -29,6 +39,21 @@ impl CatalogArtifact {
 pub struct CatalogPage {
     pub items: Vec<CatalogArtifact>,
     pub next_after_sequence: Option<u64>,
+}
+
+impl CatalogPage {
+    /// Decode a bounded catalog reply and check that pagination advances.
+    pub fn decode(value: Value, after: Option<u64>) -> Result<Self, String> {
+        let page: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        if page.items.len() > 100
+            || page
+                .next_after_sequence
+                .is_some_and(|next| next <= after.unwrap_or(0))
+        {
+            return Err("Invalid catalog page".into());
+        }
+        Ok(page)
+    }
 }
 
 /// Request the first catalog page after sequence zero, or continue at the given cursor.

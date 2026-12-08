@@ -13,7 +13,7 @@ use tui_tree_widget::{Tree, TreeItem, TreeState};
 
 use crate::text_input::TextInput;
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 enum Item<G, F> {
     Section(G),
     Field(F),
@@ -24,6 +24,7 @@ pub struct Row<F> {
     pub label: String,
     pub value: String,
     pub editable: bool,
+    keywords: String,
 }
 
 impl<F> Row<F> {
@@ -33,6 +34,7 @@ impl<F> Row<F> {
             label: label.into(),
             value: value.into(),
             editable: true,
+            keywords: String::new(),
         }
     }
 
@@ -41,6 +43,16 @@ impl<F> Row<F> {
             editable: false,
             ..Self::new(field, label, value)
         }
+    }
+
+    pub fn editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
+        self
+    }
+
+    pub fn keywords(mut self, keywords: String) -> Self {
+        self.keywords = keywords;
+        self
     }
 
     pub fn toggle(field: F, label: impl Into<String>, value: bool) -> Self {
@@ -55,7 +67,7 @@ pub struct Section<G, F> {
     pub children: Vec<Self>,
 }
 
-impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash> Section<G, F> {
+impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash> Section<G, F> {
     pub fn new(id: G, title: impl Into<String>, rows: Vec<Row<F>>) -> Self {
         Self {
             id,
@@ -65,13 +77,21 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash> Section<G, F> {
         }
     }
 
+    pub fn push(&mut self, row: Row<F>) {
+        self.rows.push(row);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.children.is_empty()
+    }
+
     fn filter(&mut self, query: &str, parent: &str) -> bool {
         let title = format!("{parent} {}", self.title);
         self.rows
-            .retain(|row| matches(query, &format!("{title} {}", row.label)));
+            .retain(|row| matches(query, &format!("{title} {} {}", row.label, row.keywords)));
         self.children
             .retain_mut(|child| child.filter(query, &title));
-        !self.rows.is_empty() || !self.children.is_empty()
+        !self.is_empty()
     }
 
     fn visit_rows(
@@ -79,7 +99,7 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash> Section<G, F> {
         path: &mut Vec<Item<G, F>>,
         visit: &mut impl FnMut(&[Item<G, F>], &Row<F>),
     ) {
-        path.push(Item::Section(self.id));
+        path.push(Item::Section(self.id.clone()));
         for row in &self.rows {
             visit(path, row);
         }
@@ -111,7 +131,13 @@ pub struct Edit<F, T> {
     pub token: T,
     label: String,
     changed: bool,
+    mode: EditMode,
     pub text: TextInput,
+}
+
+enum EditMode {
+    Text(usize),
+    Choices(Vec<(String, String)>),
 }
 
 enum Input<F, T> {
@@ -132,7 +158,7 @@ pub struct Settings<G, F, T = ()> {
     error: Option<String>,
 }
 
-impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Default for Settings<G, F, T> {
+impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Default for Settings<G, F, T> {
     fn default() -> Self {
         Self {
             tree: TreeState::default(),
@@ -144,10 +170,19 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Default for Settings<G, F, T> 
     }
 }
 
-impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
+impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
     pub fn open(&mut self, path: impl IntoIterator<Item = G>) {
         self.tree
             .open(path.into_iter().map(Item::Section).collect());
+    }
+
+    pub fn section_open(&self, id: G) -> bool {
+        let tree = if self.query.is_empty() {
+            &self.tree
+        } else {
+            &self.search_tree
+        };
+        tree.opened().contains(&vec![Item::Section(id)])
     }
 
     pub fn entering_text(&self) -> bool {
@@ -190,7 +225,23 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
         true
     }
 
+    pub fn choosing(&self) -> bool {
+        matches!(&self.input, Some(Input::Edit(edit)) if matches!(edit.mode, EditMode::Choices(_)))
+    }
+
     pub fn begin_edit(&mut self, row: Row<F>, token: T) {
+        self.begin_text_edit(row, token, 160);
+    }
+
+    pub fn begin_text_edit(&mut self, row: Row<F>, token: T, limit: usize) {
+        self.edit_input(row, token, EditMode::Text(limit));
+    }
+
+    pub fn begin_choices(&mut self, row: Row<F>, token: T, choices: Vec<(String, String)>) {
+        self.edit_input(row, token, EditMode::Choices(choices));
+    }
+
+    fn edit_input(&mut self, row: Row<F>, token: T, mode: EditMode) {
         let mut text = TextInput::from(row.value);
         text.select_all();
         self.input = Some(Input::Edit(Edit {
@@ -198,6 +249,7 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
             label: row.label,
             token,
             changed: false,
+            mode,
             text,
         }));
     }
@@ -232,7 +284,7 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
                     self.search_tree.open(path[..depth].to_vec());
                 }
                 let mut path = path.to_vec();
-                path.push(Item::Field(row.field));
+                path.push(Item::Field(row.field.clone()));
                 if exact.is_none() && row.label.to_lowercase().contains(&self.query) {
                     exact = Some(path.clone());
                 }
@@ -265,7 +317,30 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
                     Input::Search(text) => {
                         text.key(key, 160);
                     }
-                    Input::Edit(edit) => edit.changed |= edit.text.key(key, 160),
+                    Input::Edit(edit) => match &edit.mode {
+                        EditMode::Text(limit) => edit.changed |= edit.text.key(key, *limit),
+                        EditMode::Choices(choices) => {
+                            if !choices.is_empty()
+                                && matches!(
+                                    key,
+                                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                                )
+                            {
+                                let index = choices
+                                    .iter()
+                                    .position(|(value, _)| value == edit.text.text());
+                                let next = match (index, key) {
+                                    (Some(index), KeyCode::Left) => {
+                                        (index + choices.len() - 1) % choices.len()
+                                    }
+                                    (Some(index), _) => (index + 1) % choices.len(),
+                                    (None, _) => 0,
+                                };
+                                edit.text = choices[next].0.clone().into();
+                                edit.changed = true;
+                            }
+                        }
+                    },
                 },
             }
             return None;
@@ -285,8 +360,8 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
                 self.tree().select_last();
             }
             KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
-                if let Some(Item::Field(field)) = self.tree().selected().last().copied() {
-                    if key != KeyCode::Enter && !is_choice(field) {
+                if let Some(Item::Field(field)) = self.tree().selected().last().cloned() {
+                    if key != KeyCode::Enter && !is_choice(field.clone()) {
                         if key == KeyCode::Left {
                             self.tree().key_left();
                         }
@@ -350,10 +425,19 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
             Some(Input::Search(text)) => {
                 text.draw(frame, search, "Search settings  ", Style::new())
             }
-            Some(Input::Edit(edit)) => {
-                edit.text
-                    .draw(frame, search, &format!("{}  ", edit.label), Style::new())
-            }
+            Some(Input::Edit(edit)) => match &edit.mode {
+                EditMode::Text(_) => {
+                    edit.text
+                        .draw(frame, search, &format!("{}  ", edit.label), Style::new())
+                }
+                EditMode::Choices(choices) => {
+                    let label = choices
+                        .iter()
+                        .find(|(value, _)| value == edit.text.text())
+                        .map_or("Unknown", |(_, label)| label.as_str());
+                    frame.render_widget(Line::raw(format!("{}  {label}", edit.label)), search);
+                }
+            },
             None => {
                 let prompt = if self.query.is_empty() {
                     "/ Search settings".to_owned()
@@ -379,7 +463,7 @@ impl<G: Copy + Eq + Hash, F: Copy + Eq + Hash, T> Settings<G, F, T> {
         if let Some(first) = items.first() {
             let tree = self.tree();
             if tree.selected().is_empty() {
-                tree.select(vec![*first.identifier()]);
+                tree.select(vec![first.identifier().clone()]);
             }
             frame.render_stateful_widget(
                 Tree::new(&items)

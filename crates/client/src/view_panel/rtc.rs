@@ -29,7 +29,6 @@ pub enum RtcPanelAction {
     Connect(String),
     Disconnect,
     ViewGraph,
-    OpenTransaction,
     Command(RtcCommand),
     SetCorrectionLoop {
         binding: CorrectionLoopBinding,
@@ -306,6 +305,7 @@ impl RtcPanel {
                             }
                             observations::show(ui, snapshot);
                             show_history(ui, snapshot);
+                            self.show_diagnostics(ui, snapshot, controls.as_deref(), actions);
                         }
                         PanelArea::Settings => {
                             if let Some(controls) = controls.as_deref_mut() {
@@ -315,23 +315,21 @@ impl RtcPanel {
                                     PanelContent::Settings,
                                     actions,
                                 );
-                                ui.separator();
                             }
-                            self.show_settings(ui, snapshot, controls.as_deref_mut(), actions);
                         }
                     });
             },
         );
     }
 
-    fn show_settings(
+    fn show_diagnostics(
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &RtcSnapshot,
-        controls: Option<&mut super::RtcGraphControlsPanel>,
+        controls: Option<&super::RtcGraphControlsPanel>,
         actions: &mut Vec<RtcPanelAction>,
     ) {
-        Section::new("Diagnostics").keywords("Property generation Parameter generation Connection generation Update status Execution groups Refresh groups Select group Observed state Start group Stop group")
+        Section::new("Diagnostics")
             .id_salt("rtc-session-diagnostics")
             .show(ui, |ui| {
                 show_settings_grid(ui, "rtc-session-diagnostics", |ui| {

@@ -133,8 +133,15 @@ End returns to the latest entries. Use **Export log…** or `e` and enter a
 destination path to save the retained history as text.
 
 Open **RTC > Session** for **Start**, **Stop**, **Reset**, and **Refresh**.
-Use Shift+S, Shift+T, Shift+R, or `s` respectively. The RTC's reported state
+Use Shift+S, Shift+T, Shift+R, or `f` respectively. The RTC's reported state
 determines which actions are available. `F1` lists the available actions.
+
+Press `s` in **RTC > Session** to open **Settings**. Under **Scalar
+properties**, choose a graph and expand its property groups, or press `/`
+to search. Enter opens the editor with the current value. For a Boolean or an
+enumeration, use the left and right arrows or Space to change the choice.
+Enter applies the edit after the client rechecks the current RTC value. Expand
+**Artifacts** to browse registrations and their graph and parameter.
 
 Open **RTC > Transaction** to stage scalar values and artifacts. Use the
 left and right arrows to select a graph. In the last row, choose **Select target**

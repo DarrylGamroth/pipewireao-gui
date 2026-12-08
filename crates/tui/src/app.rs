@@ -1,4 +1,7 @@
+mod session_settings;
 mod transaction;
+
+use session_settings::SessionSettings;
 
 pub use transaction::{
     ArtifactImportView, ArtifactPicker, Transaction, TransactionInput, TransactionRow, value_text,
@@ -127,6 +130,7 @@ pub struct App {
     pub page: Page,
     pub workspace: crate::workspace::Workspace,
     settings_focus: bool,
+    session_settings: Option<SessionSettings>,
     pub shortcut_help: Option<usize>,
     pub status: String,
     pub target: Option<Target>,
@@ -176,6 +180,7 @@ impl App {
             page: Page::default(),
             workspace: crate::workspace::Workspace::default(),
             settings_focus: false,
+            session_settings: None,
             shortcut_help: None,
             status: String::new(),
             target,
@@ -216,6 +221,9 @@ impl App {
         self.workspace.clear_retained_tiles();
         if self.page != page {
             self.settings_focus = false;
+        }
+        if page != Page::Sessions {
+            self.session_settings = None;
         }
         if page != Page::Mirrors {
             self.mirrors.close_settings();
@@ -381,6 +389,7 @@ impl App {
         if let Some(selected) = self.selected.take() {
             clear_session_verification(&mut self.entries, &selected.record);
         }
+        self.session_settings = None;
         self.transaction = Transaction::default();
         self.resolved_parameters = None;
         if !matches!(self.page, Page::EventLog | Page::RequestHistory) {
@@ -608,6 +617,7 @@ impl App {
         }
         changed |= self.finish_check() | self.finish_write();
         changed |= self.advance_transaction_batch();
+        changed |= self.poll_session_settings();
         if self.page == Page::Transaction || panels.contains(&Panel::Transaction) {
             changed |= self.poll_transaction();
         }
@@ -703,8 +713,13 @@ impl App {
         true
     }
 
+    fn declared_graphs(&self) -> &[String] {
+        self.binding.as_ref().map_or(&[], |binding| &binding.graphs)
+    }
+
     pub fn has_panel_settings(&self) -> bool {
         match self.page {
+            Page::Sessions => true,
             Page::Mirrors => self.mirrors.has_panels(),
             Page::Measurements => self.measurements.has_plots(),
             Page::Wfs => self.wfs.has_sensors(),
@@ -714,6 +729,7 @@ impl App {
 
     pub fn settings_open(&self) -> bool {
         match self.page {
+            Page::Sessions => self.session_settings.is_some(),
             Page::Mirrors => self.mirrors.settings.is_some(),
             Page::Measurements => self.measurements.settings.is_some(),
             Page::Wfs => self.wfs.settings_open(),
@@ -724,6 +740,10 @@ impl App {
     pub fn editing_settings(&self) -> bool {
         self.settings_focused()
             && match self.page {
+                Page::Sessions => self
+                    .session_settings
+                    .as_ref()
+                    .is_some_and(SessionSettings::entering_text),
                 Page::Mirrors => self
                     .mirrors
                     .settings
@@ -737,6 +757,14 @@ impl App {
                 Page::Wfs => self.wfs.entering_text(),
                 _ => false,
             }
+    }
+
+    pub fn choosing_session_property(&self) -> bool {
+        self.settings_focused()
+            && self
+                .session_settings
+                .as_ref()
+                .is_some_and(SessionSettings::choosing)
     }
 
     pub fn settings_focused(&self) -> bool {
@@ -797,6 +825,13 @@ impl App {
             return;
         }
         match self.page {
+            Page::Sessions => {
+                self.session_settings = if self.session_settings.is_some() {
+                    None
+                } else {
+                    Some(SessionSettings::default())
+                };
+            }
             Page::Mirrors => self.mirrors.toggle_settings(),
             Page::Measurements => self.measurements.toggle_settings(),
             Page::Wfs => self.wfs.toggle_settings(),
@@ -1025,7 +1060,7 @@ impl App {
             SessionControl::Start => "S",
             SessionControl::Stop => "T",
             SessionControl::Reset => "R",
-            SessionControl::Refresh => "s",
+            SessionControl::Refresh => "f",
         }
     }
 
@@ -1497,8 +1532,16 @@ impl App {
             }
             return false;
         }
+        if self.page == Page::Sessions
+            && self.settings_focused()
+            && key == KeyCode::Enter
+            && !plain_press
+        {
+            return false;
+        }
         if self.settings_focused()
             && match self.page {
+                Page::Sessions => self.session_settings_key(key),
                 Page::Mirrors => self.mirror_settings_key(key),
                 Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
                 Page::Wfs => self.wfs.settings_key(key),

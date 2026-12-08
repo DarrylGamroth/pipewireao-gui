@@ -1126,7 +1126,6 @@ impl PipeWireAoApp {
                     | RtcPanelAction::LoadCatalogArtifact(_,_) | RtcPanelAction::ClearArtifact)
                     if self.rtc_full_profile => self.management_action(action),
                 RtcPanelAction::SubmitUpdates { ref artifacts, .. } if self.rtc_full_profile && !artifacts.is_empty() => self.admit_rtc_update(action),
-                RtcPanelAction::OpenTransaction => self.reveal_panel(PanelTab::RtcTransaction),
                 RtcPanelAction::Command(_) if self.rtc_after_enable.is_some() => {
                     self.rtc_diagnostic = Some("An RTC edit is awaiting session verification".into());
                 }

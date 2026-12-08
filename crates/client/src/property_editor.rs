@@ -21,9 +21,11 @@ use crate::settings_search;
 use crate::view_panel::layout::{settings_label, settings_label_width, show_settings_grid};
 
 impl PropertyVisibility {
-    const SELECTABLE: [Self; 3] = [Self::Beginner, Self::Expert, Self::Guru];
+    /// Visibility levels that can be selected in Settings.
+    pub const SELECTABLE: [Self; 3] = [Self::Beginner, Self::Expert, Self::Guru];
 
-    fn label(self) -> &'static str {
+    /// Label shared by the property editors.
+    pub fn label(self) -> &'static str {
         match self {
             Self::Beginner => "Beginner",
             Self::Expert => "Expert",
@@ -37,10 +39,11 @@ impl PropertyVisibility {
     }
 }
 
+/// Advertised property groups and their indices into the source snapshot.
 #[derive(Default)]
-struct PropertyTree {
-    entries: Vec<usize>,
-    children: BTreeMap<String, PropertyTree>,
+pub struct PropertyTree {
+    pub entries: Vec<usize>,
+    pub children: BTreeMap<String, PropertyTree>,
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +206,8 @@ impl PropertyEditor {
     }
 }
 
-fn property_tree(
+/// Group visible properties by their advertised metadata.
+pub fn property_tree(
     controls: &SourceControlSnapshot,
     visibility: PropertyVisibility,
     search: &str,

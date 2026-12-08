@@ -103,12 +103,8 @@ impl TransactionBatch {
 }
 
 impl App {
-    fn transaction_graphs(&self) -> &[String] {
-        self.binding.as_ref().map_or(&[], |binding| &binding.graphs)
-    }
-
     pub fn transaction_graph(&self) -> Option<&str> {
-        self.transaction_graphs()
+        self.declared_graphs()
             .get(self.transaction.graph)
             .map(String::as_str)
     }
@@ -119,7 +115,7 @@ impl App {
             && self.edit.is_none()
             && self.write.is_none()
             && if forward {
-                self.transaction.graph + 1 < self.transaction_graphs().len()
+                self.transaction.graph + 1 < self.declared_graphs().len()
             } else {
                 self.transaction.graph > 0
             }

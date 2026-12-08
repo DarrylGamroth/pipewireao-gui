@@ -66,6 +66,14 @@ fn app() -> (App, TestRtcPeer) {
 }
 
 fn update_graph(app: &mut App, revision: u64) {
+    update_graph_properties(app, revision, []);
+}
+
+fn update_graph_properties(
+    app: &mut App,
+    revision: u64,
+    extra: impl IntoIterator<Item = PropInfoSnapshot>,
+) {
     let generation = ConnectionGeneration(1);
     let source = NodeIdentity::with_object_serial(generation, 12, Some(23));
     let property = |name: &str| PropInfoSnapshot {
@@ -101,14 +109,17 @@ fn update_graph(app: &mut App, revision: u64) {
             controls: vec![SourceControlObservation {
                 source,
                 prop_info_revision: revision,
-                properties: vec![
+                properties: [
                     property(PROPERTY),
                     property(SECOND_PROPERTY),
                     PropInfoSnapshot {
                         shape: PropertyShape::Boolean { default: false },
                         ..property(BOOLEAN_PROPERTY)
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(extra)
+                .collect(),
                 props: None,
                 diagnostic: None,
             }],
@@ -210,7 +221,7 @@ fn keyboard_help_lists_available_rtc_commands_and_captures_keystrokes() {
         (RtcState::Ready, 'S', RtcCommand::SessionStart, "Start"),
         (RtcState::Running, 'T', RtcCommand::SessionStop, "Stop"),
         (RtcState::Ready, 'R', RtcCommand::Reset, "Reset"),
-        (RtcState::Running, 's', RtcCommand::Status, "Refresh"),
+        (RtcState::Running, 'f', RtcCommand::Status, "Refresh"),
     ] {
         let (mut app, peer) = app();
         app.target = None;
@@ -895,7 +906,7 @@ fn session_controls_stay_available_during_automatic_observations() {
     };
     for (key, closed_after_read, expected) in [
         ('T', true, Some(RtcCommand::SessionStop)),
-        ('s', true, Some(RtcCommand::Status)),
+        ('f', true, Some(RtcCommand::Status)),
         ('o', true, Some(open)),
         ('o', false, None),
     ] {
@@ -966,7 +977,7 @@ fn session_controls_stay_available_during_automatic_observations() {
         } else {
             app.key(KeyCode::Char(key));
         }
-        app.key(KeyCode::Char('s'));
+        app.key(KeyCode::Char('f'));
         app.poll();
         assert!(peer.take_request().is_none());
         assert_eq!(
@@ -2230,4 +2241,263 @@ fn hiding_the_session_panel_leaves_the_verified_rtc_attached() {
     );
     assert!(app.page == Page::Sessions);
     assert_eq!(app.selected.as_ref().unwrap().record.session_id, session);
+}
+
+#[test]
+fn session_settings_edit_observed_scalars_and_recheck_before_writing() {
+    let (mut app, peer) = app();
+    app.target = None;
+    let mut terminal = Terminal::new(TestBackend::new(150, 32)).unwrap();
+    let mut render = |app: &mut App| {
+        let frame = terminal
+            .draw(|frame| {
+                crate::view::draw(frame, app);
+            })
+            .unwrap();
+        frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+
+    app.key(KeyCode::Char('h'));
+    app.key(KeyCode::Char('s'));
+    assert!(app.settings_focused());
+    assert!(app.poll());
+    assert_properties(&peer, 2);
+    app.poll();
+
+    let screen = render(&mut app);
+    for label in [
+        "Settings · RTC session",
+        "Scalar properties",
+        GRAPH,
+        "General",
+        "Artifacts",
+    ] {
+        assert!(screen.contains(label), "{label}");
+    }
+    assert!(!screen.contains("Diagnostics"));
+    assert!(!screen.contains("Transaction"));
+
+    app.key(KeyCode::Char('/'));
+    for character in PROPERTY.chars() {
+        app.key(KeyCode::Char(character));
+    }
+    app.key(KeyCode::Enter);
+    let screen = render(&mut app);
+    assert!(screen.contains(PROPERTY));
+    assert!(!screen.contains(SECOND_PROPERTY));
+
+    app.key(KeyCode::Enter);
+    assert!(app.editing_settings());
+    assert!(render(&mut app).contains(&format!("{PROPERTY}  2")));
+    app.key(KeyCode::Enter);
+    assert!(!app.editing_settings());
+    assert!(peer.take_request().is_none());
+
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('3'));
+    app.key(KeyCode::Enter);
+    assert!(app.editing_settings());
+    assert!(peer.take_request().is_none());
+
+    app.key(KeyCode::Home);
+    app.key(KeyCode::Delete);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    assert_properties(&peer, 6);
+    app.poll();
+    assert!(app.status.contains("changed at the RTC"));
+    assert!(peer.take_request().is_none());
+
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('4'));
+    app.key(KeyCode::Enter);
+    assert_properties(&peer, 6);
+    app.poll();
+    assert_eq!(
+        peer.take_request().unwrap().command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
+        },
+    );
+    assert!(!app.transaction.drafts.has_drafts());
+}
+
+#[test]
+fn session_settings_toggle_boolean_after_background_read() {
+    let (mut app, peer) = app();
+    app.target = None;
+    app.key(KeyCode::Char('s'));
+    app.poll();
+    let observe = |peer: &TestRtcPeer| {
+        let request = peer.take_request().unwrap();
+        assert_eq!(
+            request.command,
+            RtcCommand::Properties {
+                graph: GRAPH.into()
+            }
+        );
+        reply(
+            peer,
+            request,
+            RtcResult::Properties {
+                graph: GRAPH.into(),
+                values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false))].into(),
+            },
+        );
+    };
+    observe(&peer);
+    app.poll();
+    app.key(KeyCode::Char('/'));
+    for character in BOOLEAN_PROPERTY.chars() {
+        app.key(KeyCode::Char(character));
+    }
+    app.key(KeyCode::Enter);
+
+    app.submit_request(
+        RtcCommand::Properties {
+            graph: GRAPH.into(),
+        },
+        true,
+    )
+    .unwrap();
+    app.key(KeyCode::Enter);
+    assert!(app.choosing_session_property());
+    // Legacy terminals send held Enter as repeated presses. Enter alone
+    // never changes a Boolean.
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Enter);
+    assert!(app.choosing_session_property());
+    app.key(KeyCode::Char(' '));
+    app.key(KeyCode::Enter);
+    assert!(!app.editing_settings());
+    assert!(app.edit.is_none());
+    observe(&peer);
+    app.poll();
+    observe(&peer);
+    app.poll();
+    assert_eq!(
+        peer.take_request().unwrap().command,
+        RtcCommand::PropertiesSet {
+            graph: GRAPH.into(),
+            values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(true))].into(),
+        },
+    );
+}
+
+#[test]
+fn session_settings_edit_enum_labels_and_long_strings() {
+    use pipewireao_gui::client::EnumerationChoice;
+
+    let text = "long RTC string ".repeat(12);
+    let choices = vec![
+        EnumerationChoice {
+            value: 2,
+            label: "Fast".into(),
+        },
+        EnumerationChoice {
+            value: 7,
+            label: "Precise".into(),
+        },
+    ];
+    for (shape, observed, proposed) in [
+        (
+            PropertyShape::Enumeration {
+                default: 2,
+                choices,
+            },
+            RtcScalar::Id(2),
+            RtcScalar::Id(7),
+        ),
+        (
+            PropertyShape::String {
+                default: String::new(),
+            },
+            RtcScalar::String("short".into()),
+            RtcScalar::String(text),
+        ),
+    ] {
+        let (mut app, peer) = app();
+        app.target = None;
+        let key = "filter:setting";
+        let enumeration = matches!(shape, PropertyShape::Enumeration { .. });
+        update_graph_properties(
+            &mut app,
+            2,
+            [PropInfoSnapshot {
+                key: PropertyKey::Name(key.into()),
+                name: key.into(),
+                display_name: Some("Example setting".into()),
+                description: Some("An advertised owner setting".into()),
+                group: Some(vec!["Filter".into(), "Controls".into()]),
+                visibility: None,
+                shape,
+                writable: true,
+                role: PropertyRole::Value,
+            }],
+        );
+        let observe = |peer: &TestRtcPeer| {
+            let request = peer.take_request().unwrap();
+            assert_eq!(
+                request.command,
+                RtcCommand::Properties {
+                    graph: GRAPH.into()
+                }
+            );
+            reply(
+                peer,
+                request,
+                RtcResult::Properties {
+                    graph: GRAPH.into(),
+                    values: [(key.into(), observed.clone())].into(),
+                },
+            );
+        };
+        app.key(KeyCode::Char('s'));
+        app.poll();
+        observe(&peer);
+        app.poll();
+        app.key(KeyCode::Char('/'));
+        for character in "advertised owner".chars() {
+            app.key(KeyCode::Char(character));
+        }
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Enter);
+        assert_eq!(app.choosing_session_property(), enumeration);
+        if enumeration {
+            app.key(KeyCode::Right);
+            let mut terminal = Terminal::new(TestBackend::new(150, 32)).unwrap();
+            let frame = terminal
+                .draw(|frame| {
+                    crate::view::draw(frame, &mut app);
+                })
+                .unwrap();
+            let screen = frame
+                .buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(screen.contains("Example setting  Precise"));
+        } else {
+            for character in proposed.value_text().chars() {
+                app.key(KeyCode::Char(character));
+            }
+        }
+        app.key(KeyCode::Enter);
+        observe(&peer);
+        app.poll();
+        assert_eq!(
+            peer.take_request().unwrap().command,
+            RtcCommand::PropertiesSet {
+                graph: GRAPH.into(),
+                values: [(key.into(), proposed)].into(),
+            }
+        );
+    }
 }

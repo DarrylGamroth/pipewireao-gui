@@ -165,20 +165,17 @@ impl Settings {
                 Group::ManualOffsets,
                 "Manual actuator offsets",
                 vec![
-                    Row {
-                        field: Field::Actuator,
-                        label: "Actuator".into(),
-                        value: (actuator + 1).to_string(),
-                        editable: true,
-                    },
-                    Row {
-                        field: Field::Offset,
-                        label: format!("Offset ({units})"),
-                        value: offset.map_or_else(|| "—".into(), |value| value.to_string()),
-                        editable: offset.is_some()
+                    Row::new(Field::Actuator, "Actuator", (actuator + 1).to_string()),
+                    Row::new(
+                        Field::Offset,
+                        format!("Offset ({units})"),
+                        offset.map_or_else(|| "—".into(), |value| value.to_string()),
+                    )
+                    .editable(
+                        offset.is_some()
                             && view.dm_actuator_range(actuator).is_some()
                             && control.binding().controls_actuator(actuator),
-                    },
+                    ),
                 ],
             ));
         }
@@ -206,23 +203,16 @@ impl Settings {
         ));
         let mirror_limit = view.dm_mirror_limit(map.presentation.values);
         let range = map.range(mirror_limit);
-        let mut scale = vec![Row {
-            field: Field::Range,
-            label: "Range".into(),
-            value: range.label().into(),
-            editable: true,
-        }];
+        let mut scale = vec![Row::new(Field::Range, "Range", range.label())];
         if let Some(limit) = match range {
             ColourRange::Auto => None,
             ColourRange::MirrorLimits => mirror_limit,
             ColourRange::Custom => map.presentation.symmetric_limit,
         } {
-            scale.push(Row {
-                field: Field::DisplayLimit,
-                label: "Display limit".into(),
-                value: limit.to_string(),
-                editable: range == ColourRange::Custom,
-            });
+            scale.push(
+                Row::new(Field::DisplayLimit, "Display limit", limit.to_string())
+                    .editable(range == ColourRange::Custom),
+            );
         }
         sections.push((Group::ColourScale, "Colour scale", scale));
 
@@ -438,23 +428,19 @@ fn shape_rows(control: &ShapeControl, index: usize) -> Vec<Row> {
             ),
         ]
         .into_iter()
-        .map(|(field, label, value)| Row {
-            field,
-            label,
-            value,
-            editable: true,
-        })
+        .map(|(field, label, value)| Row::new(field, label, value))
         .collect()
     } else if let Some((modes, values)) = control.mode_values(index) {
         modes
             .iter()
             .zip(values)
             .enumerate()
-            .map(|(mode, (shape, value))| Row {
-                field: Field::Mode(index, mode),
-                label: format!("{} ({})", shape.name, basis.units),
-                value: value.to_string(),
-                editable: true,
+            .map(|(mode, (shape, value))| {
+                Row::new(
+                    Field::Mode(index, mode),
+                    format!("{} ({})", shape.name, basis.units),
+                    value.to_string(),
+                )
             })
             .collect()
     } else {

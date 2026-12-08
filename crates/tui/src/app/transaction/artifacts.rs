@@ -345,15 +345,7 @@ impl ArtifactPicker {
     fn receive(&mut self, result: Value) -> Result<(), String> {
         match &self.phase {
             Phase::Listing(after) => {
-                let mut page: CatalogPage =
-                    serde_json::from_value(result).map_err(|e| e.to_string())?;
-                if page.items.len() > 100
-                    || page
-                        .next_after_sequence
-                        .is_some_and(|next| Some(next) == *after)
-                {
-                    return Err("Invalid catalog page".into());
-                }
+                let mut page = CatalogPage::decode(result, *after)?;
                 page.items.retain(|artifact| self.compatible(artifact));
                 self.phase = Phase::Choosing(page);
             }

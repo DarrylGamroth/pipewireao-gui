@@ -513,6 +513,13 @@ fn session_display_omits_connection_and_group_editors() {
         })
         .collect();
     assert!(actions.is_empty());
+    assert!(texts.contains(&"Diagnostics"));
+    let settings = context.run_test_ui(egui::RawInput::default(), |ui| {
+        panel.show_content(ui, &snapshot, PanelContent::Settings, &mut actions);
+    });
+    assert!(settings.shapes.iter().all(|shape| {
+        !matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Diagnostics")
+    }));
     for absent in [
         "Connection",
         "Native session locator",

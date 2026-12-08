@@ -123,7 +123,7 @@ impl RtcPropertyDrafts {
 
     /// Project RTC observations and local drafts through the unchanged generic
     /// editor metadata. Direct native requests/results never enter this view.
-    pub(crate) fn projected_controls(
+    pub fn projected_controls(
         &self,
         controls: &SourceControlSnapshot,
         rtc: &RtcSnapshot,

@@ -224,6 +224,7 @@ impl MouseTargets {
                 return true;
             }
             return match app.page {
+                Page::Sessions => app.click_session_settings(position),
                 Page::Mirrors => app
                     .mirrors
                     .settings

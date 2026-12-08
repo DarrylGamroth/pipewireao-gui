@@ -662,13 +662,13 @@ fn native_session_dispatch_requires_an_operator_gesture_in_the_verified_attachme
 }
 
 #[test]
-fn open_transaction_reveals_workspace_without_contacting_rtc() {
+fn reveal_transaction_from_workspace_without_contacting_rtc() {
     let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, false);
     app.enable_tiles_preview();
     let tab = crate::workspace::PanelTab::RtcTransaction;
     assert!(!app.panel_visible(&tab));
     let before = app.rtc_model.snapshot();
-    app.process_rtc_actions(vec![RtcPanelAction::OpenTransaction]);
+    app.reveal_panel(tab.clone());
     assert!(app.panel_visible(&tab));
     assert_eq!(app.active_settings_target(), Some(tab.clone()));
     assert!(!tab.has_settings());

@@ -289,18 +289,6 @@ impl RtcGraphControlsPanel {
                     self.show_catalog(ui, actions);
                 }
             });
-        Section::new("Transaction")
-            .keywords("Open transaction Review staged changes")
-            .id_salt("rtc-transaction-settings")
-            .show(ui, |ui| {
-                if ui
-                    .button("Open transaction")
-                    .on_hover_text("Review and submit staged changes in a workspace tab")
-                    .clicked()
-                {
-                    actions.push(RtcPanelAction::OpenTransaction);
-                }
-            });
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -351,12 +339,7 @@ impl RtcGraphControlsPanel {
         }
         for artifact in &self.configuration.catalog.items {
             ui.label(artifact.label()).on_hover_text(&artifact.id);
-            let scope = &artifact.manifest["scope"];
-            ui.weak(format!(
-                "{} / {}",
-                scope["graph"].as_str().unwrap_or("—"),
-                scope["parameter"].as_str().unwrap_or("—"),
-            ));
+            ui.weak(artifact.scope_label());
         }
     }
 

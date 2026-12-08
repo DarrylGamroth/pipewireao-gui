@@ -80,7 +80,7 @@ fn transaction_shows_the_bridge_refusal_reason_without_hovering() {
 }
 
 #[test]
-fn session_settings_include_properties_and_transaction_without_duplicate_queries() {
+fn session_settings_include_properties_and_artifacts_without_duplicate_queries() {
     let context = egui::Context::default();
     let mut panel = RtcGraphControlsPanel::default();
     panel.set_parameter_bindings(&[binding()]);
@@ -90,11 +90,10 @@ fn session_settings_include_properties_and_transaction_without_duplicate_queries
     });
     let texts = rendered_text(&settings);
     assert!(texts.iter().any(|text| text == "Scalar properties"));
-    assert!(texts.iter().any(|text| text == "Transaction"));
+    assert!(!texts.iter().any(|text| text == "Transaction"));
     assert!(texts.iter().any(|text| text == "Artifacts"));
     let position = |label| texts.iter().position(|text| text == label).unwrap();
     assert!(position("Scalar properties") < position("Artifacts"));
-    assert!(position("Artifacts") < position("Transaction"));
     assert!(
         !texts
             .iter()
@@ -316,43 +315,15 @@ fn unavailable_artifact_operations_show_one_notice_and_cannot_emit_actions() {
 }
 
 #[test]
-fn session_settings_opens_transaction_without_submitting_or_staging() {
+fn transaction_panel_has_no_settings() {
     let context = egui::Context::default();
-    context.global_style_mut(|style| style.animation_time = 0.0);
     let mut panel = RtcGraphControlsPanel::default();
     let mut actions = Vec::new();
-    let paint = context.run_test_ui(egui::RawInput::default(), |ui| {
-        panel.show_content(ui, &observed(), PanelContent::Settings, &mut actions);
-    });
-    let paint = context.run_test_ui(
-        egui::RawInput {
-            events: click_text(&paint, "Transaction"),
-            ..Default::default()
-        },
-        |ui| panel.show_content(ui, &observed(), PanelContent::Settings, &mut actions),
-    );
-    assert!(
-        !rendered_text(&paint)
-            .iter()
-            .any(|text| text == "Submit transaction")
-    );
-    context.run_test_ui(
-        egui::RawInput {
-            events: click_text(&paint, "Open transaction"),
-            ..Default::default()
-        },
-        |ui| {
-            panel.show_content(ui, &observed(), PanelContent::Settings, &mut actions);
-        },
-    );
-    assert!(matches!(
-        actions.as_slice(),
-        [RtcPanelAction::OpenTransaction]
-    ));
     let paint = context.run_test_ui(egui::RawInput::default(), |ui| {
         panel.show_transaction_content(ui, &observed(), PanelContent::Settings, &mut actions);
     });
     assert!(rendered_text(&paint).is_empty());
+    assert!(actions.is_empty());
 }
 
 #[test]
