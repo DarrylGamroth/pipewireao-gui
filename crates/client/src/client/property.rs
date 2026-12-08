@@ -50,12 +50,22 @@ pub struct IntegerConstraint {
     pub step: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct FloatConstraint {
     pub default: f64,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
     pub step: Option<f64>,
+}
+
+impl PartialEq for FloatConstraint {
+    fn eq(&self, other: &Self) -> bool {
+        // Read-only measurements can advertise an unavailable default.
+        (self.default == other.default || (self.default.is_nan() && other.default.is_nan()))
+            && self.minimum == other.minimum
+            && self.maximum == other.maximum
+            && self.step == other.step
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

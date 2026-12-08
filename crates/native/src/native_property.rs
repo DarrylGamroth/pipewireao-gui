@@ -231,9 +231,9 @@ fn parse_prop_info_object(object: &Object) -> Result<PropInfoSnapshot, String> {
         .iter()
         .find(|property| property.key == spa::sys::SPA_PROP_INFO_type)
         .ok_or_else(|| "PropInfo has no type".to_owned())?;
-    let shape = property_shape(&type_property.value, labels(object)?)?;
     let writable = !type_property.flags.contains(PropertyFlags::READONLY)
         && !matches!(params, Some(Value::Bool(false)));
+    let shape = property_shape(&type_property.value, labels(object)?, writable)?;
     let role = if name.starts_with("genicam-command.") {
         PropertyRole::MomentaryCommand
     } else {
@@ -275,6 +275,13 @@ fn insert_observed(
     let Some(info) = infos.get(&key) else {
         return Ok(());
     };
+    if !info.writable
+        && matches!(info.shape, PropertyShape::Float { .. })
+        && (matches!(value, Value::Float(value) if !value.is_finite())
+            || matches!(value, Value::Double(value) if !value.is_finite()))
+    {
+        return Ok(());
+    }
     values.insert(key, property_value(value, &info.shape)?);
     Ok(())
 }
@@ -328,7 +335,11 @@ fn labels(object: &Object) -> Result<Vec<EnumerationChoice>, String> {
         .collect()
 }
 
-fn property_shape(value: &Value, labels: Vec<EnumerationChoice>) -> Result<PropertyShape, String> {
+fn property_shape(
+    value: &Value,
+    labels: Vec<EnumerationChoice>,
+    writable: bool,
+) -> Result<PropertyShape, String> {
     match value {
         Value::Bool(default) => Ok(PropertyShape::Boolean { default: *default }),
         Value::Choice(ChoiceValue::Bool(Choice(_, choice))) => match choice {
@@ -359,11 +370,11 @@ fn property_shape(value: &Value, labels: Vec<EnumerationChoice>) -> Result<Prope
             storage: IntegerStorage::Long,
             constraint: integer_choice(choice, |value| value),
         }),
-        Value::Float(default) => Ok(PropertyShape::Float {
+        Value::Float(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
             storage: FloatStorage::Float,
             constraint: unconstrained_float(f64::from(*default)),
         }),
-        Value::Double(default) => Ok(PropertyShape::Float {
+        Value::Double(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
             storage: FloatStorage::Double,
             constraint: unconstrained_float(*default),
         }),
@@ -614,6 +625,46 @@ mod tests {
                 Property::new(spa::sys::SPA_PROP_INFO_type, value),
             ],
         )
+    }
+
+    #[test]
+    fn unavailable_read_only_measurement_preserves_scalar_metadata_and_readback() {
+        use pipewireao_gui::bridge_properties as portable;
+        let mut status = named_info("fraction", Value::Double(f64::NAN));
+        status.properties[2].flags = PropertyFlags::READONLY;
+        let metadata = bytes(status);
+        let native = parse_prop_info(&metadata).unwrap();
+        let browser = portable::parse_prop_info(&metadata).unwrap();
+        assert_eq!(native, browser);
+        assert!(!native.writable);
+        assert!(parse_prop_info(&bytes(named_info("gain", Value::Double(f64::NAN)))).is_err());
+
+        let gain = parse_prop_info(&bytes(named_info("gain", Value::Double(0.5)))).unwrap();
+        let read = |fraction| {
+            bytes(object(
+                spa::sys::SPA_TYPE_OBJECT_Props,
+                spa::sys::SPA_PARAM_Props,
+                vec![Property::new(
+                    spa::sys::SPA_PROP_params,
+                    Value::Struct(vec![
+                        Value::String("fraction".into()),
+                        Value::Double(fraction),
+                        Value::String("gain".into()),
+                        Value::Double(0.5),
+                    ]),
+                )],
+            ))
+        };
+        let mut expected = BTreeMap::from([(gain.key.clone(), PropertyValue::Float(0.5))]);
+        let infos = [native.clone(), gain];
+        for fraction in [f64::NAN, 0.25] {
+            if fraction.is_finite() {
+                expected.insert(native.key.clone(), PropertyValue::Float(fraction));
+            }
+            let props = read(fraction);
+            assert_eq!(parse_props(&props, &infos).unwrap(), expected);
+            assert_eq!(portable::parse_props(&props, &infos).unwrap(), expected);
+        }
     }
 
     #[test]

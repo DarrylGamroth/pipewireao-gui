@@ -243,9 +243,9 @@ fn parse_prop_info_object(object: &Object) -> Result<PropInfoSnapshot, String> {
         .iter()
         .find(|property| property.key == SPA_PROP_INFO_type)
         .ok_or_else(|| "PropInfo has no type".to_owned())?;
-    let shape = property_shape(&type_property.value, labels(object)?)?;
     // Public SPA_POD_PROP_FLAG_READONLY is bit zero in spa/pod/pod.h.
     let writable = type_property.flags & 1 == 0 && !matches!(params, Some(Value::Bool(false)));
+    let shape = property_shape(&type_property.value, labels(object)?, writable)?;
     let role = if name.starts_with("genicam-command.") {
         PropertyRole::MomentaryCommand
     } else {
@@ -287,6 +287,13 @@ fn insert_observed(
     let Some(info) = infos.get(&key) else {
         return Ok(());
     };
+    if !info.writable
+        && matches!(info.shape, PropertyShape::Float { .. })
+        && (matches!(value, Value::Float(value) if !value.is_finite())
+            || matches!(value, Value::Double(value) if !value.is_finite()))
+    {
+        return Ok(());
+    }
     values.insert(key, property_value(value, &info.shape)?);
     Ok(())
 }
@@ -342,7 +349,11 @@ fn labels(object: &Object) -> Result<Vec<EnumerationChoice>, String> {
         .collect()
 }
 
-fn property_shape(value: &Value, labels: Vec<EnumerationChoice>) -> Result<PropertyShape, String> {
+fn property_shape(
+    value: &Value,
+    labels: Vec<EnumerationChoice>,
+    writable: bool,
+) -> Result<PropertyShape, String> {
     match value {
         Value::Bool(default) => Ok(PropertyShape::Boolean { default: *default }),
         Value::Int(default) => Ok(PropertyShape::Integer {
@@ -353,11 +364,11 @@ fn property_shape(value: &Value, labels: Vec<EnumerationChoice>) -> Result<Prope
             storage: IntegerStorage::Long,
             constraint: integer_constraint(&[*default], 0),
         }),
-        Value::Float(default) if default.is_finite() => Ok(PropertyShape::Float {
+        Value::Float(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
             storage: FloatStorage::Float,
             constraint: float_constraint(&[f64::from(*default)], 0),
         }),
-        Value::Double(default) if default.is_finite() => Ok(PropertyShape::Float {
+        Value::Double(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
             storage: FloatStorage::Double,
             constraint: float_constraint(&[*default], 0),
         }),

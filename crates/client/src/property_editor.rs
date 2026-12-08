@@ -420,6 +420,14 @@ fn show_value(
         };
         return (ui.label(value), None);
     }
+    if !property.info.writable
+        && matches!(
+            property.observed,
+            ObservedPropertyValue::Unknown | ObservedPropertyValue::Unavailable
+        )
+    {
+        return (ui.label("—"), None);
+    }
 
     let mut draft = property
         .draft
