@@ -1783,6 +1783,7 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
         (Page::Mirrors, "Map scale", "1×"),
         (Page::Measurements, "Time window (s)", "[Enter] Apply"),
         (Page::Wfs, "View", "Table"),
+        (Page::Sessions, "Visibility", "Expert"),
     ] {
         app.show_page(page);
         if app.settings_open() {
@@ -1792,6 +1793,11 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
         let button = settings_button(&targets);
         assert!(targets.handle(&mut app, click(button.x, button.y)));
         assert!(app.settings_open());
+        if page == Page::Sessions {
+            app.poll();
+            assert_properties(&peer, 2);
+            app.poll();
+        }
 
         app.key(KeyCode::Char('/'));
         let (targets, rows) = render(&mut app);
@@ -2500,4 +2506,78 @@ fn session_settings_edit_enum_labels_and_long_strings() {
             }
         );
     }
+}
+
+#[test]
+fn session_settings_switch_and_reload_declared_graphs() {
+    let (mut app, peer) = app();
+    app.target = None;
+    app.binding
+        .as_mut()
+        .unwrap()
+        .graphs
+        .push("second-graph".into());
+    let mut terminal = Terminal::new(TestBackend::new(150, 32)).unwrap();
+    let mut render = |app: &mut App| {
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, app);
+            })
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let search = |app: &mut App, query: &str| {
+        app.key(KeyCode::Char('/'));
+        app.key(KeyCode::Home);
+        for _ in 0..30 {
+            app.key(KeyCode::Delete);
+        }
+        for character in query.chars() {
+            app.key(KeyCode::Char(character));
+        }
+        app.key(KeyCode::Enter);
+    };
+
+    app.key(KeyCode::Char('s'));
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    search(&mut app, "Graph");
+    app.key(KeyCode::Right);
+    let request = peer.take_request().unwrap();
+    assert_eq!(
+        request.command,
+        RtcCommand::Properties {
+            graph: "second-graph".into()
+        }
+    );
+    reply(
+        &peer,
+        request,
+        RtcResult::Properties {
+            graph: "second-graph".into(),
+            values: Default::default(),
+        },
+    );
+    app.poll();
+    assert!(render(&mut app).contains("second-graph"));
+    app.key(KeyCode::Left);
+    assert_properties(&peer, 2);
+    app.poll();
+    search(&mut app, "Reload values");
+    app.key(KeyCode::Enter);
+    assert_properties(&peer, 2);
+    app.poll();
+    app.key(KeyCode::Esc);
+    assert!(!app.settings_open());
+    assert_eq!(app.transaction_graph(), Some(GRAPH));
+
+    app.disconnect();
+    app.key(KeyCode::Char('s'));
+    assert!(render(&mut app).contains("Waiting for a verified RTC session."));
+    assert!(peer.take_request().is_none());
 }
