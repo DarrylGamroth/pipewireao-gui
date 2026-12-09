@@ -5,6 +5,7 @@ use pipewireao_gui::{
     workspace::{
         PanelTab,
         panel_routing::{PanelRoute, ViewRole},
+        view_tabs,
     },
 };
 
@@ -119,11 +120,6 @@ impl Mirrors {
         let PanelRoute::View(id, role) = tab.route() else {
             return None;
         };
-        let role = if role == ViewRole::Primary {
-            ViewRole::Values(DeformableMirrorValues::Demanded)
-        } else {
-            role
-        };
         self.panels
             .iter()
             .position(|&(view, product)| self.views[view].id() == id && product == role)
@@ -183,7 +179,7 @@ impl Mirrors {
 
     pub fn title(&self, panel: usize) -> String {
         let (index, role) = self.panels[panel];
-        format!("{} · {}", self.views[index].title(), role.label())
+        role.title(&self.views[index])
     }
 
     pub fn panel_count(&self) -> usize {
@@ -296,18 +292,20 @@ impl Mirrors {
 fn mirror_panels(views: &[ViewPanel]) -> Vec<(usize, ViewRole)> {
     let mut panels = Vec::new();
     for (index, view) in views.iter().enumerate() {
-        panels.extend(
-            DeformableMirrorValues::ALL
-                .into_iter()
-                .filter(|&product| {
-                    view.has_native_dm_product(product)
-                        || (view.requires_instrument() && view.has_dm_product_panel(product))
-                })
-                .map(|product| (index, ViewRole::Values(product))),
-        );
-        if view.has_dm_shape_control_panel() {
-            panels.push((index, ViewRole::ShapeControl));
+        let mut shape_control = None;
+        for tab in view_tabs(view) {
+            let PanelRoute::View(_, role) = tab.route() else {
+                continue;
+            };
+            if role == ViewRole::ShapeControl {
+                // Keep the editor after the surface panels when cycling at the terminal.
+                shape_control = Some((index, role));
+            } else if view.requires_instrument() || view.has_native_dm_product(mirror_product(role))
+            {
+                panels.push((index, role));
+            }
         }
+        panels.extend(shape_control);
     }
     panels
 }

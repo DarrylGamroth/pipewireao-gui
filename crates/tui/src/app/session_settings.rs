@@ -5,6 +5,7 @@ use pipewireao_gui::{
     },
     configuration::{CatalogPage, catalog_list_arguments},
     property_editor::{PropertyTree, RtcScalarProposal, property_display_name, property_tree},
+    workspace::PanelTab,
 };
 use pipewireao_gui_native::configuration_service::{ConfigurationService, ServiceError};
 use ratatui::{
@@ -436,7 +437,9 @@ impl App {
             .take()
             .expect("Session Settings are open");
         let sections = settings.sections(self);
-        let list = settings.tree.draw(frame, area, "RTC session", sections, "");
+        let list = settings
+            .tree
+            .draw(frame, area, &PanelTab::RtcSession.title(&[]), sections, "");
         self.session_settings = Some(settings);
         list
     }

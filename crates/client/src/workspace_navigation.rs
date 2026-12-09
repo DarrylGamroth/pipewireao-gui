@@ -69,6 +69,50 @@ impl<K> Panel<K> {
     }
 }
 
+struct BuiltInPanel {
+    id: PanelTab,
+    group: &'static str,
+    label: &'static str,
+    details: &'static str,
+}
+
+const BUILT_IN_PANELS: [BuiltInPanel; 5] = [
+    BuiltInPanel {
+        id: PanelTab::Graph,
+        group: "graph",
+        label: "Graph",
+        details: "",
+    },
+    BuiltInPanel {
+        id: PanelTab::RtcSession,
+        group: "rtc",
+        label: "Session",
+        details: "Connection, observed session state, and RTC controls.",
+    },
+    BuiltInPanel {
+        id: PanelTab::RtcTransaction,
+        group: "rtc",
+        label: "Transaction",
+        details: "",
+    },
+    BuiltInPanel {
+        id: PanelTab::FitsInspection,
+        group: "local-files",
+        label: "File inspection",
+        details: "Read-only local array inspection; currently supports FITS.",
+    },
+    BuiltInPanel {
+        id: PanelTab::EventLog,
+        group: "diagnostics",
+        label: "Event log",
+        details: "",
+    },
+];
+
+pub(crate) fn built_in_tabs() -> impl Iterator<Item = PanelTab> {
+    BUILT_IN_PANELS.into_iter().map(|panel| panel.id)
+}
+
 /// Assemble authored groups and category fallbacks for panels supported by a host.
 pub struct ViewGroups<'a, K> {
     specs: &'a [GroupSpec],
@@ -221,49 +265,29 @@ Preview {}: {} / {}",
         visible: impl Fn(&PanelTab) -> bool,
         status: impl Fn(&PanelTab) -> &'static str,
     ) -> Vec<Group<PanelTab>> {
-        let panel = |id: PanelTab, label: &str, details: &str| Panel {
-            title: id.title(&[]),
-            label: label.into(),
-            status: status(&id).into(),
-            details: details.into(),
-            visible: visible(&id),
-            id,
+        let group = |id: &str, title: &str| {
+            let panels = BUILT_IN_PANELS
+                .into_iter()
+                .filter(|panel| panel.group == id)
+                .map(|panel| Panel {
+                    title: panel.id.title(&[]),
+                    label: panel.label.into(),
+                    status: status(&panel.id).into(),
+                    details: panel.details.into(),
+                    visible: visible(&panel.id),
+                    id: panel.id,
+                })
+                .collect();
+            Group::new(id, title, panels)
         };
-        let mut groups = vec![Group::new(
-            "rtc",
-            "RTC",
-            vec![
-                panel(
-                    PanelTab::RtcSession,
-                    "Session",
-                    "Connection, observed session state, and RTC controls.",
-                ),
-                panel(PanelTab::RtcTransaction, "Transaction", ""),
-            ],
-        )];
+        let mut groups = vec![group("rtc", "RTC")];
         groups.extend(self.finish());
         groups.extend([
-            Group::new(
-                "graph",
-                "PipeWire",
-                vec![panel(PanelTab::Graph, "Graph", "")],
-            ),
-            Group::new(
-                "diagnostics",
-                "Diagnostics",
-                vec![panel(PanelTab::EventLog, "Event log", "")],
-            ),
+            group("graph", "PipeWire"),
+            group("diagnostics", "Diagnostics"),
         ]);
         if local_files {
-            groups.push(Group::new(
-                "local-files",
-                "Local files",
-                vec![panel(
-                    PanelTab::FitsInspection,
-                    "File inspection",
-                    "Read-only local array inspection; currently supports FITS.",
-                )],
-            ));
+            groups.push(group("local-files", "Local files"));
         }
         groups
     }

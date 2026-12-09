@@ -599,6 +599,31 @@ fn shrinking_workspace_keeps_visible_pins_ahead_of_unpinned_tiles() {
 }
 
 #[test]
+fn layout_catalog_uses_shared_builtin_and_mirror_titles() {
+    let app = app();
+    let shared = pipewireao_gui::workspace::panel_choices(&app.mirrors.views);
+    let terminal = layout_catalog(&app);
+
+    for (tab, title) in shared {
+        let terminal_panel = terminal
+            .iter()
+            .find(|(id, _, _)| *id == LayoutPanel::Tab(tab.clone()));
+        if tab == PanelTab::FitsInspection {
+            assert!(terminal_panel.is_none());
+        } else {
+            let (_, panel, terminal_title) = terminal_panel.expect("shared panel in terminal");
+            assert_eq!(terminal_title, &title);
+            if let Panel::Mirror(index) = panel {
+                assert_eq!(app.mirrors.title(*index), title);
+            }
+        }
+    }
+    assert!(terminal.iter().any(
+        |(id, panel, _)| *id == LayoutPanel::RequestHistory && *panel == Panel::RequestHistory
+    ));
+}
+
+#[test]
 fn arranged_templates_keep_live_tiles_nonempty_when_terminal_shrinks() {
     use pipewireao_gui::workspace::arrange::{Layout, Template};
     let mut app = app();

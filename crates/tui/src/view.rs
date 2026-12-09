@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use pipewireao_gui::{
     rtc::{LoopIntent, RtcResult, SessionControl},
-    workspace::arrange::Template,
+    workspace::{PanelTab, arrange::Template},
 };
 use ratatui::{
     Frame,
@@ -301,11 +301,27 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
             pinned: app.workspace.pinned(panel),
         };
         match panel {
-            Panel::Session => draw_sessions(frame, cell, app, mouse, style.block("RTC session")),
-            Panel::Transaction => {
-                transaction::draw(frame, cell, app, mouse, style.block("RTC transaction"))
-            }
-            Panel::Graph => draw_graph(frame, cell, app, mouse, style.block("PipeWire graph")),
+            Panel::Session => draw_sessions(
+                frame,
+                cell,
+                app,
+                mouse,
+                style.block(PanelTab::RtcSession.title(&[])),
+            ),
+            Panel::Transaction => transaction::draw(
+                frame,
+                cell,
+                app,
+                mouse,
+                style.block(PanelTab::RtcTransaction.title(&[])),
+            ),
+            Panel::Graph => draw_graph(
+                frame,
+                cell,
+                app,
+                mouse,
+                style.block(PanelTab::Graph.title(&[])),
+            ),
             Panel::EventLog => crate::diagnostics::draw_event_log(
                 frame,
                 cell,
@@ -316,7 +332,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
                     _ => None,
                 },
                 mouse,
-                style.block("Event log"),
+                style.block(PanelTab::EventLog.title(&[])),
             ),
             Panel::RequestHistory => app.history.draw(
                 frame,

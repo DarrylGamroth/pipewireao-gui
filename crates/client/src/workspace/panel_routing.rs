@@ -28,6 +28,14 @@ impl ViewRole {
             Self::Values(DeformableMirrorValues::Residual) => "Residual",
         }
     }
+
+    pub fn title(self, view: &ViewPanel) -> String {
+        if view.has_dm_panels() {
+            format!("{} · {}", view.title(), self.label())
+        } else {
+            view.title().to_owned()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

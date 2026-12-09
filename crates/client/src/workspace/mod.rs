@@ -64,17 +64,11 @@ impl PanelTab {
                 match role {
                     ViewRole::Primary => view.map_or_else(
                         || format!("Unavailable view: {id}"),
-                        |view| {
-                            if view.has_dm_panels() {
-                                format!("{} · Demanded", view.title())
-                            } else {
-                                view.title().to_owned()
-                            }
-                        },
+                        |view| role.title(view),
                     ),
                     role => view.filter(|view| view.has_dm_panels()).map_or_else(
                         || format!("Unavailable DM panel: {id}"),
-                        |view| format!("{} · {}", view.title(), role.label()),
+                        |view| role.title(view),
                     ),
                 }
             }
@@ -502,15 +496,8 @@ pub fn view_tabs(view: &ViewPanel) -> impl Iterator<Item = PanelTab> + '_ {
 
 /// Closed panel registry, shared by menus, navigation and the browser fixture.
 pub fn panel_choices(views: &[ViewPanel]) -> Vec<(PanelTab, String)> {
-    let mut tabs = vec![
-        PanelTab::Graph,
-        PanelTab::RtcSession,
-        PanelTab::RtcTransaction,
-        PanelTab::FitsInspection,
-        PanelTab::EventLog,
-    ];
-    tabs.extend(views.iter().flat_map(view_tabs));
-    tabs.into_iter()
+    crate::workspace_navigation::built_in_tabs()
+        .chain(views.iter().flat_map(view_tabs))
         .map(|tab| {
             let title = tab.title(views);
             (tab, title)
