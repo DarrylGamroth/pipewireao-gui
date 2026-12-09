@@ -6,7 +6,7 @@ import struct
 
 from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, registry, text
 from live_review import state, wait_state, connect
-from review import click
+from review import click, text_at
 from rtc_ui_review import edit_numeric
 
 OFFSET_SCHEMA = 'pipewireao/dm-offset-opd-um-f32/1'
@@ -161,7 +161,8 @@ class DmFixture(Fixture):
 def edit_fixture_piston(page):
     # The fixture's 0.05 µm coefficient limit yields a nanometre editor.
     # Enter 1 nm OPD and verify the resulting 0.001 µm OPD on the wire.
-    edit_numeric(page, 'Piston (nm OPD)', 1)
+    text_at(page, 'Piston (nm OPD)', side='settings')
+    edit_numeric(page, 'Piston', 1)
 
 
 def dm_deadline(page, url, elapsed_ms):
