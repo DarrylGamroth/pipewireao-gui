@@ -237,6 +237,37 @@ fn chart_settings_change_channels_and_return_to_the_configured_source() {
 }
 
 #[test]
+fn xy_settings_rebind_raw_axes_and_restore_the_configured_source() {
+    let mut charts = measurements();
+    charts.select(1);
+    let (model, _) = model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    let snapshot = model.snapshot();
+
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    choose_setting(&mut charts, snapshot, "Y source index");
+    type_setting(&mut charts, snapshot, "2");
+    choose_setting(&mut charts, snapshot, "X source index");
+    type_setting(&mut charts, snapshot, "1");
+    choose_setting(&mut charts, snapshot, "Y label");
+    type_setting(&mut charts, snapshot, "Residual");
+    choose_setting(&mut charts, snapshot, "Y units");
+    type_setting(&mut charts, snapshot, "nm OPD");
+    let settings = charts.views[1].chart_settings().unwrap();
+    let axes = settings.axes().unwrap();
+    assert_eq!((axes.x_index, axes.y_index), (1, 2));
+    assert_eq!(
+        (&*axes.y_axis_title, &*axes.y_units),
+        ("Residual", "nm OPD")
+    );
+
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    let settings = charts.views[1].chart_settings().unwrap();
+    let axes = settings.axes().unwrap();
+    assert_eq!((axes.x_index, axes.y_index), (0, 1));
+    assert_eq!(axes.y_units, "detector pixel");
+}
+
+#[test]
 fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
     let mut app = crate::app::App::new(None, None);
     app.measurements = measurements();

@@ -110,6 +110,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash> Section<G, F> {
     }
 
     fn item(self, width: usize) -> TreeItem<'static, Item<G, F>> {
+        let title = Text::from(wrapped_lines(self.title, width));
         let width = width.saturating_sub(2);
         let children = self
             .rows
@@ -122,7 +123,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash> Section<G, F> {
             })
             .chain(self.children.into_iter().map(|child| child.item(width)))
             .collect();
-        TreeItem::new(Item::Section(self.id), self.title, children).expect("unique settings rows")
+        TreeItem::new(Item::Section(self.id), title, children).expect("unique settings rows")
     }
 }
 
@@ -494,6 +495,27 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
     }
 }
 
+fn wrapped_lines(text: String, width: usize) -> Vec<Line<'static>> {
+    if Line::raw(&text).width() <= width {
+        return vec![Line::raw(text)];
+    }
+    let line = Line::raw(&text);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0;
+    for grapheme in line.styled_graphemes(Style::default()) {
+        let columns = Span::raw(grapheme.symbol).width();
+        if used > 0 && used + columns > width.max(1) {
+            lines.push(Line::raw(std::mem::take(&mut current)));
+            used = 0;
+        }
+        current.push_str(grapheme.symbol);
+        used += columns;
+    }
+    lines.push(Line::raw(current));
+    lines
+}
+
 fn setting_text(label: String, value: String, width: usize, editable: bool) -> Text<'static> {
     if value.is_empty() {
         let text = Text::raw(label);
@@ -502,20 +524,8 @@ fn setting_text(label: String, value: String, width: usize, editable: bool) -> T
     let text = if Line::raw(label.as_str()).width() + Line::raw(value.as_str()).width() + 2 > width
     {
         let mut lines = Vec::new();
-        for text in [&label, &value] {
-            let mut start = 0;
-            let mut used = 0;
-            for (index, character) in text.char_indices() {
-                let columns = Span::raw(&*character.encode_utf8(&mut [0; 4])).width();
-                if index > start && used + columns > width.max(1) {
-                    lines.push(Line::raw(text[start..index].to_owned()));
-                    start = index;
-                    used = 0;
-                }
-                used += columns;
-            }
-            lines.push(Line::raw(text[start..].to_owned()));
-        }
+        lines.extend(wrapped_lines(label, width));
+        lines.extend(wrapped_lines(value, width));
         Text::from(lines)
     } else {
         let label_width = width.saturating_sub(value.chars().count() + 2);
@@ -523,4 +533,38 @@ fn setting_text(label: String, value: String, width: usize, editable: bool) -> T
         Text::raw(format!("{label:<label_width$}  {value}"))
     };
     if editable { text } else { text.dim() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn long_modal_basis_titles_keep_the_unit_visible_in_a_narrow_tree() {
+        let mut terminal = Terminal::new(TestBackend::new(36, 10)).unwrap();
+        let mut settings = Settings::<_, _, ()>::default();
+        settings.open(["shape"]);
+        settings.open(["shape", "basis"]);
+        terminal
+            .draw(|frame| {
+                let mut shape = Section::new("shape", "Shape contributions", vec![]);
+                shape.children.push(Section::new(
+                    "basis",
+                    "Owner calibrated mirror basis (nm OPD)",
+                    vec![Row::new("piston", "Piston", "0")],
+                ));
+                settings.draw(frame, frame.area(), "Tweeter", vec![shape], "");
+            })
+            .unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(36)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        assert!(rows.iter().any(|row| row.contains("(nm OPD)")), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("Piston")));
+    }
 }

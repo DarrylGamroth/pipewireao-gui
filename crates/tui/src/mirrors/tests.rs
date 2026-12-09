@@ -1272,6 +1272,23 @@ fn settings_search_and_explicit_shape_submission_keep_hidden_readback() {
         [0, 2]
     );
 
+    edit(&mut mirrors, &mut send, "Phase", "-181");
+    send(&mut mirrors, &[KeyCode::Enter]);
+    assert!(mirrors.settings.as_ref().unwrap().input_mode().is_some());
+    send(&mut mirrors, &[KeyCode::Esc]);
+    edit(&mut mirrors, &mut send, "Phase", "-90");
+    send(&mut mirrors, &[KeyCode::Enter]);
+    assert_eq!(
+        mirrors.views[0]
+            .dm_control_state()
+            .unwrap()
+            .fourier_contribution(1)
+            .unwrap()
+            .phase_degrees,
+        -90.
+    );
+    assert!(!mirrors.views[0].dm_control_needs_update());
+
     edit(&mut mirrors, &mut send, "piston", "0.75");
     send(&mut mirrors, &[KeyCode::Enter]);
     assert!(!mirrors.views[0].dm_control_needs_update());

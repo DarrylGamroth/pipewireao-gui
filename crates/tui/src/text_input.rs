@@ -94,8 +94,14 @@ impl TextInput {
             return;
         }
         let prefix = Line::raw(label);
-        // Keep a short value editable while letting the prompt use spare columns.
-        let min_field_width = area.width.div_ceil(2).min(8);
+        let text = Line::raw(self.text()).style(if self.selected {
+            style.reversed()
+        } else {
+            style
+        });
+        // Reserve room for the current value and cursor, up to half of a narrow row.
+        let value_width = text.width().saturating_add(1).max(8);
+        let min_field_width = value_width.min(usize::from(area.width.div_ceil(2))) as u16;
         let label_width = prefix
             .width()
             .min(usize::from(area.width - min_field_width)) as u16;
@@ -108,11 +114,6 @@ impl TextInput {
             }
         }
         frame.render_widget(prefix, prompt);
-        let text = Line::raw(self.text()).style(if self.selected {
-            style.reversed()
-        } else {
-            style
-        });
         let cursor = Line::raw(&self.text[..self.cursor]).width() as u16;
         let scroll = cursor.saturating_sub(field.width - 1);
         frame.render_widget(Paragraph::new(text).scroll((0, scroll)), field);
@@ -125,7 +126,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn amplitude_prompt_leaves_space_between_its_unit_and_the_editable_value() {
+    fn narrow_amplitude_prompt_leaves_room_for_the_signed_value() {
         use ratatui::{Terminal, backend::TestBackend, layout::Position};
 
         let mut input = TextInput::from("0");
@@ -160,6 +161,9 @@ mod tests {
         assert!(draw(&mut terminal, &input, 34).starts_with(" Amplitude (nm OPD)  5"));
         assert!(draw(&mut terminal, &input, 12).starts_with(" Ampl… 5"));
         assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(8, 0));
+        let mut input = TextInput::from("-12.345679");
+        input.select_all();
+        assert!(draw(&mut terminal, &input, 28).contains(" -12.345679"));
         draw(&mut terminal, &input, 1);
         assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(1, 0));
     }
