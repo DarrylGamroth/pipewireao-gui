@@ -7,6 +7,10 @@ module EGrabberFixture
 include("run_egrabber_test_graph.jl")
 end
 
+module IrisFixture
+include("run_iris_test_graph.jl")
+end
+
 module PixelCalibrationFixture
 include("run_pixel_calibration_test_graph.jl")
 end
@@ -16,6 +20,7 @@ include("run_observation_test_graph.jl")
 end
 
 const EGrabber = EGrabberFixture
+const Iris = IrisFixture
 const PixelCalibration = PixelCalibrationFixture
 const Observation = ObservationFixture
 
@@ -90,6 +95,50 @@ const Observation = ObservationFixture
         @test ENV["PIPEWIREAO_REMOTE"] == "pipewire-ao-0"
         EGrabber.configure_environment!("/test/pipewire", "/test/plugins", "/test/runtime")
         @test ENV["PIPEWIREAO_MODULE_DIR"] == "/test/plugins/src/modules/queue:/test/pipewire/src/modules"
+    end
+end
+
+@testset "Iris video fixture" begin
+    arguments = ["--remote", "/tmp/test/pipewire-ao-0", "--producer", "/test/producer.cti"]
+    options = Iris.parse_arguments(arguments)
+    @test options.remote == "/tmp/test/pipewire-ao-0"
+    properties = Iris.source_properties(options)
+    @test properties == Dict(
+        "factory.name" => "api.iris.source",
+        "node.loop.name" => "iris",
+        "node.name" => "iris-video-source",
+        "media.name" => "raw-video-frame",
+        "api.iris.producer" => "/test/producer.cti",
+        "api.iris.stream-index" => "0",
+        "api.iris.acquisition-control" => "remote-and-stream",
+    )
+
+    selected = Iris.parse_arguments([arguments; "--serial"; "test-serial"; "--interface-id"; "if0"])
+    selected_properties = Iris.source_properties(selected)
+    @test selected_properties["api.iris.serial-number"] == "test-serial"
+    @test selected_properties["api.iris.interface-id"] == "if0"
+
+    indexed = Iris.parse_arguments([
+        arguments; "--interface-id"; "if0"; "--device-id"; "cam0"; "--stream-index"; "1";
+        "--buffer-count"; "5"; "--acquisition-control"; "stream-only"
+    ])
+    indexed_properties = Iris.source_properties(indexed)
+    @test indexed_properties["api.iris.interface-id"] == "if0"
+    @test indexed_properties["api.iris.device-id"] == "cam0"
+    @test indexed_properties["api.iris.stream-index"] == "1"
+    @test indexed_properties["api.iris.buffer-count"] == "5"
+    @test indexed_properties["api.iris.acquisition-control"] == "stream-only"
+
+    @test_throws Iris.TestGraphError Iris.parse_arguments(arguments[3:4])
+    @test_throws Iris.TestGraphError Iris.parse_arguments(arguments[1:2])
+    @test_throws Iris.TestGraphError Iris.parse_arguments(["--remote", "default", arguments[3:4]...])
+    for extra in (
+        ["--device-id", "cam0"], ["--interface-id", "if0"],
+        ["--serial", "sn", "--interface-id", "if0", "--device-id", "cam0"],
+        ["--buffer-count", "0"], ["--stream-index", "-1"], ["--stream-index", "4294967296"],
+        ["--acquisition-control", "invalid"], ["--serial"], ["--obsolete", "value"],
+    )
+        @test_throws Iris.TestGraphError Iris.parse_arguments(vcat(arguments, extra))
     end
 end
 

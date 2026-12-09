@@ -162,20 +162,6 @@ function queue_module_arguments()
            "media.name=$VIDEO_SAMPLE device.api=pipewireao.queue }"
 end
 
-function created_source_node(global_objects::AbstractVector{Global}, source_id::UInt32)
-    matches = filter(object -> object.id == source_id, global_objects)
-    length(matches) == 1 || throw(
-        TestGraphError("created source global $source_id is missing or ambiguous"),
-    )
-    node = only(matches)
-    node.type == TestGraphSupport.NODE_INTERFACE || throw(
-        TestGraphError("created source global $source_id is not a Node"),
-    )
-    name = get(node.properties, "node.name", "")
-    isempty(name) && throw(TestGraphError("created source global $source_id has no node.name"))
-    return node
-end
-
 function main(arguments=ARGS)
     options = parse_arguments(arguments)
     if options.help

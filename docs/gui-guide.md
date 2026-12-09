@@ -236,6 +236,8 @@ one at startup:
 cargo run -- --view-config config/operator-views.example.yaml
 ```
 
+To observe an Iris GenTL camera or simulated producer, use the [Iris video fixture](../scripts/README.md#iris-video).
+
 To attach the existing pixel-calibration filter, frame assembly, and a
 capacity-one ndarray queue to a running local video graph, select a source
 mode negotiated as `GRAY8`, `GRAY16_LE`, or `GRAY16_BE`, enable a positive

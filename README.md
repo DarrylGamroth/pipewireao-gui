@@ -89,6 +89,7 @@ to run the same gate.
 
 - [GUI reference](docs/gui-guide.md) for launch options, view configuration,
   test fixtures, and transport diagnostics.
+- [Development fixtures](scripts/README.md) for Iris video and generated observations.
 - [File inspection](docs/IMAGE_INSPECTION.md) and [FITS export](docs/FITS_EXPORT.md).
 - [Client interface](docs/CLIENT_INTERFACE.md) and [bridge implementation](docs/BRIDGE_IMPLEMENTATION.md).
 - [Development contract](docs/development-contract.md) and [contributor instructions](AGENTS.md).

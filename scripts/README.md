@@ -1,0 +1,68 @@
+# GUI development fixtures
+
+Run these fixtures against a test PipeWireAO core. See the [SDK setup](../docs/gui-guide.md#build-and-test) for the shared library, module and plugin paths.
+
+## Iris video
+
+Install the [Iris SPA plugin and Iris GenTL](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#install).
+The fixture was tested with the [PipeWireAO 4.0.10 SDK](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v4.0.10%2B0)
+and its queue module. A camera needs its own GenTL
+producer. For software testing, build `iris-test-cti.cti` using the Iris plugin's
+[simulator instructions](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#simulator-tests).
+
+Copy the SDK's `pipewire.conf` and `client.conf` to a test configuration
+directory and put [iris-video-test.conf](iris-video-test.conf) in its
+`pipewire.conf.d` directory. Start `pipewire-ao` with `PIPEWIREAO_CONFIG_DIR`
+set to that configuration directory and `PIPEWIREAO_RUNTIME_DIR` set to a
+fresh directory. Include the Iris plugin directory in
+`PIPEWIREAO_SPA_PLUGIN_DIR` alongside the SDK plugins. For the mock CTI, set
+`IRIS_FAULT=progressive-pool` in the daemon environment.
+
+In a shell configured for that SDK, select the test socket for the fixture and
+GUI. The example uses stream-only acquisition with the simulated producer.
+
+```sh
+export PIPEWIREAO_REMOTE="$PIPEWIREAO_RUNTIME_DIR/pipewire-ao-0"
+julia --startup-file=no --project=scripts scripts/run_iris_test_graph.jl \
+  --remote "$PIPEWIREAO_REMOTE" \
+  --producer /path/to/iris-test-cti.cti --acquisition-control stream-only
+```
+
+Attach the desktop or browser GUI to the test socket with
+[iris-video-source.yaml](../config/iris-video-source.yaml) to display the
+capacity-one queue output. For the desktop, run:
+
+```sh
+cargo run -- --pipewire-remote "$PIPEWIREAO_REMOTE" \
+  --view-config config/iris-video-source.yaml
+```
+
+For the browser, pass the same socket with `--remote` and the same view file
+with `--view-config` to the [bridge](../browser/README.md). The fixture prints
+**Ready** after creating the source and link. Ctrl+C removes both. Stop the
+test daemon to retire the queue. Run the script with `--help` for serial,
+interface, device and stream selection.
+For deployed camera properties and controls, use the
+[Iris source configuration guide](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#configure-a-source).
+
+## Other fixtures
+
+| Script | Purpose |
+| --- | --- |
+| [run_egrabber_test_graph.jl](run_egrabber_test_graph.jl) | Publish an eGrabber camera through a capacity-one video queue using the [eGrabber view](../config/egrabber-video-source.yaml). |
+| `run_observation_test_graph.jl` | Publish generated video and ndarray frames to exercise observation without camera hardware. |
+| `run_pixel_calibration_test_graph.jl` | Attach pixel calibration, frame assembly and a capacity-one ndarray queue to a test source producing `GRAY8`, `GRAY16_LE` or `GRAY16_BE`. Set a positive frame rate and restart acquisition after changing the camera format. The GUI observes `calibrated-pixels-queue-output`. |
+| `test_queue_observer.py` | Exercise ndarray queue observation on a private core using the queue project's test peer and the GUI's `native-observation` example. |
+| `test-native-registry.sh` | Start a private core and run the native registry tests. CI invokes it with the workspace coverage command. |
+| `export_actuator_layout.jl` | Validate and emit an offline actuator layout from an explicit YAML file. |
+
+`run-local-pipewireao-daemon.sh` starts a daemon from a PipeWireAO source
+build selected with `PIPEWIREAO_BUILD`. `run-gui.sh` launches the desktop
+against an installed SDK. The [GUI reference](../docs/gui-guide.md) describes
+the associated settings and view bindings.
+
+Run the Julia fixture tests with:
+
+```sh
+julia --startup-file=no --project=scripts scripts/runtests.jl
+```
