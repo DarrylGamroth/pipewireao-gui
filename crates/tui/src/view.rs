@@ -181,15 +181,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     draw_toolbar(frame, toolbar, app, &mut mouse);
     if app.shortcut_help.is_none() {
         draw_tiles(frame, browser, app, &mut mouse);
+        app.workspace
+            .record_tiles(mouse.tiles.iter().map(|&(panel, _)| panel));
     }
     if app.shortcut_help.is_none() && !workspace.is_empty() {
-        let displayed: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
-        let groups = crate::workspace::groups(app, &displayed);
+        let groups = crate::workspace::groups(app, app.workspace.displayed());
         let active = focused_panel(app);
         mouse.workspace = workspace;
-        mouse.workspace_search = app
-            .workspace
-            .draw(frame, workspace, &groups, active, displayed);
+        mouse.workspace_search = app.workspace.draw(frame, workspace, &groups, active);
         mouse.workspace_arrange = Rect {
             y: mouse.workspace_search.y.saturating_add(1),
             ..mouse.workspace_search

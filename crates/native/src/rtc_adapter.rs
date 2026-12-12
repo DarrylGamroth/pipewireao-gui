@@ -76,13 +76,21 @@ impl Drop for WorkerPermit {
 }
 /// Admission held by a queued or executing native operation, even after detach.
 #[derive(Debug)]
-pub struct OperationPermit(Arc<AtomicBool>);
+pub struct OperationPermit {
+    busy: Arc<AtomicBool>,
+    #[cfg(test)]
+    before_release: Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>,
+}
 impl OperationPermit {
     #[allow(dead_code)] // Used by the browser-control binary.
     pub fn reserve(busy: Arc<AtomicBool>) -> Result<Self, String> {
         busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "RTC operation is busy".to_owned())?;
-        Ok(Self(busy))
+        Ok(Self {
+            busy,
+            #[cfg(test)]
+            before_release: None,
+        })
     }
 
     /// Wait for admission before a read-only verification, within its original deadline.
@@ -114,7 +122,12 @@ impl OperationPermit {
 }
 impl Drop for OperationPermit {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        #[cfg(test)]
+        if let Some((arrived, resume)) = &self.before_release {
+            let _ = arrived.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(5));
+        }
+        self.busy.store(false, Ordering::Release);
     }
 }
 
@@ -555,6 +568,8 @@ impl RtcAdapter {
                     let command = match command_native(&request.command) {
                         Ok(c) => c,
                         Err(detail) => {
+                            drop(queued.artifact);
+                            drop(queued.admission);
                             let _ = sender.try_send(RtcEvent::NotSent {
                                 generation: request.generation,
                                 id: request.id,
@@ -660,7 +675,10 @@ impl RtcAdapter {
                         );
                         file.retain_on_drop(!consumed_or_not_sent);
                     }
-                    // Lease disposition is resolved even if the GUI detached.
+                    // A consumer can submit the next operation as soon as it receives the event.
+                    // Dispose of the artifact under admission, including on detach.
+                    drop(queued.artifact);
+                    drop(queued.admission);
                     if worker_stop.load(Ordering::Acquire) {
                         return;
                     }

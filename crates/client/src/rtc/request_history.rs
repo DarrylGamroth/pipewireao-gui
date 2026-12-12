@@ -80,16 +80,11 @@ pub fn outcome_label(outcome: &RtcLastOutcome) -> &'static str {
             RtcOutcome::Submitted => "submitted",
             RtcOutcome::Active => "active",
         },
-        RtcLastOutcome::Rejected { rejection, .. }
-            if matches!(
-                rejection.field.as_str(),
-                "control.before_send" | "bridge.before_send"
-            ) =>
-        {
-            "Not submitted"
-        }
-        RtcLastOutcome::Rejected { accepted: true, .. } => "Accepted operation failed",
-        RtcLastOutcome::Rejected { .. } => "Rejected by owner",
+        RtcLastOutcome::Rejected {
+            accepted,
+            rejection,
+            ..
+        } => rejection.label(*accepted),
         RtcLastOutcome::Unknown { .. } => "Unknown outcome · not retried",
     }
 }

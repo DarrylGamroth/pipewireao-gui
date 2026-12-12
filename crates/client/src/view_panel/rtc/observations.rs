@@ -237,7 +237,7 @@ fn show_outcome(ui: &mut egui::Ui, snapshot: &RtcSnapshot, last: &RtcLastOutcome
                 format!(
                     "{} · {}",
                     command_label(&request.command),
-                    if rejection.field == "control.before_send" {
+                    if rejection.before_send() {
                         "not submitted"
                     } else if *accepted {
                         "accepted operation failed"

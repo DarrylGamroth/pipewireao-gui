@@ -30,7 +30,7 @@ pub struct Arrangement {
     editor: Option<Arrange>,
     catalog_cursor: usize,
     loading: Option<LayoutPicker>,
-    pub terminal_width: u16,
+    preview_columns: usize,
     name: Option<TextInput>,
     message: String,
 }
@@ -109,15 +109,38 @@ impl Arrangement {
             }
         }
     }
-    fn persist(&mut self) {
-        if let Some(latest) = self.path.as_deref().and_then(|path| read(path).ok()) {
-            self.saved.named = latest.named;
+    fn latest(&self) -> io::Result<SavedLayouts> {
+        let Some(path) = &self.path else {
+            return Ok(self.saved.clone());
+        };
+        match read(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SavedLayouts::default()),
+            result => result,
         }
-        self.saved.current = self.current.clone();
-        self.message = match self.path.as_ref().map(|path| write(path, &self.saved)) {
-            Some(Ok(())) => "Layout saved locally".into(),
-            Some(Err(error)) => format!("Layout save failed: {error}"),
-            None => "Applied for this session; local state directory unavailable".into(),
+    }
+
+    // Merge only the edited part into the latest valid catalog. A failed read
+    // must never authorize replacing an existing file with our startup defaults.
+    fn save(&mut self, name: Option<&str>) -> io::Result<()> {
+        let mut merged = self.latest()?;
+        if let Some(name) = name {
+            let draft = self.editor.as_ref().expect("naming an open draft").draft();
+            merged.save(name, draft).map_err(io::Error::other)?;
+        } else {
+            merged.current = self.current.clone();
+        }
+        if let Some(path) = &self.path {
+            write(path, &merged)?;
+        }
+        self.saved = merged;
+        Ok(())
+    }
+
+    fn persist(&mut self) {
+        self.message = match self.save(None) {
+            Ok(()) if self.path.is_some() => "Layout saved locally".into(),
+            Ok(()) => "Applied for this session; local state directory unavailable".into(),
+            Err(error) => format!("Layout save failed: {error}"),
         };
     }
 }
@@ -236,23 +259,14 @@ pub fn key(app: &mut App, key: KeyCode) {
         match key {
             KeyCode::Esc => {}
             KeyCode::Enter => {
-                if let Some(latest) = state.path.as_deref().and_then(|path| read(path).ok()) {
-                    state.saved = latest;
-                }
-                match state
-                    .saved
-                    .save(input.text(), state.editor.as_ref().unwrap().draft())
-                {
-                    Ok(()) => {
-                        let result = state.path.as_deref().map(|path| write(path, &state.saved));
-                        state.message = match result {
-                            Some(Ok(())) => "Named layout saved".into(),
-                            Some(Err(error)) => format!("Layout save failed: {error}"),
-                            None => "Named layout saved for this session".into(),
-                        };
+                state.message = match state.save(Some(input.text())) {
+                    Ok(()) if state.path.is_some() => "Named layout saved".into(),
+                    Ok(()) => "Named layout saved for this session".into(),
+                    Err(error) => {
+                        state.name = Some(input);
+                        format!("Layout save failed: {error}")
                     }
-                    Err(error) => state.message = error.into(),
-                }
+                };
             }
             key => {
                 input.key(
@@ -277,7 +291,7 @@ pub fn key(app: &mut App, key: KeyCode) {
         }
         KeyCode::Char(' ') => editor.place(),
         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
-            let available = usize::from((state.terminal_width.saturating_sub(2) / 42).max(1));
+            let available = state.preview_columns.max(1);
             let columns = editor
                 .draft()
                 .template
@@ -320,8 +334,12 @@ pub fn key(app: &mut App, key: KeyCode) {
         KeyCode::Delete | KeyCode::Char('-') => editor.remove(),
         KeyCode::Char('s') => state.name = Some(TextInput::default()),
         KeyCode::Char('l') => {
-            if let Some(latest) = state.path.as_deref().and_then(|path| read(path).ok()) {
-                state.saved.named = latest.named;
+            match state.latest() {
+                Ok(latest) => state.saved.named = latest.named,
+                Err(error) => {
+                    state.message = format!("Layout load failed: {error}");
+                    return;
+                }
             }
             let mut choices: Vec<_> = app
                 .mirrors
@@ -365,12 +383,12 @@ pub fn key(app: &mut App, key: KeyCode) {
     }
 }
 
-pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    let state = &app.workspace.arrangement;
+pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
+    let catalog = layout_catalog(app);
+    let state = &mut app.workspace.arrangement;
     let Some(editor) = &state.editor else {
         return;
     };
-    let catalog = layout_catalog(app);
     let area = frame.area();
     frame.render_widget(Clear, area);
     let block = Block::bordered().title("Arrange layout… · local workspace");
@@ -398,6 +416,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         editor.draft().panels.len(),
         editor.draft().template,
     );
+    // Borders consume two rows. Switch to a scrolling list before they
+    // obscure panel names, preserving the same slot order and selection.
+    let compact = cells.iter().any(|area| area.height < 3);
+    state.preview_columns = if compact {
+        1
+    } else {
+        available_columns(preview)
+    };
+    let first = editor
+        .cursor()
+        .saturating_add(1)
+        .saturating_sub(usize::from(preview.height));
+    let mut offscreen_source = None;
     for (index, (id, area)) in editor.draft().panels.iter().zip(cells).enumerate() {
         let title = catalog
             .iter()
@@ -414,6 +445,21 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         } else {
             Style::new()
         };
+        if compact {
+            if let Some(row) = index
+                .checked_sub(first)
+                .filter(|&row| row < usize::from(preview.height))
+            {
+                let cursor = if editor.cursor() == index { "▶" } else { " " };
+                frame.render_widget(
+                    Line::styled(format!("{cursor} {}{marker} {title}", index + 1), style),
+                    Rect::new(preview.x, preview.y + row as u16, preview.width, 1),
+                );
+            } else if editor.picked() == Some(index) {
+                offscreen_source = Some(Line::raw(format!("{}{} {title}", index + 1, marker)));
+            }
+            continue;
+        }
         frame.render_widget(
             Paragraph::new(title).block(
                 Block::bordered()
@@ -463,6 +509,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         );
     } else if let Some(input) = &state.name {
         input.draw(frame, names, "Save named layout: ", Style::new());
+    } else if let Some(source) = offscreen_source {
+        frame.render_widget(source, names);
     } else {
         frame.render_widget(
             Paragraph::new(vec![Line::raw(format!(
@@ -480,11 +528,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     }
 }
 
+fn available_columns(area: Rect) -> usize {
+    usize::from((area.width / 42).max(1))
+}
+
 pub fn cells(area: Rect, count: usize, template: Template) -> Vec<Rect> {
     if count == 0 {
         return Vec::new();
     }
-    let available = usize::from((area.width / 42).max(1));
+    let available = available_columns(area);
     if template == Template::MainAndSidebar && available >= 2 && count > 1 {
         let [main, side] =
             Layout::horizontal([Constraint::Ratio(2, 3), Constraint::Ratio(1, 3)]).areas(area);
@@ -560,7 +612,7 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
         let screen: String = terminal
-            .draw(|frame| draw(frame, &app))
+            .draw(|frame| draw(frame, &mut app))
             .unwrap()
             .buffer
             .content
@@ -764,14 +816,82 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_storage_does_not_apply_a_layout() {
+    fn unreadable_catalog_survives_apply_visibility_and_named_save() {
+        use pipewireao_gui::workspace::PanelTab;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("layouts.json");
-        fs::write(&path, "bad json").unwrap();
-        let mut state = Arrangement::default();
-        state.load(Some(path));
-        assert!(state.current.is_none());
-        assert!(state.message.contains("failed"));
+        let future = br#"{"version":2,"current":null,"named":{"Observer":{"template":"Auto","panels":["RequestHistory"]}}}"#;
+        for data in [
+            future.as_slice(),
+            b"bad json",
+            &vec![b' '; MAX_LAYOUT_BYTES + 1],
+            &[0xff],
+        ] {
+            fs::write(&path, data).unwrap();
+            let mut app = App::new(None, None);
+            restore(&mut app, Some(path.clone()));
+            assert!(app.workspace.arrangement.current.is_none());
+            assert!(app.workspace.arrangement.message.contains("failed"));
+            begin(&mut app);
+            key(&mut app, KeyCode::Enter);
+            assert!(fs::read(&path).unwrap() == data);
+            assert!(app.status.contains("failed"));
+            app.workspace
+                .arrangement
+                .set_visibility(LayoutPanel::Tab(PanelTab::Graph), true);
+            assert!(fs::read(&path).unwrap() == data);
+            begin(&mut app);
+            for keycode in [KeyCode::Char('s'), KeyCode::Char('A'), KeyCode::Enter] {
+                key(&mut app, keycode);
+            }
+            let state = &app.workspace.arrangement;
+            assert!(state.message.contains("failed"));
+            assert!(state.editing());
+            assert!(!state.saved.named.contains_key("A"));
+            assert!(fs::read(&path).unwrap() == data);
+        }
+    }
+
+    #[test]
+    fn layout_writes_merge_the_latest_catalog_and_failures_leave_the_draft_retryable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layouts.json");
+        let mut app = App::new(None, None);
+        restore(&mut app, Some(path.clone()));
+        begin(&mut app);
+        let elsewhere = PanelLayout {
+            template: Template::ThreeColumns,
+            panels: vec![LayoutPanel::RequestHistory],
+        };
+        let mut other = SavedLayouts::default();
+        other.current = Some(elsewhere.clone());
+        other.save("Other", &elsewhere).unwrap();
+        write(&path, &other).unwrap();
+        for code in [KeyCode::Char('s'), KeyCode::Char('A'), KeyCode::Enter] {
+            key(&mut app, code);
+        }
+        let mut latest = read(&path).unwrap();
+        assert_eq!(latest.current, other.current);
+        assert_eq!(latest.named["Other"], elsewhere);
+        assert_ne!(latest.named["A"], elsewhere);
+        latest.save("New", &elsewhere).unwrap();
+        write(&path, &latest).unwrap();
+        key(&mut app, KeyCode::Enter);
+        let saved = read(&path).unwrap();
+        assert_eq!(saved.named, latest.named);
+        assert_eq!(saved.current.as_ref(), Some(&saved.named["A"]));
+
+        // A file where a directory is required produces a real read error even as root.
+        app.workspace.arrangement.path = Some(path.join("nested"));
+        begin(&mut app);
+        for code in [KeyCode::Char('s'), KeyCode::Char('B'), KeyCode::Enter] {
+            key(&mut app, code);
+        }
+        assert!(app.workspace.arrangement.message.contains("failed"));
+        assert!(!app.workspace.arrangement.saved.named.contains_key("B"));
+        app.workspace.arrangement.path = Some(path.clone());
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(read(&path).unwrap().named["B"], saved.named["A"]);
     }
 
     #[test]

@@ -180,7 +180,7 @@ impl LoopTable<'_> {
                 rejection,
                 ..
             }) => {
-                let label = if rejection.field == "control.before_send" {
+                let label = if rejection.before_send() {
                     "Update not submitted"
                 } else if *accepted {
                     "Accepted update failed"

@@ -368,9 +368,33 @@ fn validate_reply_identity(reply: &RtcReply, session: &mut Option<String>) -> bo
     reply.accepted == Some(false)
 }
 
+fn status_success(session_id: Option<&str>) -> RtcReply {
+    RtcReply {
+        accepted: Some(true),
+        id: "status".into(),
+        session_id: session_id.map(str::to_owned),
+        state: Some(RtcState::Running),
+        response: Ok((
+            RtcOutcome::Observed,
+            RtcResult::Status {
+                lifecycle_state: RtcState::Running,
+                running: true,
+                owned_nodes: 2,
+                owned_links: 1,
+                discarded_buffers: 0,
+            },
+        )),
+    }
+}
+
 #[test]
-fn identity_validation_requires_exact_identity_for_success_and_rejection() {
-    let mut session = Some("native-session:1".to_owned());
+fn identity_validation_learns_session_from_success_and_accepts_matching_rejection() {
+    let mut session = None;
+    assert!(!validate_reply_identity(
+        &status_success(Some("native-session:1")),
+        &mut session
+    ));
+    assert_eq!(session.as_deref(), Some("native-session:1"));
     let rejection = RtcReply {
         accepted: Some(false),
         id: "rejected".into(),
@@ -388,40 +412,13 @@ fn identity_validation_requires_exact_identity_for_success_and_rejection() {
 #[should_panic(expected = "RTC owner session was replaced")]
 fn identity_validation_rejects_replacement() {
     let mut session = Some("native-session:1".to_owned());
-    let replacement = RtcReply {
-        accepted: Some(true),
-        id: "status".into(),
-        session_id: Some("native-session:2".into()),
-        state: Some(RtcState::Running),
-        response: Ok((
-            RtcOutcome::Observed,
-            RtcResult::Status {
-                lifecycle_state: RtcState::Running,
-                running: true,
-                owned_nodes: 2,
-                owned_links: 1,
-                discarded_buffers: 0,
-            },
-        )),
-    };
-    validate_reply_identity(&replacement, &mut session);
+    validate_reply_identity(&status_success(Some("native-session:2")), &mut session);
 }
 
 #[test]
 #[should_panic(expected = "owner session identity")]
 fn identity_validation_rejects_success_without_identity() {
-    let mut session = None;
-    let success = RtcReply {
-        accepted: Some(true),
-        id: "success".into(),
-        session_id: None,
-        state: None,
-        response: Err(RtcRejection {
-            field: "session.status".into(),
-            message: "status unavailable".into(),
-        }),
-    };
-    validate_reply_identity(&success, &mut session);
+    validate_reply_identity(&status_success(None), &mut None);
 }
 
 impl Client {

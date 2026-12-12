@@ -1367,13 +1367,10 @@ impl App {
             }
             _ if write.reading_back => "Write acknowledged. Readback unavailable".into(),
             Some(RtcLastOutcome::Rejected {
-                accepted: false,
+                accepted,
                 rejection,
                 ..
-            }) => rejection.message.clone(),
-            Some(RtcLastOutcome::Rejected { rejection, .. }) => {
-                format!("Write outcome unknown. {}", rejection.message)
-            }
+            }) => rejection.write_failure(*accepted),
             _ => "Write outcome unknown. Reconnect and read the value.".into(),
         };
         self.status = match batch_total {

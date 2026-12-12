@@ -165,32 +165,84 @@ fn idle_transport_loss_without_request_revokes_admission_and_reports_generation(
     wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
 }
 
-#[test]
-fn idle_transport_loss_waits_behind_reply_and_detach_cancels_full_event_slot() {
+fn status_completion() -> Reply {
     use crate::native_rtc::control::envelope::{ControllerIdentity, ReplyHeader};
     use crate::native_rtc::session::replies::Completion;
+    Reply::SessionCompletion(Completion {
+        header: ReplyHeader {
+            version: 1,
+            endpoint_instance: 1,
+            controller: ControllerIdentity {
+                global_id: 1,
+                serial: 1,
+                instance: 1,
+            },
+            token: 1,
+            operation: 3,
+            result: 0,
+        },
+        lifecycle: LifecycleState::Ready,
+        result: Ok(ExecutionResult::Status {
+            lifecycle_state: LifecycleState::Ready,
+            status: Default::default(),
+        }),
+    })
+}
+
+#[test]
+fn guarded_completion_is_published_only_after_admission_is_released() {
+    let _lock = WORKER_TEST.lock().unwrap();
+    for reply in [Some(status_completion()), None] {
+        let success = reply.is_some();
+        let (mut adapter, arrival, release, commands, _) = fake_adapter_with_health(reply);
+        adapter.join_on_drop();
+        wait_for(|| adapter.poll_session()).unwrap();
+        let busy = Arc::new(AtomicBool::new(false));
+        let mut permit = OperationPermit::reserve(busy.clone()).unwrap();
+        // Stop precisely at the release boundary rather than racing the worker.
+        let (arrived, at_release) = mpsc::sync_channel(1);
+        let (resume, gate) = mpsc::sync_channel(1);
+        permit.before_release = Some((arrived, gate));
+        adapter
+            .submit_guarded(request(), None, Some(permit))
+            .unwrap();
+        arrival.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.send(()).unwrap();
+        at_release.recv_timeout(Duration::from_secs(2)).unwrap();
+        let early = adapter.poll();
+        let blocked = OperationPermit::reserve(busy.clone()).is_err();
+        resume.send(()).unwrap();
+        assert!(blocked);
+        assert!(
+            early.is_none(),
+            "received a completion while admission was held"
+        );
+        let event = wait_for(|| adapter.poll());
+        let next = OperationPermit::reserve(busy).unwrap();
+        if success {
+            assert!(matches!(event, RtcEvent::Reply { .. }));
+            adapter.submit_guarded(request(), None, Some(next)).unwrap();
+            arrival.recv_timeout(Duration::from_secs(2)).unwrap();
+            release.send(()).unwrap();
+            assert!(matches!(
+                wait_for(|| adapter.poll()),
+                RtcEvent::Unknown { .. }
+            ));
+            assert_eq!(commands.load(Ordering::Acquire), 2);
+        } else {
+            assert!(matches!(event, RtcEvent::Unknown { .. }));
+            assert!(adapter.submit_guarded(request(), None, Some(next)).is_err());
+            assert_eq!(commands.load(Ordering::Acquire), 1);
+        }
+    }
+}
+
+#[test]
+fn idle_transport_loss_waits_behind_reply_and_detach_cancels_full_event_slot() {
     let _lock = WORKER_TEST.lock().unwrap();
     wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
     for (detach, joined) in [(false, false), (true, false), (true, true)] {
-        let reply = Reply::SessionCompletion(Completion {
-            header: ReplyHeader {
-                version: 1,
-                endpoint_instance: 1,
-                controller: ControllerIdentity {
-                    global_id: 1,
-                    serial: 1,
-                    instance: 1,
-                },
-                token: 1,
-                operation: 3,
-                result: 0,
-            },
-            lifecycle: LifecycleState::Ready,
-            result: Ok(ExecutionResult::Status {
-                lifecycle_state: LifecycleState::Ready,
-                status: Default::default(),
-            }),
-        });
+        let reply = status_completion();
         let (mut adapter, arrival, release, commands, lost) = fake_adapter_with_health(Some(reply));
         if joined {
             adapter.join_on_drop();

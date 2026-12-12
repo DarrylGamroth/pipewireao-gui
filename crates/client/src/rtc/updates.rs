@@ -38,6 +38,7 @@ pub struct UpdateBatch<T> {
     remaining: VecDeque<T>,
     waiting: Option<String>,
     acknowledged: usize,
+    failed_before_send: bool,
     total: usize,
     ready: bool,
     stopped: Option<String>,
@@ -75,6 +76,7 @@ impl<T> UpdateBatch<T> {
             remaining: updates.into(),
             waiting: None,
             acknowledged: 0,
+            failed_before_send: false,
             ready: false,
             stopped: None,
         })
@@ -112,11 +114,17 @@ impl<T> UpdateBatch<T> {
                         self.acknowledged += 1;
                         self.waiting = None;
                     }
-                    RtcLastOutcome::Rejected { rejection, .. } => {
+                    RtcLastOutcome::Rejected {
+                        accepted,
+                        rejection,
+                        ..
+                    } => {
+                        // Dispatch removed this item from the queue even if it never reached the owner.
+                        self.failed_before_send = rejection.before_send();
                         return Err(format!(
-                            "Update {} rejected: {}",
+                            "Update {} — {}",
                             self.acknowledged + 1,
-                            rejection.message
+                            rejection.write_failure(*accepted)
                         ));
                     }
                     RtcLastOutcome::Unknown { detail, .. } => {
@@ -201,7 +209,7 @@ impl<T> UpdateBatch<T> {
 
     /// Number of operations that have not been submitted.
     pub fn remaining(&self) -> usize {
-        self.remaining.len()
+        self.remaining.len() + usize::from(self.failed_before_send)
     }
 
     /// Settle queued receipts from this attachment without releasing another update.
@@ -226,7 +234,7 @@ impl<T> UpdateBatch<T> {
             "{reason}. {} of {} operations acknowledged; {} not sent. No rollback or automatic retry.",
             self.acknowledged,
             self.total,
-            self.remaining.len()
+            self.remaining()
         )
     }
 }
@@ -370,8 +378,14 @@ mod tests {
         assert_eq!(batch.acknowledged, 3);
     }
     #[test]
-    fn rejected_or_unknown_step_does_not_release_remaining_updates() {
-        for unknown in [false, true] {
+    fn failed_step_reports_what_reached_the_owner_and_never_advances() {
+        for (field, accepted, label, unsent) in [
+            ("parameter", Some(true), "Accepted operation failed", 1),
+            ("parameter", Some(false), "Rejected by owner", 1),
+            ("control.before_send", Some(false), "Not submitted", 2),
+            ("bridge.before_send", Some(false), "Not submitted", 2),
+            ("transport", None, "unknown outcome", 1),
+        ] {
             let mut snapshot = snapshot();
             let mut batch = UpdateBatch::new(
                 &snapshot,
@@ -382,28 +396,41 @@ mod tests {
             acknowledge(&mut snapshot, first, RtcOutcome::Submitted);
             let second = dispatch(&mut batch, &mut snapshot, "second");
             snapshot.pending = None;
-            snapshot.last = Some(if unknown {
-                RtcLastOutcome::Unknown {
+            snapshot.fresh_status = false;
+            snapshot.last = Some(match accepted {
+                None => RtcLastOutcome::Unknown {
                     request: second,
-                    detail: "response lost".into(),
-                }
-            } else {
-                RtcLastOutcome::Rejected {
+                    detail: "fixture error".into(),
+                },
+                Some(accepted) => RtcLastOutcome::Rejected {
                     request: second,
-                    accepted: true,
+                    accepted,
                     rejection: RtcRejection {
-                        field: "parameter".into(),
-                        message: "owner refused".into(),
+                        field: field.into(),
+                        message: "fixture error".into(),
                     },
-                }
+                },
             });
-            assert!(matches!(
-                batch.observe(&snapshot),
-                UpdateProgress::Stopped(_)
-            ));
-            assert_eq!(batch.acknowledged, 1);
-            assert_eq!(batch.remaining.len(), 1);
-            assert!(batch.stopped_status("Stopped").contains("1 not sent"));
+            let UpdateProgress::Stopped(reason) = batch.observe(&snapshot) else {
+                panic!("batch continued after {label}");
+            };
+            let message = batch.stopped_status(&reason);
+            assert!(
+                message.contains("Update 2") && message.contains(label),
+                "{message}"
+            );
+            assert!(message.contains("fixture error"));
+            assert_eq!(message.contains("Read back"), accepted == Some(true));
+            assert!(
+                message.contains(&format!(
+                    "1 of 3 operations acknowledged; {unsent} not sent"
+                )),
+                "{message}"
+            );
+            assert_eq!(batch.remaining(), unsent);
+            assert!(batch.next_update().is_none());
+            snapshot.fresh_status = true;
+            assert_eq!(batch.observe(&snapshot), UpdateProgress::Stopped(reason));
         }
     }
     #[test]
@@ -418,7 +445,7 @@ mod tests {
             (
                 "rejected",
                 false,
-                "Update 1 rejected: owner refused. 0 of 2 operations acknowledged; 1 not sent",
+                "Update 1 — Rejected by owner: owner refused. 0 of 2 operations acknowledged; 1 not sent",
             ),
             (
                 "missing",

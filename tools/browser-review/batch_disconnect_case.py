@@ -169,7 +169,10 @@ class BatchFixture(DmFixture):
                 rejected = reply(correlation, request_id,
                                  record(pod_id(2), text('parameter'), text('Fixture rejected update')),
                                  accepted=False)
-                self.writes.append((session_id, name, route, accepted, rejected))
+                failed = reply(correlation, request_id,
+                               record(pod_id(2), text('parameter'), text('Readback failed')),
+                               accepted=True)
+                self.writes.append((session_id, name, route, accepted, rejected, failed))
                 return
             assert opcode == 2, (opcode, body)
             if command_id == 1:
@@ -219,19 +222,21 @@ def batch_disconnect(page, url, mode):
         wait_state(page, f'state.backend.prepared.length === {index} && !state.backend.busy')
         click(page, '+ Add', side='display', settled=True)
     submit_transaction(page)
-    _, _, route, accepted, rejected = wait_writes(page, fixture, 1)
+    _, _, route, accepted, rejected, failed = wait_writes(page, fixture, 1)
     if mode == 'final':
         route.send(accepted)
-        _, _, route, accepted, _ = wait_writes(page, fixture, 2)
+        _, _, route, accepted, *_ = wait_writes(page, fixture, 2)
     expected = {
         'accepted': '1 of 2 operations acknowledged; 1 not sent',
         'final': 'All 2 operations acknowledged.',
-        'rejected': 'Update 1 rejected: Fixture rejected update. 0 of 2 operations acknowledged; 1 not sent',
+        'rejected': 'Update 1 — Rejected by owner: Fixture rejected update. 0 of 2 operations acknowledged; 1 not sent',
+        'failed': ('Update 1 — Accepted operation failed: Readback failed. '
+                   'Read back the current value before resubmitting. 0 of 2 operations acknowledged; 1 not sent'),
         'missing': 'Update 1 has an unknown outcome:',
     }[mode]
     if mode != 'missing':
         count = pause_frames(page, '/rtc')
-        route.send(rejected if mode == 'rejected' else accepted)
+        route.send({'rejected': rejected, 'failed': failed}.get(mode, accepted))
         wait_message(page, '/rtc', count)
         route.close()
         page.wait_for_function("receiptClock.closes['/rtc'] === 1", polling=10)
@@ -250,7 +255,7 @@ def batch_disconnect(page, url, mode):
     for outcome in history:
         assert original in outcome and REPLACEMENT not in outcome, outcome
     assert history[-1].startswith(dict(accepted='Accepted', final='Accepted',
-                                       rejected='Rejected', missing='Unknown')[mode]), history
+                                       rejected='Rejected', failed='Rejected', missing='Unknown')[mode]), history
     click(page, 'Transaction', side='tree', settled=True)
     text_at(page, summary, side='display')
     return dict(status=summary, writes=mutations)
@@ -258,7 +263,7 @@ def batch_disconnect(page, url, mode):
 
 def batch_disconnects(new, url):
     results = {}
-    for mode in ('accepted', 'rejected', 'final', 'missing'):
+    for mode in ('accepted', 'rejected', 'failed', 'final', 'missing'):
         context, page = new()
         try:
             results[mode] = batch_disconnect(page, url, mode)

@@ -182,6 +182,7 @@ impl Dom {
             }
         });
         let mut first_focusable = None;
+        let mut tab_lists = HashMap::<Option<NodeId>, Vec<NodeId>>::new();
         for (id, parent, view) in views {
             let parent_element = parent
                 .and_then(|parent| self.entries.get(&parent))
@@ -212,7 +213,30 @@ impl Dom {
             if entry.view.focusable && !entry.view.disabled {
                 first_focusable.get_or_insert(id);
             }
+            if entry.view.kind == Kind::Button("tab") && entry.view.focusable {
+                tab_lists.entry(parent).or_default().push(id);
+            }
             siblings.insert(parent, entry.element.clone());
+        }
+        // A removed or disabled tab may have held the only tab stop. Siblings
+        // whose AccessKit views stayed identical still need to participate.
+        for tabs in tab_lists.values() {
+            let element = |id: &NodeId| &self.entries[id].element;
+            let stop = tabs
+                .iter()
+                .find(|id| element(id).has_attribute("data-tab-focus"))
+                .or_else(|| {
+                    tabs.iter().find(|id| {
+                        element(id).get_attribute("aria-selected").as_deref() == Some("true")
+                    })
+                })
+                .unwrap_or(&tabs[0]);
+            for id in tabs {
+                let index = if id == stop { "0" } else { "-1" };
+                if element(id).get_attribute("tabindex").as_deref() != Some(index) {
+                    element(id).set_attribute("tabindex", index)?;
+                }
+            }
         }
         let restore = if modal.is_none() && self.modal.is_some() {
             self.return_focus.take()
@@ -523,15 +547,13 @@ impl View {
             "" if matches!(self.kind, Kind::Button(_)) => attr(element, "aria-pressed", toggled)?,
             _ => {}
         }
-        if self.focusable {
-            let selected_tab = role != "tab"
-                || element.has_attribute("data-tab-focus")
-                || element.parent_element().is_none_or(|parent| {
-                    parent
-                        .query_selector("[data-tab-focus]")
-                        .is_ok_and(|found| found.is_none())
-                }) && element.get_attribute("aria-selected").as_deref() == Some("true");
-            element.set_attribute("tabindex", if selected_tab { "0" } else { "-1" })?;
+        if role == "tab" {
+            if !self.focusable {
+                element.remove_attribute("data-tab-focus")?;
+                element.set_attribute("tabindex", "-1")?;
+            }
+        } else if self.focusable {
+            element.set_attribute("tabindex", "0")?;
         } else if matches!(
             self.kind,
             Kind::Input(_) | Kind::Multiline | Kind::Button(_)
@@ -728,7 +750,10 @@ pub(super) fn move_between_tabs(element: &Element, key: &str) -> bool {
         .item(next)
         .and_then(|node| node.dyn_into::<Element>().ok())
     {
-        let _ = element.remove_attribute("data-tab-focus");
+        if let Ok(Some(previous)) = list.query_selector("[data-tab-focus]") {
+            let _ = previous.remove_attribute("data-tab-focus");
+            let _ = previous.set_attribute("tabindex", "-1");
+        }
         let _ = element.set_attribute("tabindex", "-1");
         let _ = tab.set_attribute("data-tab-focus", "");
         let _ = tab.set_attribute("tabindex", "0");

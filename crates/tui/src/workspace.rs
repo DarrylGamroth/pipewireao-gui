@@ -107,6 +107,15 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    pub fn record_tiles(&mut self, panels: impl Iterator<Item = Panel>) {
+        self.displayed.clear();
+        self.displayed.extend(panels);
+    }
+
+    pub fn displayed(&self) -> &[Panel] {
+        &self.displayed
+    }
+
     pub fn pinned(&self, panel: Panel) -> bool {
         self.pins.contains(&panel)
     }
@@ -134,7 +143,6 @@ impl Workspace {
     }
 
     pub fn resize(&mut self, width: u16) {
-        self.arrangement.terminal_width = width;
         self.compact = width < SIDEBAR_WIDTH + MIN_CONTENT_WIDTH;
     }
 
@@ -275,7 +283,6 @@ impl Workspace {
         area: Rect,
         groups: &[Group<Panel>],
         active: Option<Panel>,
-        displayed: Vec<Panel>,
     ) -> Rect {
         if self.compact {
             frame.render_widget(Clear, area);
@@ -308,7 +315,6 @@ impl Workspace {
             frame.render_widget(Line::raw(prompt), search);
         }
 
-        self.displayed = displayed;
         let query = self
             .searching
             .as_ref()

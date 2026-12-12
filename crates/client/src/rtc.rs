@@ -449,6 +449,35 @@ pub struct RtcRejection {
     pub message: String,
 }
 
+impl RtcRejection {
+    pub(crate) fn before_send(&self) -> bool {
+        matches!(
+            self.field.as_str(),
+            "control.before_send" | "bridge.before_send"
+        )
+    }
+
+    fn label(&self, accepted: bool) -> &'static str {
+        if self.before_send() {
+            "Not submitted"
+        } else if accepted {
+            "Accepted operation failed"
+        } else {
+            "Rejected by owner"
+        }
+    }
+
+    /// An accepted write can take effect even if its completion reports failure.
+    pub fn write_failure(&self, accepted: bool) -> String {
+        let advice = if accepted && !self.before_send() {
+            ". Read back the current value before resubmitting"
+        } else {
+            ""
+        };
+        format!("{}: {}{advice}", self.label(accepted), self.message)
+    }
+}
+
 /// One validated response from the local owner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RtcReply {

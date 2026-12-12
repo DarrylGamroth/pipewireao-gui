@@ -937,6 +937,43 @@ fn scalar_write_is_confirmed_and_retains_queued_readback_on_disconnect() {
 }
 
 #[test]
+fn failed_scalar_writes_distinguish_owner_acceptance_without_replay() {
+    for (accepted, label) in [
+        (Some(true), "Accepted operation failed"),
+        (Some(false), "Rejected by owner"),
+        (None, "Not submitted"),
+    ] {
+        let (mut app, peer) = app();
+        let request = request_write(&mut app, &peer);
+        peer.send(match accepted {
+            Some(accepted) => RtcEvent::Reply {
+                generation: request.generation,
+                reply: RtcReply {
+                    accepted: Some(accepted),
+                    id: request.id,
+                    session_id: request.session_id,
+                    state: None,
+                    response: Err(pipewireao_gui::rtc::RtcRejection {
+                        field: "properties".into(),
+                        message: "fixture error".into(),
+                    }),
+                },
+            },
+            None => RtcEvent::NotSent {
+                generation: request.generation,
+                id: request.id,
+                detail: "fixture error".into(),
+            },
+        });
+        app.poll();
+        assert!(app.status.contains(label), "{}", app.status);
+        assert_eq!(app.status.contains("Read back"), accepted == Some(true));
+        assert!(app.status.contains("fixture error"));
+        assert!(peer.take_request().is_none());
+    }
+}
+
+#[test]
 fn loss_after_submission_leaves_an_unknown_outcome_without_replay() {
     let (mut app, peer) = app();
     let request = request_write(&mut app, &peer);

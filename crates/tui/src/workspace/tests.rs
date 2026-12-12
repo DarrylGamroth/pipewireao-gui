@@ -1,39 +1,5 @@
 use super::*;
 
-#[test]
-fn hiding_a_chart_from_its_panel_updates_the_arranged_layout() {
-    use pipewireao_gui::workspace::arrange::{Layout, Template};
-
-    let mut app = app();
-    let chart = LayoutPanel::Tab(PanelTab::View("rms".into()));
-    app.workspace.arrangement.current = Some(Layout {
-        template: Template::TwoColumns,
-        panels: vec![chart.clone(), LayoutPanel::Tab(PanelTab::RtcSession)],
-    });
-    Panel::Chart(0).focus(&mut app);
-    let mut terminal = Terminal::new(TestBackend::new(170, 48)).unwrap();
-    assert!(
-        draw(&mut app, &mut terminal)
-            .1
-            .tiles
-            .iter()
-            .any(|&(panel, _)| panel == Panel::Chart(0))
-    );
-
-    app.key(KeyCode::Enter);
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    assert_eq!(mouse.tiles.len(), 1);
-    assert_eq!(mouse.tiles[0].0, Panel::Session);
-    assert!(!app.measurements.panel_open(0));
-    assert!(
-        !app.workspace
-            .arrangement
-            .current
-            .unwrap()
-            .panels
-            .contains(&chart)
-    );
-}
 use crate::{
     measurements::tests::measurements,
     mirrors::tests::shape_fixture,
@@ -63,6 +29,94 @@ fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> (Vec<String>, Mo
         .map(|row| row.iter().map(|cell| cell.symbol()).collect())
         .collect();
     (rows, mouse)
+}
+
+#[test]
+fn hiding_an_arranged_chart_keeps_only_the_other_tiles_even_without_a_sidebar() {
+    use pipewireao_gui::workspace::arrange::{Layout, Template};
+    for width in [50, 170] {
+        let mut app = app();
+        let mut terminal = Terminal::new(TestBackend::new(width, 45)).unwrap();
+        app.key(KeyCode::F(2));
+        draw(&mut app, &mut terminal);
+        assert!(app.workspace.visible());
+        app.workspace.arrangement.current = Some(Layout {
+            template: Template::Auto,
+            panels: vec![
+                LayoutPanel::Tab(PanelTab::View("closed".into())),
+                LayoutPanel::Tab(PanelTab::Graph),
+            ],
+        });
+        app.key(KeyCode::Char('A'));
+        assert!(app.workspace.arrangement.editing());
+        app.key(KeyCode::Enter);
+        let (_, mouse) = draw(&mut app, &mut terminal);
+        assert_eq!(app.workspace.visible(), width == 170);
+        assert_eq!(focused_panel(&app), Some(Panel::Chart(2)));
+        assert!(mouse.tiles.iter().any(|tile| tile.0 == Panel::Chart(2)));
+        app.key(KeyCode::Enter);
+        let (_, mouse) = draw(&mut app, &mut terminal);
+        assert_eq!(focused_panel(&app), Some(Panel::Graph));
+        assert_eq!(
+            mouse.tiles.iter().map(|tile| tile.0).collect::<Vec<_>>(),
+            [Panel::Graph]
+        );
+        assert!(!app.measurements.panel_open(2));
+        assert_eq!(
+            app.workspace.arrangement.current.as_ref().unwrap().panels,
+            [LayoutPanel::Tab(PanelTab::Graph)]
+        );
+    }
+}
+
+#[test]
+fn short_arrange_previews_keep_each_selected_panel_and_source_identifiable() {
+    use pipewireao_gui::workspace::arrange::{Layout, Template};
+    for (width, height, count) in [(80, 24, 6), (80, 24, 11), (54, 17, 11), (120, 24, 11)] {
+        let mut app = app();
+        let catalog = layout_catalog(&app);
+        let slots = &catalog[..count];
+        app.workspace.arrangement.current = Some(Layout {
+            template: Template::TwoColumns,
+            panels: slots.iter().map(|(id, _, _)| id.clone()).collect(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        crate::arrange::begin(&mut app);
+        draw(&mut app, &mut terminal);
+        app.key(KeyCode::Char(' '));
+        for (index, (_, _, title)) in slots.iter().enumerate() {
+            let (rows, _) = draw(&mut app, &mut terminal);
+            let preview = &rows[3..rows.len() - 8];
+            let selected = preview
+                .iter()
+                .find(|row| row.contains('▶'))
+                .expect("selected slot");
+            assert!(
+                selected.contains(title),
+                "{index} {title} missing from {selected}"
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains(&format!("1 [source] {}", slots[0].2))),
+                "picked panel disappeared at slot {index}"
+            );
+            if height == 24 {
+                assert!(
+                    slots
+                        .iter()
+                        .all(|(_, _, title)| preview.iter().any(|row| row.contains(title)))
+                );
+            }
+            if index + 1 < count {
+                app.key(KeyCode::Down);
+            }
+        }
+        app.key(KeyCode::Char(' '));
+        app.key(KeyCode::Enter);
+        let arranged = &app.workspace.arrangement.current.as_ref().unwrap().panels;
+        assert_eq!(arranged[0], slots[count - 1].0);
+        assert_eq!(arranged[count - 1], slots[0].0);
+    }
 }
 
 fn search(app: &mut App, query: &str) {

@@ -549,8 +549,12 @@ mod tests {
         assert_eq!(editor.draft().panels[1], before[0]);
         harness.get_by_label("Name").click();
         harness.run();
+        harness.event(egui::Event::Text("Night".into()));
         harness.key_press(egui::Key::Space);
+        harness.event(egui::Event::Text(" ".into()));
+        harness.event(egui::Event::Text("shift".into()));
         harness.run();
+        assert_eq!(harness.state().name, "Night shift");
         assert_eq!(harness.state().editor.as_ref().unwrap().picked(), None);
     }
 

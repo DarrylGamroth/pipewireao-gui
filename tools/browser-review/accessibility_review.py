@@ -167,9 +167,27 @@ def run(page, url):
     expect(tab).to_have_attribute('aria-selected', 'true')
     assert ax_property(ax_node(cdp, 'tab', 'RTC session'), 'selected') is True
     assert any(node.get('role', {}).get('value') == 'tablist' for node in ax_tree(cdp))
-    tab.press('ArrowLeft')
-    expect(graph_tab).to_be_focused()
-    expect(tab).to_have_attribute('aria-selected', 'true')
+    # Removing the roving tab must leave a keyboard entry point even if the
+    # surviving tab's name, selection and bounds are unchanged.
+    for removed, direction in [('File inspection', 'ArrowRight'), ('PipeWire graph', 'ArrowLeft')]:
+        tab.press(direction)
+        other = page.get_by_role('tab', name=removed, exact=True)
+        expect(other).to_be_focused()
+        expect(other).to_have_attribute('tabindex', '0')
+        expect(tab).to_have_attribute('tabindex', '-1')
+        expect(tab).to_have_attribute('aria-selected', 'true')
+        workspace.get_by_role('button', name=f'Hide {removed}', exact=True).press('Enter')
+        expect(other).to_have_count(0)
+        expect(tab).to_have_attribute('tabindex', '0')
+        expect(page.locator('[role="tab"][tabindex="0"]')).to_have_count(1)
+        tab.press('Tab')
+        expect(tab).not_to_be_focused()
+        page.keyboard.press('Shift+Tab')
+        expect(tab).to_be_focused()
+        page.keyboard.press('Shift+Tab')
+        expect(tab).not_to_be_focused()
+        page.keyboard.press('Tab')
+        expect(tab).to_be_focused()
 
     help_button = page.get_by_role('group', name='Workstation controls').get_by_role('button', name='Help', exact=True)
     help_button.press('Enter')
@@ -219,8 +237,12 @@ def main():
         page = browser.new_page(viewport={'width': 1280, 'height': 850})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        run(page, args.url)
-        assert not errors, errors
+        try:
+            run(page, args.url)
+            assert not errors, errors
+        finally:
+            page.close()
+            browser.close()
         print('Chromium accessibility tree and keyboard flow passed')
 
 
