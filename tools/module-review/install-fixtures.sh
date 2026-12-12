@@ -13,8 +13,8 @@ download() {
     printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
 }
 
-download 'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v4.0.11%2B0/PipeWireAO.v4.0.11.x86_64-linux-gnu.tar.gz' \
-    fd8a53541c3b5ac1b5d7a8145bbbae5bfcbe7713403c257a1ea5e90582806a24 "$destination/sdk.tar.gz"
+download 'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v4.0.12%2B0/PipeWireAO.v4.0.12.x86_64-linux-gnu.tar.gz' \
+    3db93b19f58c65917c8c58021ba6b4e873dd3037285e191ad7eec52880a4624c "$destination/sdk.tar.gz"
 download 'https://github.com/DarrylGamroth/pipewireao-spa-plugins-core/releases/download/PipeWireAOQueue-v0.1.0%2B0/PipeWireAOQueue.v0.1.0.x86_64-linux-gnu.tar.gz' \
     df0190fd2c25e46b5e316a3e04a992bf444d9de726430e0357fa980a7faebc4e "$destination/queue.tar.gz"
 tar -xzf "$destination/sdk.tar.gz" -C "$sdk"

@@ -23,6 +23,13 @@ Status, two browser clients switching sessions, and bridge unload. The FITS
 plugin, queue module, and fixture SDK are pinned by the installer. The fixture
 uses loopback ports and creates its own discovery directory.
 
+The live test copies the Julia fixture project and manifest to its temporary
+directory. It resolves the exact PipeWireAORTC and PipeWireAO_jll versions
+from the project and preserves the other registry package versions. Bundled
+libraries follow the Julia installation. Keep the installer’s SDK download
+and checksum aligned with the PipeWireAO_jll pin.
+The Status fixture does not require AdaptiveOpticsSim.
+
 From the repository root, keep the usual native build SDK environment active.
 Install Meson, Ninja, Julia 1.13, cargo-llvm-cov 0.9.1, and Playwright 1.64.0
 with Chromium. Build the browser with its `review` feature.
@@ -32,7 +39,7 @@ scratch=$(mktemp -d)
 export CARGO_TARGET_DIR="$scratch/target"
 export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
 tools/module-review/install-fixtures.sh "$scratch/fixtures"
-julia --startup-file=no --project=tools/module-review/fixture -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git")); Pkg.instantiate()'
+julia --startup-file=no -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git"))'
 (cd browser && trunk build --locked --release --features review --dist "$scratch/browser")
 scripts/test-native-coverage.sh "$scratch/fixtures/sdk" "$scratch/browser" "$scratch/lcov.info"
 rm -r -- "$scratch"

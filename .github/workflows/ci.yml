@@ -68,7 +68,7 @@ jobs:
       - name: Install public coverage fixtures
         run: |
           tools/module-review/install-fixtures.sh "$RUNNER_TEMP/coverage-fixtures"
-          julia --startup-file=no --project=tools/module-review/fixture -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git")); Pkg.instantiate()'
+          julia --startup-file=no -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git"))'
       - uses: actions/download-artifact@v7
         with:
           name: browser-review

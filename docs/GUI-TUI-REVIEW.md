@@ -29,6 +29,12 @@ Formatting, dependency checks, native workspace Clippy, all three WebAssembly ch
 
 The native build still reports five pre-existing warnings in vendored smithay-client-toolkit. The private PipeWire fixture logged port suspend warnings during teardown and passed its lifecycle checks. Seventeen gated tests were outside this run. These are local software results. They do not establish hardware correctness, timing qualification or remote CI status.
 
+## Fixture review at merge
+
+The fixture update pairs PipeWireAORTC 0.7.42 with its required SDK 4.0.12. The installer checksum matched the registered Linux x86-64 artifact. With the original lock and the updated project, a plain Julia instantiate still selected RTC 0.7.40 and SDK 4.0.11. The [live harness](../tools/module-review/live_coverage.py) now updates only the two pinned registry packages in a temporary project. The original manifest stays untouched.
+
+The repeat coverage run started from the committed lock on Julia 1.13.5. It passed 1,747 default tests and eight gated tests, including RTC Status and native observation. Browser streams, session switching and unload passed. Line coverage was 79,690 of 87,748 (90.82%). The fixture requires Julia 1.13, excluding 1.10 LTS. AdaptiveOpticsSim and its PipeWire HIL package were absent from the resolved environment. The RTC AOS extension stayed unloaded, so this run gives no evidence about compatibility with the upcoming AOS changes.
+
 The following findings and evidence describe the original review, before remediation.
 
 ## WT-01 · P1 · Ordered updates misreport failed operations as rejected

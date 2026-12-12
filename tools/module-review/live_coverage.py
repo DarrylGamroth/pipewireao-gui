@@ -196,6 +196,20 @@ def native_test(env, name):
 
 
 def exercise(args, directory, stack):
+    # The checked-in lock supplies transitive versions. Resolve the exact RTC
+    # and SDK pins in a private copy so local fixture edits stay untouched.
+    project = directory / "fixture"
+    project.mkdir()
+    for name in ("Project.toml", "Manifest.toml"):
+        shutil.copyfile(PROJECT / name, project / name)
+    julia = ["julia", "--startup-file=no", "--threads=1", f"--project={project}"]
+    subprocess.run(julia + ["-e", """
+        using Pkg
+        Pkg.update(["PipeWireAORTC", "PipeWireAO_jll"];
+                   preserve=Pkg.PRESERVE_ALL, update_registry=false)
+        Pkg.instantiate(; update_registry=false)
+    """], check=True)
+
     sdk = args.sdk
     config = directory / "config"
     (config / "pipewire.conf.d").mkdir(parents=True)
@@ -218,7 +232,7 @@ context.spa-libs = { api.fits.* = fits/libspa-fits }
                PIPEWIREAO_SPA_PLUGIN_DIR=str(sdk / "lib/spa-ao-0.2"),
                PIPEWIREAO_MODULE_DIR=str(sdk / "lib/pipewire-ao-0.3"),
                PIPEWIREAO_DLCLOSE="true", PIPEWIREAO_GUI_TEST_INSTALLED_PLUGINS="1",
-               JULIA_LOAD_PATH=f"{PROJECT}:@stdlib", OPENBLAS_NUM_THREADS="1")
+               JULIA_LOAD_PATH=f"{project}:@stdlib", OPENBLAS_NUM_THREADS="1")
     env.pop("PIPEWIRE_REMOTE", None)
     core = child(stack, [sdk / "bin/pipewire-ao"], env)
     deadline = time.monotonic() + 10
@@ -227,7 +241,6 @@ context.spa-libs = { api.fits.* = fits/libspa-fits }
         time.sleep(0.025)
 
     native_test(env, "native_observation_lifecycle")
-    julia = ["julia", "--startup-file=no", "--threads=1", f"--project={PROJECT}"]
     source = child(stack, julia + [OBSERVATION, "--installed-plugins", "--width", "32",
                                    "--height", "24", "--rate", "30/1"],
                    env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
