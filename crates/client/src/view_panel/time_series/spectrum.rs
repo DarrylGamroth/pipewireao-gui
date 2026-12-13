@@ -471,7 +471,7 @@ impl TimeSeriesPanel {
                 let settings = self.presentation.spectrum.as_mut().unwrap();
                 show_settings_grid(ui, &spec.id, |ui| {
                     for (index, label) in SpectrumSettings::LIMITS.into_iter().enumerate() {
-                        ui.label(label);
+                        let label = ui.label(label);
                         let mut value = [settings.minimum_hz, settings.maximum_hz][index];
                         if ui
                             .add(
@@ -479,6 +479,7 @@ impl TimeSeriesPanel {
                                     .range(0.0..=f64::MAX)
                                     .speed(0.1),
                             )
+                            .labelled_by(label.id)
                             .changed()
                             && !settings.set_limit(index, value)
                         {

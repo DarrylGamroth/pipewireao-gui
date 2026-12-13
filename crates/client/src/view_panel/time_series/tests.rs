@@ -1245,6 +1245,11 @@ fn chart_help_matches_the_displayed_chart_and_range_mode() {
             "near a point",
         ),
         (
+            OperatorViewSpec::TimeSeries(spectrum_spec()),
+            "Zero maximum follows Nyquist",
+            "nearest sample in time",
+        ),
+        (
             OperatorViewSpec::TimeSeries(xy_spec()),
             "Hover near a point",
             "Turn on Autoscale",
@@ -2252,6 +2257,62 @@ fn spectrum_saturated_counter_and_zero_bins_preserve_the_band() {
 }
 
 #[test]
+fn spectrum_settings_export_all_channels_from_a_frozen_view_and_reset_to_live() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    let spec = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(spectrum_frame(&PACKET, 1)), &spec);
+    let details = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone())).details();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(600., 900.))
+        .build_ui_state(
+            |ui, panel| {
+                crate::export::set_available(ui.ctx());
+                panel.show(
+                    ui,
+                    &spec,
+                    &ClientSnapshot::default(),
+                    &details,
+                    PanelContent::Settings,
+                    egui::Id::unique("spectrum-settings"),
+                );
+            },
+            panel,
+        );
+    for label in ["Output", "Freeze spectrum", "Export"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let panel = harness.state_mut();
+    assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
+    let frozen = panel.spectrum_plot(&spec).unwrap();
+    assert!(frozen.caption.contains(DATA_STALE));
+    assert_eq!(frozen.traces.len(), 1);
+
+    harness.get_by_label("Export spectrum CSV…").click();
+    harness.run();
+    let (filename, csv) = crate::export::take_text(&harness.ctx).unwrap();
+    assert_eq!(filename, "spectrum.csv");
+    let mut lines = csv.lines();
+    assert!(lines.next().unwrap().contains("\"Output PSD (m OPD)²/Hz\""));
+    let output = lines.next_back().unwrap().strip_prefix("8,0,").unwrap();
+    assert_eq!(output.parse::<f64>().unwrap(), 8e-18);
+    assert!(crate::export::take_text(&harness.ctx).is_none());
+
+    harness.get_by_label("Reset display").click();
+    harness.run();
+    assert!(harness.state().spectrum_plot(&spec).is_none());
+    harness
+        .state_mut()
+        .update(&snapshot(spectrum_frame(&PACKET, 2)), &spec);
+    assert_eq!(
+        harness.state().spectrum_plot(&spec).unwrap().traces.len(),
+        2
+    );
+}
+
+#[test]
 fn spectrum_egui_draws_graph_status_and_channel_peaks() {
     let spec = spectrum_spec();
     let details = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone())).details();
@@ -2274,14 +2335,11 @@ fn spectrum_egui_draws_graph_status_and_channel_peaks() {
         "{labels}"
     );
     assert!(labels.contains("2/8 averages"));
-    context.run_test_ui(egui::RawInput::default(), |ui| {
-        panel.show(
-            ui,
-            &spec,
-            &ClientSnapshot::default(),
-            &details,
-            PanelContent::Settings,
-            id,
-        );
+    assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
+    let stale = interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let messages = stale.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text()),
+        _ => None,
     });
+    assert!(messages.eq([DATA_STALE]));
 }
