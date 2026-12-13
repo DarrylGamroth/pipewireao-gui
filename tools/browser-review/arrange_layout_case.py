@@ -57,7 +57,10 @@ def arranged_layout(page, url, attach, reconnect):
         "key => JSON.parse(localStorage.getItem(key))?.named?.Alignment", arg=STORAGE_KEY
     ).json_value()
     assert named["template"] == "TwoColumns", named
-    click(page, "Apply layout")
+    # Storage updates before the save notice moves Apply and the dialog recenters.
+    text_at(page, "Named layout saved")
+    click(page, "Apply layout", settled=True)
+    expect(dialog).to_have_count(0)
     page.wait_for_function(
         "key => JSON.parse(localStorage.getItem(key))?.current?.template === 'TwoColumns'",
         arg=STORAGE_KEY,
