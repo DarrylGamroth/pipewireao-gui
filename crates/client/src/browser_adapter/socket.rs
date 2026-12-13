@@ -1,44 +1,29 @@
 use super::{
     assembly::{self, Assembler},
-    projection::{self, MAX_REPLY, Registry, SampleChunk},
+    events,
+    projection::{self, Registry, SampleChunk},
 };
 use crate::{
     bridge_pod::{self, Value},
     bridge_properties,
     bridge_protocol::{self, Header, Kind},
+    browser_transport::Inbox,
     client::*,
 };
 use js_sys::{Array, ArrayBuffer, Uint8Array};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
-// Server credit bounds one sample. The callback inbox additionally caps copied
-// bytes/messages while the GUI is hidden; overflow retires that socket.
-const INBOX_BYTES: usize = 12 * 1024 * 1024;
-const INBOX_MESSAGES: usize = 300;
 const OUTBOX_BYTES: u32 = 64 * 1024;
-const SAMPLE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const SAMPLE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const SOCKET_FAILED: &str = "Bridge WebSocket failed";
 
-#[derive(Default)]
-struct Inbox {
-    frames: VecDeque<Vec<u8>>,
-    bytes: usize,
-    failure: Option<String>,
-}
-impl Inbox {
-    fn fail(&mut self, diagnostic: String) {
-        self.failure.get_or_insert(diagnostic);
-        self.frames.clear();
-        self.bytes = 0;
-    }
-}
 struct Socket {
     ws: WebSocket,
     inbox: Rc<RefCell<Inbox>>,
@@ -71,7 +56,7 @@ impl Socket {
         let ws = WebSocket::new_with_str_sequence(url, &protocols)
             .map_err(|_| "could not open bridge WebSocket")?;
         ws.set_binary_type(BinaryType::Arraybuffer);
-        let inbox = Rc::new(RefCell::new(Inbox::default()));
+        let inbox = Rc::new(RefCell::new(events::inbox(full_profile)));
         let message_inbox = Rc::clone(&inbox);
         let message_ws = ws.clone();
         let message_notify = Rc::clone(&notifier);
@@ -84,32 +69,13 @@ impl Socket {
                 let data = event
                     .data()
                     .dyn_into::<ArrayBuffer>()
-                    .map_err(|_| "bridge sent non-binary data")?;
+                    .map_err(|_| "bridge sent non-binary data".to_owned())?;
                 let bytes = Uint8Array::new(&data);
                 let len = bytes.length() as usize;
-                if len > MAX_REPLY + bridge_protocol::HEADER_LEN
-                    || inbox.frames.len()
-                        >= if full_profile {
-                            2 * projection::MAX_FULL_SAMPLE / projection::CHUNK_BYTES + 64
-                        } else {
-                            INBOX_MESSAGES
-                        }
-                    || inbox.bytes.checked_add(len).is_none_or(|n| {
-                        n > if full_profile {
-                            2 * projection::MAX_FULL_SAMPLE + 2 * MAX_REPLY
-                        } else {
-                            INBOX_BYTES
-                        }
-                    })
-                {
-                    return Err("bridge callback inbox limit exceeded");
-                }
-                inbox.bytes += len;
-                inbox.frames.push_back(bytes.to_vec());
-                Ok(())
+                inbox.push(event.time_stamp() / 1000.0, len, || bytes.to_vec())
             })();
             if let Err(error) = result {
-                inbox.fail(error.into());
+                inbox.fail(error);
                 let _ = message_ws.close();
             }
             drop(inbox);
@@ -160,14 +126,6 @@ impl Socket {
             registry: None,
             request_id: 0,
         })
-    }
-    fn drain(&mut self) -> Result<Vec<Vec<u8>>, String> {
-        let mut inbox = self.inbox.borrow_mut();
-        if let Some(error) = inbox.failure.take() {
-            return Err(error);
-        }
-        inbox.bytes = 0;
-        Ok(inbox.frames.drain(..).collect())
     }
     fn send(&mut self, kind: Kind, value: Value, request: Option<u64>) -> Result<u64, String> {
         let generation = self
@@ -236,9 +194,26 @@ impl Drop for Socket {
         self.ws.set_onclose(None);
         self.ws.set_onerror(None);
         let _ = self.ws.close();
-        let mut inbox = self.inbox.borrow_mut();
-        inbox.frames.clear();
-        inbox.bytes = 0;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PendingReply {
+    request: u64,
+    deadline: web_time::Instant,
+}
+
+/// One verification budget spans socket opening, source discovery and Subscribe.
+#[derive(Clone, Copy)]
+enum Subscription {
+    AwaitingRegistry { deadline: web_time::Instant },
+    AwaitingReply(PendingReply),
+    Acknowledged,
+}
+
+impl Subscription {
+    fn request_sent(self) -> bool {
+        !matches!(self, Self::AwaitingRegistry { .. })
     }
 }
 
@@ -249,13 +224,35 @@ struct Stream {
     observations: BTreeSet<ObservationId>,
     port: Option<PortObservation>,
     selection: NdArraySelection,
-    subscribed: bool,
-    subscribe_request: Option<u64>,
-    rate_request: Option<u64>,
+    subscription: Subscription,
+    rate_request: Option<PendingReply>,
     assembler: Assembler,
-    started: web_time::Instant,
     retry_delay: std::time::Duration,
 }
+
+impl Stream {
+    /// Rate updates may follow Subscribe before its acknowledgement arrives.
+    /// The earlier subscription deadline always takes priority in that case.
+    fn pending_timeout(&self) -> Option<(web_time::Instant, &'static str)> {
+        match self.subscription {
+            Subscription::AwaitingRegistry { deadline } => Some((
+                deadline,
+                "sample socket did not freshly verify the selected source",
+            )),
+            Subscription::AwaitingReply(reply) => Some((
+                reply.deadline,
+                "sample socket timed out waiting for Subscribe acknowledgement",
+            )),
+            Subscription::Acknowledged => self.rate_request.map(|reply| {
+                (
+                    reply.deadline,
+                    "sample socket timed out waiting for a rate update acknowledgement",
+                )
+            }),
+        }
+    }
+}
+
 struct ControlCache {
     source: NodeIdentity,
     info_revision: Option<u64>,
@@ -298,12 +295,10 @@ pub struct BrowserAdapter {
     pending: Vec<AdapterEvent>,
     full_profile: bool,
     engineering_available: bool,
-    engineering_enabled: bool,
-    engineering_pending: Option<(u64, crate::engineering::Request)>,
-    engineering_diagnostic: Option<String>,
+    engineering: events::Engineering,
 }
 impl BrowserAdapter {
-    /// Sample sockets wake the GUI on arrival. Only verification and retry need a timer.
+    /// Sample sockets wake the GUI on arrival. Pending requests and retries also need a timer.
     pub fn next_poll_delay(&self) -> Option<std::time::Duration> {
         if !self.pending.is_empty() {
             return Some(std::time::Duration::ZERO);
@@ -315,8 +310,8 @@ impl BrowserAdapter {
             .chain(
                 self.streams
                     .iter()
-                    .filter(|stream| !stream.subscribed && stream.socket.registry.is_some())
-                    .map(|stream| SAMPLE_VERIFICATION_TIMEOUT.saturating_sub(now - stream.started)),
+                    .filter_map(Stream::pending_timeout)
+                    .map(|(deadline, _)| deadline.saturating_duration_since(now)),
             )
             .min()
     }
@@ -409,9 +404,7 @@ impl BrowserAdapter {
             pending: Vec::new(),
             full_profile,
             engineering_available: full_profile,
-            engineering_enabled: false,
-            engineering_pending: None,
-            engineering_diagnostic: None,
+            engineering: events::Engineering::default(),
         })
     }
     /// Apply host-advertised engineering availability to this new connection.
@@ -425,19 +418,20 @@ impl BrowserAdapter {
         self.submit_engineering(crate::engineering::Request::Enable(enabled))
     }
     pub fn engineering_enabled(&self) -> bool {
-        self.engineering_enabled
+        self.engineering.enabled
     }
     /// A pending Enable(true) remains requested until acknowledgement or rejection.
     pub fn engineering_access_requested(&self) -> bool {
         super::engineering_access_requested(
-            self.engineering_enabled,
-            self.engineering_pending
+            self.engineering.enabled,
+            self.engineering
+                .pending
                 .as_ref()
                 .map(|(_, request)| request),
         )
     }
     fn submit_engineering(&mut self, request: crate::engineering::Request) -> Result<(), String> {
-        if !self.engineering_available || self.engineering_pending.is_some() {
+        if !self.engineering_available || self.engineering.pending.is_some() {
             return Err("Engineering profile is unavailable or busy".into());
         }
         let value = bridge_pod::decode(&crate::engineering::encode_request(&request)?)?;
@@ -446,73 +440,7 @@ impl BrowserAdapter {
             value,
             None,
         )?;
-        self.engineering_pending = Some((id, request));
-        Ok(())
-    }
-    fn receive_engineering(&mut self, id: u64, value: &Value) -> Result<(), String> {
-        let (expected, request) = self
-            .engineering_pending
-            .take()
-            .ok_or("Unsolicited engineering response")?;
-        if expected != id {
-            return Err("Engineering response correlation mismatch".into());
-        }
-        let event = crate::engineering::decode_event(&bridge_pod::encode(value)?)?;
-        match event {
-            crate::engineering::Event::Enabled(enabled) => {
-                if !matches!(request,crate::engineering::Request::Enable(expected) if expected==enabled)
-                {
-                    return Err("Unexpected engineering enable acknowledgement".into());
-                }
-                self.engineering_enabled = enabled;
-                self.engineering_diagnostic = None;
-                self.reconcile_controls()?;
-                self.publish_graph()?;
-            }
-            crate::engineering::Event::Stage {
-                request: local,
-                stage,
-            } => {
-                if request.request_id() != Some(local) {
-                    return Err("Engineering request identity mismatch".into());
-                }
-                if matches!(stage, RequestStage::Indeterminate { .. }) {
-                    self.engineering_enabled = false;
-                    self.reconcile_controls()?;
-                    self.publish_graph()?;
-                }
-                if matches!(stage, RequestStage::Submitted)
-                    && matches!(request, crate::engineering::Request::SetProperty { .. })
-                {
-                    self.engineering_pending = Some((id, request));
-                }
-                self.pending.push(AdapterEvent::RequestStage {
-                    generation: self.generation,
-                    request: local,
-                    stage,
-                });
-            }
-            crate::engineering::Event::Rejected {
-                request: local,
-                reason,
-            } => {
-                if local.is_some() && local != request.request_id() {
-                    return Err("Engineering rejection identity mismatch".into());
-                }
-                if let Some(request) = request.request_id() {
-                    self.pending.push(AdapterEvent::RequestStage {
-                        generation: self.generation,
-                        request,
-                        stage: RequestStage::Rejected { reason },
-                    });
-                } else {
-                    self.engineering_enabled = false;
-                    self.engineering_diagnostic = Some(reason);
-                }
-                self.reconcile_controls()?;
-                self.publish_graph()?;
-            }
-        }
+        self.engineering.pending = Some((id, request));
         Ok(())
     }
     fn reconcile_controls(&mut self) -> Result<(), String> {
@@ -556,16 +484,19 @@ impl BrowserAdapter {
                 projection: super::controls::Controls::default(),
             });
             cache.projection.set_enabled(
-                self.engineering_enabled
+                self.engineering.enabled
                     || (self.rtc_controls_enabled && sources.rtc.contains(&source)),
             )?;
         }
         Ok(())
     }
 
-    /// Explicit detach discards all queued samples and closes every socket.
+    /// Retain already received results for the final poll, discarding samples.
     pub fn disconnect(&mut self) {
-        self.fail_primary("bridge disconnected by operator".into())
+        if self.events.is_some() {
+            let _ = self.receive_events();
+            self.fail_primary("bridge disconnected by operator".into());
+        }
     }
     fn current(&self, source: NodeIdentity) -> Result<&Registry, String> {
         if source.connection_generation != self.generation {
@@ -585,8 +516,8 @@ impl BrowserAdapter {
         if self.events.take().is_none() {
             return;
         }
-        self.engineering_enabled = false;
-        self.engineering_pending = None;
+        self.engineering.enabled = false;
+        self.engineering.pending = None;
         self.streams.clear();
         self.recoveries.clear();
         self.groups = super::groups::ObservationGroups::default();
@@ -595,11 +526,7 @@ impl BrowserAdapter {
         self.selected = None;
         self.parameter_requests.clear();
         self.parameter_attempts.clear();
-        self.pending.clear();
-        self.pending.push(AdapterEvent::Disconnected {
-            generation: self.generation,
-            diagnostic: Some(diagnostic),
-        });
+        events::retire(&mut self.pending, self.generation, diagnostic);
     }
     fn configure_groups(&mut self) {
         self.freshness.retain(
@@ -663,7 +590,7 @@ impl BrowserAdapter {
             return Ok(());
         };
         let mut graph = registry.graph.clone();
-        if let Some(diagnostic) = &self.engineering_diagnostic {
+        if let Some(diagnostic) = &self.engineering.diagnostic {
             graph.diagnostic = Some(diagnostic.clone());
         }
         for cache in self.controls.values() {
@@ -737,13 +664,11 @@ impl BrowserAdapter {
         });
         Ok(())
     }
-    fn poll_events(&mut self) -> Result<(), String> {
-        let frames = self
-            .events
-            .as_mut()
-            .ok_or("bridge is disconnected")?
-            .drain()?;
+    fn receive_events(&mut self) -> Result<(), String> {
+        let socket = self.events.as_ref().ok_or("bridge is disconnected")?;
+        let frames = events::frames(&mut socket.inbox.borrow_mut());
         for bytes in frames {
+            let bytes = bytes?;
             let message = self
                 .events
                 .as_mut()
@@ -752,6 +677,18 @@ impl BrowserAdapter {
                 .receive(&bytes)?;
             let header = message.header;
             if header.kind == Kind::Hello {
+                continue;
+            }
+            if header.kind == Kind::Engineering {
+                if self.engineering.receive(
+                    self.generation,
+                    header.request_id,
+                    message.payload,
+                    &mut self.pending,
+                )? {
+                    self.reconcile_controls()?;
+                    self.publish_graph()?;
+                }
                 continue;
             }
             let value = bridge_pod::decode(message.payload)?;
@@ -773,7 +710,6 @@ impl BrowserAdapter {
                         self.publish_graph()?;
                     }
                 }
-                Kind::Engineering => self.receive_engineering(header.request_id, &value)?,
                 Kind::Parameters => self.receive_parameters(header.request_id, &value)?,
                 Kind::Error => {
                     let reason = error_text(&value)?;
@@ -789,7 +725,6 @@ impl BrowserAdapter {
                 _ => return Err("unexpected message on events socket".into()),
             }
         }
-        self.refresh_parameters()?;
         Ok(())
     }
     fn refresh_parameters(&mut self) -> Result<(), String> {
@@ -1070,11 +1005,11 @@ impl BrowserAdapter {
             observations,
             port,
             selection,
-            subscribed: false,
-            subscribe_request: None,
+            subscription: Subscription::AwaitingRegistry {
+                deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
+            },
             rate_request: None,
             assembler: Assembler::for_profile(self.full_profile),
-            started: web_time::Instant::now(),
             retry_delay,
         });
         self.configure_groups();
@@ -1126,15 +1061,7 @@ impl BrowserAdapter {
         let Ok(registry) = self.current(port.source) else {
             return false;
         };
-        let snapshot = ClientSnapshot {
-            connection_generation: Some(self.generation),
-            connection_status: registry.graph.connection_status,
-            nodes: registry.graph.nodes.clone(),
-            ports: registry.graph.ports.clone(),
-            links: registry.graph.links.clone(),
-            ..Default::default()
-        };
-        port.is_current(&snapshot)
+        port.is_current_in_graph(&registry.graph, self.generation)
     }
     fn poll_stream(&mut self, index: usize) -> Result<(), String> {
         if self.streams[index]
@@ -1148,8 +1075,12 @@ impl BrowserAdapter {
         let kind = self.streams[index].kind;
         self.current(source)?
             .verify_source_for(source, kind, self.full_profile)?;
-        let frames = self.streams[index].socket.drain()?;
-        for bytes in frames {
+        let (frames, failure) = self.streams[index].socket.inbox.borrow_mut().take();
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        for frame in frames {
+            let bytes = frame.bytes;
             let stream = &mut self.streams[index];
             let message = stream.socket.session.receive(&bytes)?;
             let header = message.header;
@@ -1160,7 +1091,7 @@ impl BrowserAdapter {
                     stream
                         .socket
                         .update_registry(&bridge_pod::decode(payload)?, self.generation)?;
-                    if stream.subscribed {
+                    if stream.subscription.request_sent() {
                         stream
                             .socket
                             .registry
@@ -1170,15 +1101,18 @@ impl BrowserAdapter {
                     }
                 }
                 Kind::Subscribe => {
-                    if stream.subscribe_request != Some(header.request_id)
+                    let Subscription::AwaitingReply(reply) = stream.subscription else {
+                        return Err("unsolicited Subscribe reply".into());
+                    };
+                    if reply.request != header.request_id
                         || !projection::fields(&bridge_pod::decode(payload)?)?.is_empty()
                     {
                         return Err("unexpected Subscribe reply".into());
                     }
-                    stream.subscribe_request = None;
+                    stream.subscription = Subscription::Acknowledged;
                 }
                 Kind::UpdateRate => {
-                    if stream.rate_request != Some(header.request_id)
+                    if stream.rate_request.map(|reply| reply.request) != Some(header.request_id)
                         || !projection::fields(&bridge_pod::decode(payload)?)?.is_empty()
                     {
                         return Err("Unexpected observation rate response".into());
@@ -1186,8 +1120,8 @@ impl BrowserAdapter {
                     stream.rate_request = None;
                 }
                 Kind::Sample => {
-                    if !stream.subscribed {
-                        return Err("sample arrived before subscription".into());
+                    if !matches!(stream.subscription, Subscription::Acknowledged) {
+                        return Err("sample arrived before Subscribe acknowledgement".into());
                     }
                     stream
                         .socket
@@ -1201,12 +1135,10 @@ impl BrowserAdapter {
                         source,
                         kind,
                     )? {
-                        if let SampleSnapshot::NdArray(frame) = &sample {
-                            if !stream.selection.matches_frame(frame) {
-                                return Err(
-                                    "Sample does not match the requested classification".into()
-                                );
-                            }
+                        if let SampleSnapshot::NdArray(frame) = &sample
+                            && !stream.selection.matches_frame(frame)
+                        {
+                            return Err("Sample does not match the requested classification".into());
                         }
                         let fresh = match &sample {
                             SampleSnapshot::NdArray(frame) => self.freshness.accept(
@@ -1220,15 +1152,15 @@ impl BrowserAdapter {
                         if fresh {
                             assembly::assign_revision(&mut sample, &mut self.sample_revision)?;
                             stream.retry_delay = super::recovery::INITIAL_DELAY;
-                            if let SampleSnapshot::NdArray(frame) = &sample {
-                                if stream.selection.is_raw() {
-                                    self.groups.receive(
-                                        frame,
-                                        web_time::Instant::now(),
-                                        self.generation,
-                                        &mut self.pending,
-                                    );
-                                }
+                            if let SampleSnapshot::NdArray(frame) = &sample
+                                && stream.selection.is_raw()
+                            {
+                                self.groups.receive(
+                                    frame,
+                                    web_time::Instant::now(),
+                                    self.generation,
+                                    &mut self.pending,
+                                );
                             }
                             match sample {
                                 SampleSnapshot::NdArray(frame) if !stream.selection.is_raw() => {
@@ -1270,7 +1202,13 @@ impl BrowserAdapter {
             }
         }
         let stream = &mut self.streams[index];
-        if !stream.subscribed
+        // Drain queued replies first so delayed painting cannot expire an acknowledged stream.
+        if let Some((deadline, reason)) = stream.pending_timeout()
+            && web_time::Instant::now() >= deadline
+        {
+            return Err(reason.into());
+        }
+        if let Subscription::AwaitingRegistry { deadline } = stream.subscription
             && let Some(registry) = &stream.socket.registry
         {
             if registry.graph.connection_status != ConnectionStatus::Connected
@@ -1278,9 +1216,6 @@ impl BrowserAdapter {
                     .verify_source_for(source, kind, self.full_profile)
                     .is_err()
             {
-                if stream.started.elapsed() >= SAMPLE_VERIFICATION_TIMEOUT {
-                    return Err("sample socket did not freshly verify the selected source".into());
-                }
                 return Ok(());
             }
             let serial = source.object_serial.ok_or("sample source serial missing")?;
@@ -1309,8 +1244,7 @@ impl BrowserAdapter {
             let request = stream
                 .socket
                 .send(Kind::Subscribe, Value::Struct(fields), None)?;
-            stream.subscribe_request = Some(request);
-            stream.subscribed = true;
+            stream.subscription = Subscription::AwaitingReply(PendingReply { deadline, request });
         }
         Ok(())
     }
@@ -1385,7 +1319,7 @@ impl ClientAdapter for BrowserAdapter {
             return Err("Observation rate update is pending".into());
         }
         if self.streams.iter().any(|stream| {
-            stream.subscribed
+            stream.subscription.request_sent()
                 && (stream.socket.ws.ready_state() != WebSocket::OPEN
                     || stream.socket.ws.buffered_amount() > OUTBOX_BYTES
                     || stream.socket.request_id == u64::MAX)
@@ -1393,13 +1327,18 @@ impl ClientAdapter for BrowserAdapter {
             return Err("Observation rate update could not be admitted on every stream".into());
         }
         for index in 0..self.streams.len() {
-            if self.streams[index].subscribed {
+            if self.streams[index].subscription.request_sent() {
                 match self.streams[index].socket.send(
                     Kind::UpdateRate,
                     Value::Struct(vec![Value::Int(millis as i32)]),
                     None,
                 ) {
-                    Ok(id) => self.streams[index].rate_request = Some(id),
+                    Ok(request) => {
+                        self.streams[index].rate_request = Some(PendingReply {
+                            request,
+                            deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
+                        });
+                    }
                     Err(error) => {
                         // Earlier streams may have accepted this read-only cadence.
                         // Retire the whole attachment rather than present a mixed rate.
@@ -1415,7 +1354,10 @@ impl ClientAdapter for BrowserAdapter {
 
     fn poll(&mut self) -> Vec<AdapterEvent> {
         if self.events.is_some() {
-            if let Err(error) = self.poll_events() {
+            if let Err(error) = self
+                .receive_events()
+                .and_then(|()| self.refresh_parameters())
+            {
                 self.fail_primary(error)
             }
             let mut index = 0;
@@ -1449,15 +1391,9 @@ impl ClientAdapter for BrowserAdapter {
                 }
                 if let Some(port) = &port {
                     let registry = self.current(source)?;
-                    let snapshot = ClientSnapshot {
-                        connection_generation: Some(self.generation),
-                        connection_status: registry.graph.connection_status,
-                        nodes: registry.graph.nodes.clone(),
-                        ports: registry.graph.ports.clone(),
-                        links: registry.graph.links.clone(),
-                        ..Default::default()
-                    };
-                    if !port.is_current(&snapshot) || port.source != source {
+                    if !port.is_current_in_graph(&registry.graph, self.generation)
+                        || port.source != source
+                    {
                         return Err("Selected port observation is stale".into());
                     }
                 }
@@ -1500,15 +1436,7 @@ impl ClientAdapter for BrowserAdapter {
                     return Err("Exact port observations require full profile".into());
                 }
                 let registry = self.current(port.source)?;
-                let snapshot = ClientSnapshot {
-                    connection_generation: Some(self.generation),
-                    connection_status: registry.graph.connection_status,
-                    nodes: registry.graph.nodes.clone(),
-                    ports: registry.graph.ports.clone(),
-                    links: registry.graph.links.clone(),
-                    ..Default::default()
-                };
-                if !port.is_current(&snapshot) {
+                if !port.is_current_in_graph(&registry.graph, self.generation) {
                     return Err("Selected port observation is stale".into());
                 }
                 let source = port.source;
@@ -1529,7 +1457,7 @@ impl ClientAdapter for BrowserAdapter {
                 info,
                 value,
             } => {
-                if !self.engineering_enabled {
+                if !self.engineering.enabled {
                     return Err("Direct engineering access is disabled".into());
                 }
                 self.current(source)?;
@@ -1565,7 +1493,7 @@ impl ClientAdapter for BrowserAdapter {
                 source,
                 command,
             } => {
-                if !self.engineering_enabled {
+                if !self.engineering.enabled {
                     return Err("Direct engineering access is disabled".into());
                 }
                 self.current(source)?;

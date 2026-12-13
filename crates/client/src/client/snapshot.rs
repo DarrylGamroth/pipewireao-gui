@@ -22,6 +22,7 @@ pub struct ClientSnapshot {
     pub observations: Vec<ObservationSnapshot>,
     pub source_command_requests: BTreeMap<NodeIdentity, SourceCommandRequestSnapshot>,
     pub retired_requests: Vec<PropertyRequestSnapshot>,
+    pub retired_source_commands: Vec<SourceCommandRequestSnapshot>,
     pub diagnostic: Option<String>,
     pub(crate) video_frames: BTreeMap<NodeIdentity, VideoFrameSnapshot>,
     pub(crate) ndarray_pair_frames: BTreeMap<
@@ -56,6 +57,7 @@ impl Default for ClientSnapshot {
             observations: Vec::new(),
             source_command_requests: BTreeMap::new(),
             retired_requests: Vec::new(),
+            retired_source_commands: Vec::new(),
             diagnostic: None,
             video_frames: BTreeMap::new(),
             ndarray_frames: BTreeMap::new(),

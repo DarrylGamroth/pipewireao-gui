@@ -137,6 +137,9 @@ fn unsupported_workspace_schema_keeps_safe_defaults() {
 fn named_arrange_catalog_restores_without_overwriting_later_manual_dock_edits() {
     use crate::workspace::arrange::{Layout, LayoutPanel, Template};
     let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("layouts.json");
+    app.restore_layouts(path.clone(), None);
     let layout = Layout {
         template: Template::MainAndSidebar,
         panels: vec![
@@ -160,7 +163,9 @@ fn named_arrange_catalog_restores_without_overwriting_later_manual_dock_edits() 
         .detach(&PanelTab::RtcSession);
     let mut storage = crate::tests::TestStorage::default();
     eframe::App::save(&mut app, &mut storage);
-    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), true);
+    let mut restored =
+        crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), true);
+    restored.restore_layouts(path, Some(&storage));
     assert_eq!(restored.arrange_ui.saved.named["Session layout"], layout);
     assert!(!restored.panel_visible(&PanelTab::Graph));
     assert!(
@@ -178,5 +183,86 @@ fn named_arrange_catalog_restores_without_overwriting_later_manual_dock_edits() 
             .unwrap()
             .iter()
             .any(|panel| panel["tab"] == "RtcSession" && panel["detached"] == true)
+    );
+}
+
+#[test]
+fn named_layouts_merge_across_desktop_instances_and_migrate_legacy_names() {
+    use crate::workspace::arrange::{Layout, LayoutPanel, STORAGE_KEY, SavedLayouts};
+    use eframe::Storage;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("layouts.json");
+    let mut layout = Layout {
+        panels: vec![LayoutPanel::Tab(PanelTab::RtcSession)],
+        ..Default::default()
+    };
+    let mut legacy = SavedLayouts::default();
+    legacy.save("Legacy", &layout).unwrap();
+    let open = || {
+        let mut storage = crate::tests::TestStorage::default();
+        storage.set_string(STORAGE_KEY, serde_json::to_string(&legacy).unwrap());
+        let mut app =
+            crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), true);
+        app.restore_layouts(path.clone(), Some(&storage));
+        (app, storage)
+    };
+    let (mut first, mut cache_a) = open();
+    let (mut second, mut cache_b) = open();
+    assert_eq!(first.arrange_ui.saved, legacy);
+    first.arrange_ui.save_named("Session", &layout).unwrap();
+    eframe::App::save(&mut first, &mut cache_a);
+    layout.panels.push(LayoutPanel::Tab(PanelTab::Graph));
+    second.arrange_ui.save_named("Both", &layout).unwrap();
+    eframe::App::save(&mut second, &mut cache_b);
+    assert!(!second.arrange_ui.has_changes());
+    assert_eq!(second.arrange_ui.saved.named.len(), 3);
+    // A later untouched autosave has an older in-memory catalog.
+    eframe::App::save(&mut first, &mut cache_a);
+    let (reopened, _) = open();
+    assert_eq!(reopened.arrange_ui.saved, second.arrange_ui.saved);
+    assert_eq!(reopened.arrange_ui.saved.named["Both"], layout);
+    assert_eq!(
+        reopened.arrange_ui.saved.named["Session"],
+        legacy.named["Legacy"]
+    );
+}
+
+#[test]
+fn busy_or_invalid_layout_store_retains_edits_until_a_successful_retry() {
+    use crate::workspace::arrange::{Layout, LayoutPanel};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("layouts.json");
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, true);
+    let mut storage = crate::tests::TestStorage::default();
+    app.restore_layouts(path.clone(), None);
+    let layout = Layout {
+        panels: vec![LayoutPanel::Tab(PanelTab::Graph)],
+        ..Default::default()
+    };
+    app.arrange_ui.save_named("Retry", &layout).unwrap();
+
+    let other = std::fs::File::create(path.with_added_extension("lock")).unwrap();
+    other.lock().unwrap();
+    eframe::App::save(&mut app, &mut storage);
+    assert!(!path.exists() && app.arrange_ui.has_changes());
+    assert!(
+        app.workspace_notice
+            .as_deref()
+            .unwrap()
+            .contains("Layout save failed")
+    );
+    drop(other);
+
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(app.persist_arrange(&storage).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+    assert!(app.arrange_ui.has_changes());
+    std::fs::remove_file(&path).unwrap();
+    app.persist_arrange(&storage).unwrap();
+    assert!(app.workspace_notice.is_none());
+    assert!(!app.arrange_ui.has_changes());
+    assert_eq!(
+        crate::layout_store::load(&path, None).unwrap().named["Retry"],
+        layout
     );
 }

@@ -10,6 +10,8 @@ mod assembly;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod controls;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod events;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod freshness;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod groups;

@@ -546,7 +546,7 @@ fn property_state(property: &PropertySnapshot) -> &'static str {
     if let Some(request) = &property.in_flight {
         return match &request.stage {
             RequestStage::Requested => "requested",
-            RequestStage::Submitted => "submitted",
+            RequestStage::Submitted | RequestStage::AwaitingReceipt => "submitted",
             RequestStage::ObservedAfterSubmission { .. }
             | RequestStage::Rejected { .. }
             | RequestStage::Indeterminate { .. } => "in-flight",
@@ -563,7 +563,7 @@ fn property_state(property: &PropertySnapshot) -> &'static str {
             RequestStage::Rejected { .. } => "rejected",
             RequestStage::Indeterminate { .. } => "indeterminate",
             RequestStage::Requested => "requested",
-            RequestStage::Submitted => "submitted",
+            RequestStage::Submitted | RequestStage::AwaitingReceipt => "submitted",
         };
     }
     if let Some(draft) = &property.draft {

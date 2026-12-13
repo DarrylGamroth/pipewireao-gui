@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    num::NonZeroUsize,
     time::Duration,
 };
 
@@ -433,6 +432,11 @@ impl PipeWireAoApp {
         self.retire_resource_loads();
         if let Some(mut adapter) = self.adapter.take() {
             adapter.disconnect();
+            for event in adapter.poll() {
+                if !matches!(event, AdapterEvent::Disconnected { .. }) {
+                    self.client_model.reduce_event(event);
+                }
+            }
         }
         self.client_model.reduce_event(AdapterEvent::Disconnected {
             generation: ConnectionGeneration(self.generation),
@@ -656,6 +660,12 @@ impl PipeWireAoApp {
             {
                 self.engineering_requested = false;
                 self.diagnostic = Some(error);
+            }
+            if !self.engineering_requested {
+                self.client_model
+                    .reduce_event(AdapterEvent::EngineeringAccessRevoked {
+                        generation: ConnectionGeneration(self.generation),
+                    });
             }
             // Enable acknowledgement is consumed by poll; a request alone never arms edits.
             self.direct_engineering_access = self.engineering_requested
@@ -1737,14 +1747,6 @@ fn rendered_trace_points(shape: &egui::Shape) -> usize {
     }
 }
 
-fn config_limits() -> ConfigLimits {
-    ConfigLimits {
-        max_views: NonZeroUsize::new(64).unwrap(),
-        max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-        max_title_bytes: NonZeroUsize::new(160).unwrap(),
-    }
-}
-
 async fn load_config(
     resources: &Resources,
     token: &str,
@@ -1797,7 +1799,7 @@ async fn load_config(
                 .ok_or("Declared palette resource is unavailable")?,
         );
     }
-    parse_and_validate_with_colormaps(&text, &catalogs, config_limits())
+    parse_and_validate_with_colormaps(&text, &catalogs, ConfigLimits::DEFAULT)
         .map(|document| (Some(document), capabilities))
         .map_err(|error| error.to_string())
 }
@@ -1899,7 +1901,7 @@ impl PipeWireAoApp {
                 .as_str();
             let definition =
                 instrument.definition(graph, ConnectionGeneration(self.generation), label)?;
-            document.resolve_instrument(&definition, config_limits())
+            document.resolve_instrument(&definition, ConfigLimits::DEFAULT)
         })();
         let state = resolved
             .as_ref()

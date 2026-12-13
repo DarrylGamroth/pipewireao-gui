@@ -3,6 +3,18 @@ use crate::view_panel::ViewPanel;
 use serde_json::json;
 use std::num::NonZeroUsize;
 
+#[path = "../../../../../tests/fixtures/operator_view_limits.rs"]
+mod limit_fixture;
+
+#[test]
+fn instrument_resolution_enforces_operator_view_limits() {
+    let definition = parse_metadata(&metadata()).unwrap();
+    limit_fixture::assert_operator_view_limits(|text| {
+        let document: OperatorViewDocument = serde_yaml_ng::from_str(&text).unwrap();
+        document.resolve_instrument(&definition, ConfigLimits::DEFAULT)
+    });
+}
+
 fn limits() -> ConfigLimits {
     ConfigLimits {
         max_views: NonZeroUsize::new(64).unwrap(),

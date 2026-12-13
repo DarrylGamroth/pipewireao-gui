@@ -24,6 +24,15 @@ pub struct ConfigLimits {
     pub max_title_bytes: NonZeroUsize,
 }
 
+impl ConfigLimits {
+    /// Operator-view limits shared by the desktop, browser, TUI, and bridge.
+    pub const DEFAULT: Self = Self {
+        max_views: NonZeroUsize::new(64).unwrap(),
+        max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
+        max_title_bytes: NonZeroUsize::new(160).unwrap(),
+    };
+}
+
 /// One complete versioned operator-view document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperatorViewDocument {

@@ -2,7 +2,7 @@
 use pipewireao_gui::operator_view::{
     ConfigLimits, OperatorViewDocument, parse_and_validate_with_colormaps,
 };
-use std::{fs::File, io::Read, num::NonZeroUsize, path::Path};
+use std::{fs::File, io::Read, path::Path};
 
 pub(super) struct Configuration {
     pub text: Vec<u8>,
@@ -27,16 +27,8 @@ impl Configuration {
             "schema_version: {}\nview: []\n",
             pipewireao_gui::operator_view::OPERATOR_VIEW_SCHEMA_VERSION
         );
-        let document = parse_and_validate_with_colormaps(
-            &text,
-            &[],
-            ConfigLimits {
-                max_views: NonZeroUsize::new(64).unwrap(),
-                max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-                max_title_bytes: NonZeroUsize::new(160).unwrap(),
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let document = parse_and_validate_with_colormaps(&text, &[], ConfigLimits::DEFAULT)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             text: text.into_bytes(),
             colormaps: Vec::new(),
@@ -62,16 +54,8 @@ impl Configuration {
                 read(&base.join(file))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let document = parse_and_validate_with_colormaps(
-            &text,
-            &catalogs,
-            ConfigLimits {
-                max_views: NonZeroUsize::new(64).unwrap(),
-                max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-                max_title_bytes: NonZeroUsize::new(160).unwrap(),
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let document = parse_and_validate_with_colormaps(&text, &catalogs, ConfigLimits::DEFAULT)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             text: text.into_bytes(),
             colormaps: catalogs.into_iter().map(String::into_bytes).collect(),
@@ -83,6 +67,17 @@ impl Configuration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limit_fixture;
+
+    #[test]
+    fn bridge_file_configuration_enforces_operator_view_limits() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        limit_fixture::assert_operator_view_limits(|text| {
+            std::fs::write(file.path(), text).unwrap();
+            Configuration::load(file.path())
+        });
+    }
+
     const VIEW: &str = "schema_version: 11\ncolormap_files: [palette.yaml]\nview: []\n";
     const PALETTE: &str = "schema_version: 1\ncolormap: [{id: test-palette, name: Test, colors: [[0,0,0],[255,0,0]]}]\n";
     #[test]

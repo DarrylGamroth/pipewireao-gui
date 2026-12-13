@@ -26,11 +26,7 @@ mod workspace;
 
 use app::{App, Target};
 
-const VIEW_LIMITS: ConfigLimits = ConfigLimits {
-    max_views: std::num::NonZeroUsize::new(64).unwrap(),
-    max_identifier_bytes: std::num::NonZeroUsize::new(96).unwrap(),
-    max_title_bytes: std::num::NonZeroUsize::new(160).unwrap(),
-};
+const VIEW_LIMITS: ConfigLimits = ConfigLimits::DEFAULT;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);

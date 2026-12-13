@@ -5,6 +5,7 @@ use pipewireao_gui::schemas;
 
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -28,9 +29,9 @@ mod fits;
 mod fits_loader;
 #[path = "main/instrument.rs"]
 mod instrument;
-use pipewireao_gui_native::native_adapter;
 #[cfg(test)]
 use pipewireao_gui_native::native_rtc;
+use pipewireao_gui_native::{layout_store, native_adapter};
 #[path = "main/navigation.rs"]
 mod navigation;
 #[path = "main/panel_settings.rs"]
@@ -85,11 +86,15 @@ fn main() -> eframe::Result {
     else {
         return Ok(());
     };
+    const APP_NAME: &str = "PipeWireAO GUI";
     eframe::run_native(
-        "PipeWireAO GUI",
+        APP_NAME,
         eframe::NativeOptions::default(),
         Box::new(move |context| {
             let mut app = PipeWireAoApp::new((*config).clone(), context.storage, false);
+            if let Some(directory) = eframe::storage_dir(APP_NAME) {
+                app.restore_layouts(directory.join("layouts.json"), context.storage);
+            }
             if let Some(remote) = &pipewire_remote {
                 app.remote.clone_from(remote);
                 app.rtc_auto_select = false;
@@ -160,6 +165,7 @@ struct PipeWireAoApp {
     view_group_ids: std::collections::BTreeMap<String, String>,
     tiles_workspace: Option<tiles::TileWorkspace>,
     arrange_ui: workspace::arrange_ui::ArrangeUi,
+    layout_path: Option<PathBuf>,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
     config_error: Option<String>,
@@ -178,6 +184,35 @@ struct PipeWireAoApp {
 }
 
 impl PipeWireAoApp {
+    fn restore_layouts(&mut self, path: PathBuf, storage: Option<&dyn eframe::Storage>) {
+        let legacy = storage.and_then(|s| s.get_string(workspace::arrange::STORAGE_KEY));
+        match layout_store::load(&path, legacy.as_deref()) {
+            Ok(saved) => self.arrange_ui.saved = saved,
+            Err(error) => self.workspace_notice = Some(format!("Layout restore failed: {error}")),
+        }
+        self.layout_path = Some(path);
+    }
+
+    fn persist_arrange(&mut self, storage: &dyn eframe::Storage) -> Result<(), String> {
+        if !self.arrange_ui.has_changes() {
+            return Ok(());
+        }
+        let path = self
+            .layout_path
+            .as_deref()
+            .ok_or("Layout storage is unavailable")?;
+        // The first explicit save migrates the eframe catalog. Later instances
+        // must use the file even if their cached app.ron still has older names.
+        let legacy = storage.get_string(workspace::arrange::STORAGE_KEY);
+        let saved = layout_store::update(path, legacy.as_deref(), |latest| {
+            self.arrange_ui.merge_into(latest)
+        })
+        .map_err(|error| format!("Layout save failed: {error}"))?;
+        self.arrange_ui.storage_succeeded(saved);
+        self.workspace_notice = None;
+        Ok(())
+    }
+
     fn next_poll_delay(&self, now: Instant) -> Option<Duration> {
         // PipeWire observations and FITS I/O wake the GUI when data arrives.
         // The RTC and configuration workers still deliver through polled channels.
@@ -270,14 +305,8 @@ impl PipeWireAoApp {
             view_groups,
             view_group_ids,
             tiles_workspace: Some(initial_tiles),
-            arrange_ui: workspace::arrange_ui::ArrangeUi::with_saved(
-                storage
-                    .and_then(|storage| storage.get_string(workspace::arrange::STORAGE_KEY))
-                    .and_then(|serialized| {
-                        workspace::arrange::SavedLayouts::decode(&serialized).ok()
-                    })
-                    .unwrap_or_default(),
-            ),
+            arrange_ui: Default::default(),
+            layout_path: None,
             settings_layout,
             settings_popup: None,
             config_error: config.error,

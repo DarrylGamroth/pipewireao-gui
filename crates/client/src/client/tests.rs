@@ -33,7 +33,7 @@ fn exposure_info() -> PropInfoSnapshot {
     }
 }
 
-pub(super) fn graph(generation: u64, object: u64, props_revision: u64) -> AdapterEvent {
+pub(crate) fn graph(generation: u64, object: u64, props_revision: u64) -> AdapterEvent {
     let source = source(generation, object);
     AdapterEvent::Graph {
         generation: ConnectionGeneration(generation),
@@ -67,63 +67,7 @@ pub(super) fn graph(generation: u64, object: u64, props_revision: u64) -> Adapte
     }
 }
 
-#[test]
-fn property_drafts_coalesce_behind_one_in_flight_request() {
-    let mut model = ClientModel::default();
-    model.reduce_event(graph(1, 10, 1));
-    let key = PropertyKey::Name("genicam.ExposureTime".into());
-    let first = model.reduce_intent(ClientIntent::UpdatePropertyDraft {
-        source: source(1, 10),
-        prop_info_revision: 1,
-        base_props_revision: 1,
-        key: key.clone(),
-        value: PropertyValue::Float(2000.0),
-    });
-    assert_eq!(first.len(), 1);
-    let request = first[0].request_id().unwrap();
-    model.reduce_event(AdapterEvent::RequestStage {
-        generation: ConnectionGeneration(1),
-        request,
-        stage: RequestStage::Submitted,
-    });
-
-    let second = model.reduce_intent(ClientIntent::UpdatePropertyDraft {
-        source: source(1, 10),
-        prop_info_revision: 1,
-        base_props_revision: 1,
-        key: key.clone(),
-        value: PropertyValue::Float(3000.0),
-    });
-    assert!(second.is_empty());
-    let property = &model.snapshot().controls[&source(1, 10)].properties[0];
-    assert_eq!(
-        property.in_flight.as_ref().unwrap().value,
-        PropertyValue::Float(2000.0)
-    );
-    assert_eq!(
-        property.draft.as_ref().unwrap().value,
-        PropertyValue::Float(3000.0)
-    );
-
-    let follow_up = model.reduce_event(AdapterEvent::Graph {
-        generation: ConnectionGeneration(1),
-        revision: 3,
-        snapshot: match graph(1, 10, 2) {
-            AdapterEvent::Graph { snapshot, .. } => snapshot,
-            _ => unreachable!(),
-        },
-    });
-    assert_eq!(follow_up.len(), 1);
-    let property = &model.snapshot().controls[&source(1, 10)].properties[0];
-    assert_eq!(
-        property.in_flight.as_ref().unwrap().value,
-        PropertyValue::Float(3000.0)
-    );
-    assert!(matches!(
-        property.last_result.as_ref().unwrap().stage,
-        RequestStage::ObservedAfterSubmission { .. }
-    ));
-}
+mod engineering;
 
 #[test]
 fn reconnect_invalidates_in_flight_work_and_reconciles_desired_observation() {

@@ -40,6 +40,8 @@ pub mod operator_view;
 pub(crate) mod panel;
 pub mod panel_actions;
 pub mod property_editor;
+#[doc(hidden)]
+pub mod property_projection;
 pub mod rtc;
 pub mod rtc_bridge;
 mod scalar_viewport;

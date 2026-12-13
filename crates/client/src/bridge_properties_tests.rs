@@ -1,5 +1,6 @@
 use super::*;
 use crate::bridge_pod::encode;
+use crate::client::{FloatConstraint, IntegerConstraint, PropertyRole, PropertyVisibility};
 
 fn property(key: u32, value: Value) -> Property {
     Property {

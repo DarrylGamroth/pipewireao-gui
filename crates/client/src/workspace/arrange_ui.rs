@@ -50,18 +50,29 @@ impl ArrangeUi {
         Ok(())
     }
 
+    /// Untouched hosts should never rewrite a catalog during autosave.
+    pub fn has_changes(&self) -> bool {
+        !self.changed_names.is_empty() || self.changed_current
+    }
+
     /// Merge only explicit edits with the latest catalog read from host storage.
     pub fn prepare_save(
         &self,
         existing: Option<&str>,
     ) -> Result<Option<SavedLayouts>, &'static str> {
-        if self.changed_names.is_empty() && !self.changed_current {
+        if !self.has_changes() {
             return Ok(None);
         }
         let mut merged = existing
             .map(SavedLayouts::decode)
             .transpose()?
             .unwrap_or_default();
+        self.merge_into(&mut merged)?;
+        Ok(Some(merged))
+    }
+
+    /// Apply the same edits to a native catalog under its writer lock.
+    pub fn merge_into(&self, merged: &mut SavedLayouts) -> Result<(), &'static str> {
         for name in &self.changed_names {
             if let Some(layout) = self.saved.named.get(name) {
                 merged.save(name, layout)?;
@@ -70,12 +81,15 @@ impl ArrangeUi {
         if self.changed_current {
             merged.current = self.saved.current.clone();
         }
-        Ok(Some(merged))
+        Ok(())
     }
 
     /// Acknowledge a verified host write and retain names added by another instance.
     pub fn storage_succeeded(&mut self, merged: SavedLayouts) {
         self.saved = merged;
+        if !self.changed_names.is_empty() {
+            self.notice = Some("Named layout saved".into());
+        }
         self.changed_names.clear();
         self.changed_current = false;
     }
@@ -108,6 +122,7 @@ impl ArrangeUi {
     ) -> Option<Layout> {
         let editor = self.editor.as_mut()?;
         let mut apply = None;
+        let mut save = false;
         let mut close = false;
         let id = egui::Id::unique("arrange-layout");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name("Arrange layout")).show(context, |ui| {
@@ -197,10 +212,8 @@ impl ArrangeUi {
                     let response = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(200.0_f32.min(ui.available_width())).hint_text("Layout name")).labelled_by(label.id);
                     name_focused = response.has_focus();
                     if ui.button("Save named layout").clicked() {
-                        self.notice = Some(match self.saved.save(&self.name, editor.draft()) {
-                            Ok(()) => { self.pending_save = true; self.changed_names.insert(self.name.trim().to_owned()); "Named layout saved".into() },
-                            Err(error) => error.into(),
-                        });
+                        self.notice = None;
+                        save = true;
                     }
                 });
                 ui.menu_button("Load named layout", |ui| {
@@ -248,6 +261,14 @@ impl ArrangeUi {
         });
         if modal.should_close() && !editor.cancel_placement() {
             close = true;
+        }
+        if save {
+            let draft = editor.draft().clone();
+            let name = self.name.clone();
+            if let Err(error) = self.save_named(&name, &draft) {
+                self.notice = Some(error.into());
+            }
+            context.request_repaint();
         }
         if close {
             self.editor = None;
@@ -664,12 +685,16 @@ mod storage_tests {
         let mut state = ArrangeUi::default();
         assert_eq!(state.prepare_save(None).unwrap(), None);
         state.save_named("Local", &layout).unwrap();
+        assert!(state.notice.is_none());
+        state.storage_failed("Busy");
+        assert_eq!(state.notice.as_deref(), Some("Busy"));
         let mut concurrent = SavedLayouts::default();
         concurrent.save("Other tab", &layout).unwrap();
         let serialized = serde_json::to_string(&concurrent).unwrap();
         let merged = state.prepare_save(Some(&serialized)).unwrap().unwrap();
         assert_eq!(merged.named.len(), 2);
         state.storage_succeeded(merged);
+        assert_eq!(state.notice.as_deref(), Some("Named layout saved"));
         assert_eq!(state.prepare_save(None).unwrap(), None);
         assert!(state.saved.named.contains_key("Other tab"));
     }

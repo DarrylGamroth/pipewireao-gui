@@ -6,9 +6,9 @@ use crate::{
 };
 use crossterm::event::KeyCode;
 use pipewireao_gui::workspace::arrange::{
-    Arrange, Direction, Layout as PanelLayout, LayoutPanel, MAX_LAYOUT_BYTES, SavedLayouts,
-    Template,
+    Arrange, Direction, Layout as PanelLayout, LayoutPanel, SavedLayouts, Template,
 };
+use pipewireao_gui_native::layout_store;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -17,8 +17,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 use std::{
-    fs,
-    io::{self, Read, Write},
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -99,12 +98,11 @@ impl Arrangement {
     pub fn load(&mut self, path: Option<PathBuf>) {
         self.path = path;
         if let Some(path) = &self.path {
-            match read(path) {
+            match layout_store::load(path, None) {
                 Ok(saved) => {
                     self.current = saved.current.clone();
                     self.saved = saved;
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => self.message = format!("Layout restore failed: {error}"),
             }
         }
@@ -113,26 +111,24 @@ impl Arrangement {
         let Some(path) = &self.path else {
             return Ok(self.saved.clone());
         };
-        match read(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SavedLayouts::default()),
-            result => result,
-        }
+        layout_store::load(path, None)
     }
 
-    // Merge only the edited part into the latest valid catalog. A failed read
-    // must never authorize replacing an existing file with our startup defaults.
     fn save(&mut self, name: Option<&str>) -> io::Result<()> {
-        let mut merged = self.latest()?;
-        if let Some(name) = name {
-            let draft = self.editor.as_ref().expect("naming an open draft").draft();
-            merged.save(name, draft).map_err(io::Error::other)?;
-        } else {
-            merged.current = self.current.clone();
-        }
+        let edit = |merged: &mut SavedLayouts| {
+            if let Some(name) = name {
+                let draft = self.editor.as_ref().expect("naming an open draft").draft();
+                merged.save(name, draft)?;
+            } else {
+                merged.current = self.current.clone();
+            }
+            Ok(())
+        };
         if let Some(path) = &self.path {
-            write(path, &merged)?;
+            self.saved = layout_store::update(path, None, edit)?;
+        } else {
+            edit(&mut self.saved).map_err(io::Error::other)?;
         }
-        self.saved = merged;
         Ok(())
     }
 
@@ -170,42 +166,6 @@ pub fn restore(app: &mut App, path: Option<PathBuf>) {
     if app.target.is_some() {
         app.show_page(Page::Sessions);
     }
-}
-
-fn read(path: &Path) -> io::Result<SavedLayouts> {
-    let mut text = String::new();
-    fs::File::open(path)?
-        .take(MAX_LAYOUT_BYTES as u64 + 1)
-        .read_to_string(&mut text)?;
-    SavedLayouts::decode(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
-fn write(path: &Path, saved: &SavedLayouts) -> io::Result<()> {
-    let text = serde_json::to_vec(saved)?;
-    if text.len() > MAX_LAYOUT_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Layout storage limit exceeded",
-        ));
-    }
-    fs::create_dir_all(
-        path.parent()
-            .ok_or_else(|| io::Error::other("Missing state directory"))?,
-    )?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&text)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }
 
 pub fn begin(app: &mut App) {
@@ -567,6 +527,11 @@ pub fn cells(area: Rect, count: usize, template: Template) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pipewireao_gui::workspace::arrange::MAX_LAYOUT_BYTES;
+
+    fn write(path: &Path, saved: &SavedLayouts) -> io::Result<()> {
+        fs::write(path, serde_json::to_vec(saved)?)
+    }
 
     #[test]
     fn saves_and_restores_current_and_named_layouts() {
@@ -703,7 +668,7 @@ mod tests {
             restarted.current.as_ref().unwrap().template,
             Template::ThreeColumns
         );
-        let saved = read(&path).unwrap();
+        let saved = layout_store::load(&path, None).unwrap();
         assert_eq!(
             saved.current.as_ref().unwrap().template,
             Template::ThreeColumns
@@ -870,16 +835,24 @@ mod tests {
         for code in [KeyCode::Char('s'), KeyCode::Char('A'), KeyCode::Enter] {
             key(&mut app, code);
         }
-        let mut latest = read(&path).unwrap();
+        let mut latest = layout_store::load(&path, None).unwrap();
         assert_eq!(latest.current, other.current);
         assert_eq!(latest.named["Other"], elsewhere);
         assert_ne!(latest.named["A"], elsewhere);
         latest.save("New", &elsewhere).unwrap();
         write(&path, &latest).unwrap();
         key(&mut app, KeyCode::Enter);
-        let saved = read(&path).unwrap();
+        let saved = layout_store::load(&path, None).unwrap();
         assert_eq!(saved.named, latest.named);
         assert_eq!(saved.current.as_ref(), Some(&saved.named["A"]));
+
+        // A stale PID-based temporary belongs to another writer.
+        let collision = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&collision, b"another writer").unwrap();
+        let original = fs::read(&path).unwrap();
+        app.workspace.arrangement.save(None).unwrap();
+        assert_eq!(fs::read(&collision).unwrap(), b"another writer");
+        assert_eq!(fs::read(&path).unwrap(), original);
 
         // A file where a directory is required produces a real read error even as root.
         app.workspace.arrangement.path = Some(path.join("nested"));
@@ -891,7 +864,10 @@ mod tests {
         assert!(!app.workspace.arrangement.saved.named.contains_key("B"));
         app.workspace.arrangement.path = Some(path.clone());
         key(&mut app, KeyCode::Enter);
-        assert_eq!(read(&path).unwrap().named["B"], saved.named["A"]);
+        assert_eq!(
+            layout_store::load(&path, None).unwrap().named["B"],
+            saved.named["A"]
+        );
     }
 
     #[test]

@@ -143,6 +143,8 @@ pub enum AdapterEvent {
         request: LocalRequestId,
         stage: RequestStage,
     },
+    /// Suspend queued edits without changing any already submitted outcome.
+    EngineeringAccessRevoked { generation: ConnectionGeneration },
     PropertyRequestsIndeterminate {
         generation: ConnectionGeneration,
         source: NodeIdentity,

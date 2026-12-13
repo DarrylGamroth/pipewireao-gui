@@ -103,6 +103,26 @@ file inspection and simulator management reuse their shared owner-authored DTOs
 through separate host services, with availability negotiated independently of RTC
 operation support. Unknown outcomes are not replayed.
 
+### Direct engineering write completion
+
+The client keeps one outstanding write and the newest draft for each property.
+After a successful write, the next draft needs a newer local Props observation
+of that key on the same source and PropInfo revision. A sparse update for another
+key cannot release the draft. A complete snapshot can also report that a value
+is unavailable.
+
+For native writes, a matching observation can settle a submitted property.
+For bridge writes, the browser also waits for the correlated terminal receipt,
+including for momentary properties. Either the readback or the receipt can
+arrive first. The bridge releases the previous operation permit before reporting
+successful completion. This sequencing requires no retry or wire format change.
+
+On disconnect, the browser processes admitted frames in order up to the first
+invalid frame. It discards samples and graphs from the retired connection,
+suspends queued edits, then records verified outcomes. Only unresolved requests
+receive a generic unknown result. The snapshot keeps bounded histories for
+retired property and source command results. Reconnecting never replays a write.
+
 ### Owned independent metadata
 
 Video and ndarray snapshots carry bounded owned independent metadata record
@@ -134,6 +154,15 @@ While the logical observation remains desired, it can make a new read-only
 attempt for the same exact source identity and port route. Each attempt uses a
 new socket, native lease and assembler, with fresh Hello and Registry validation
 before Subscribe and unchanged frame validation before publication.
+
+Each attempt has one five-second deadline starting when the browser opens the
+socket. The browser processes queued replies before checking the deadline.
+If the Registry still lacks the source or the matching Subscribe acknowledgement
+is missing, the browser retires the socket and retries the same route. After
+acknowledgement, an idle source stays attached even before its first frame.
+Each live display rate change also has five seconds to receive its reply. A
+missing reply retires only the affected sample socket. Its next subscription
+requests the new display period without reconnecting the primary session.
 
 Waiting attempts reserve the existing sixteen-source and 256-observation budgets.
 The adapter starts at most one due attempt per poll. Failed attempts back off from

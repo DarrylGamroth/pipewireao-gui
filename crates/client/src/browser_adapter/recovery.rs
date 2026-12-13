@@ -58,15 +58,7 @@ impl Recovery {
             return false;
         }
         self.port.as_ref().is_none_or(|port| {
-            let snapshot = ClientSnapshot {
-                connection_generation: Some(generation),
-                connection_status: registry.graph.connection_status,
-                nodes: registry.graph.nodes.clone(),
-                ports: registry.graph.ports.clone(),
-                links: registry.graph.links.clone(),
-                ..Default::default()
-            };
-            port.source == self.source && port.is_current(&snapshot)
+            port.source == self.source && port.is_current_in_graph(&registry.graph, generation)
         })
     }
 }

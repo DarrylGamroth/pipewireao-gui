@@ -86,6 +86,9 @@ pub struct ClientModel {
     desired: BTreeMap<(ObservationKind, ObservationId), DesiredObservation>,
     pending_observation_stops: BTreeSet<(ObservationKind, ObservationId)>,
     request_owners: BTreeMap<LocalRequestId, RequestOwner>,
+    // A bridge receipt can precede the corresponding local Props readback.
+    // Track only keys we wrote, since sparse updates advance the source revision too.
+    pending_readbacks: BTreeMap<NodeIdentity, BTreeSet<PropertyKey>>,
     retained_drafts: RetainedDrafts,
     next_request: u64,
     sample_revisions: BTreeMap<(ObservationKind, NodeIdentity), u64>,
@@ -185,6 +188,19 @@ impl ClientModel {
                 request,
                 stage,
             } => self.reduce_request_stage(generation, request, stage),
+            AdapterEvent::EngineeringAccessRevoked { generation } => {
+                if self.snapshot.connection_generation == Some(generation) {
+                    for control in self.snapshot.controls.values_mut() {
+                        for property in &mut control.properties {
+                            if let Some(draft) = &mut property.draft {
+                                draft.submission_state = DraftSubmissionState::NeedsValidation;
+                            }
+                        }
+                    }
+                    self.bump_revision();
+                }
+                Vec::new()
+            }
             AdapterEvent::PropertyRequestsIndeterminate {
                 generation,
                 source,
@@ -380,9 +396,7 @@ impl ClientModel {
             .filter(|source| !current_sources.contains(source))
             .collect::<Vec<_>>();
         for source in removed_commands {
-            if let Some(request) = self.snapshot.source_command_requests.remove(&source) {
-                self.request_owners.remove(&request.request_id);
-            }
+            self.retire_source_command(source, "source was replaced");
         }
         let removed_controls = self
             .snapshot
@@ -520,30 +534,25 @@ impl ClientModel {
             } else {
                 continue;
             }
-            let Some(in_flight) = property.in_flight.as_ref() else {
-                continue;
-            };
-            if !matches!(in_flight.stage, RequestStage::Submitted)
-                || props.revision <= in_flight.base_props_revision
-                || in_flight.prop_info_revision != control.prop_info_revision
-            {
-                continue;
+            if let Some(keys) = self.pending_readbacks.get_mut(&observation.source) {
+                keys.remove(&property.info.key);
             }
-            let observed = match &property.observed {
-                ObservedPropertyValue::Value(value) => Some(value),
-                ObservedPropertyValue::Unknown | ObservedPropertyValue::Unavailable => None,
-            };
-            let mut result = in_flight.clone();
-            result.stage = RequestStage::ObservedAfterSubmission {
-                matches_requested: observed == Some(&result.value),
-            };
-            self.request_owners.remove(&result.request_id);
-            property.in_flight = None;
-            property.last_result = Some(result);
-            if property
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.submission_state == DraftSubmissionState::ReadyToSubmit)
+            if let Some(mut result) = property.in_flight.take_if(|request| {
+                matches!(request.stage, RequestStage::Submitted)
+                    && props.revision > request.base_props_revision
+                    && request.prop_info_revision == control.prop_info_revision
+            }) {
+                result.stage = RequestStage::ObservedAfterSubmission {
+                    matches_requested: matches!(&property.observed,
+                        ObservedPropertyValue::Value(value) if *value == result.value),
+                };
+                self.request_owners.remove(&result.request_id);
+                property.last_result = Some(result);
+            }
+            if property.in_flight.is_none()
+                && property.draft.as_ref().is_some_and(|draft| {
+                    draft.submission_state == DraftSubmissionState::ReadyToSubmit
+                })
             {
                 ready.push(property.info.key.clone());
             }
@@ -869,7 +878,9 @@ impl ClientModel {
                 }
                 current.stage = stage.clone();
                 match stage {
-                    RequestStage::Requested => property.in_flight = Some(current),
+                    RequestStage::Requested | RequestStage::AwaitingReceipt => {
+                        property.in_flight = Some(current)
+                    }
                     RequestStage::Submitted if !momentary => property.in_flight = Some(current),
                     RequestStage::Submitted
                     | RequestStage::ObservedAfterSubmission { .. }
@@ -879,7 +890,7 @@ impl ClientModel {
                         if property.draft.as_ref().is_some_and(|draft| {
                             draft.submission_state == DraftSubmissionState::ReadyToSubmit
                         }) {
-                            follow_up = Some((source, key));
+                            follow_up = Some((source, key.clone()));
                         }
                     }
                     RequestStage::Indeterminate { .. } => {
@@ -892,6 +903,11 @@ impl ClientModel {
                 }
                 if remove_owner {
                     self.request_owners.remove(&request);
+                    if !matches!(stage, RequestStage::ObservedAfterSubmission { .. })
+                        && let Some(keys) = self.pending_readbacks.get_mut(&source)
+                    {
+                        keys.remove(&key);
+                    }
                 }
             }
             RequestOwner::Command { source } => {
@@ -992,6 +1008,13 @@ impl ClientModel {
         source: NodeIdentity,
         key: &PropertyKey,
     ) -> Option<AdapterRequest> {
+        if self
+            .pending_readbacks
+            .get(&source)
+            .is_some_and(|keys| keys.contains(key))
+        {
+            return None;
+        }
         let (draft, info, prop_info_revision, base_props_revision, momentary) = {
             let control = self.snapshot.controls.get_mut(&source)?;
             let property = control
@@ -1028,6 +1051,10 @@ impl ClientModel {
             .property_mut(source, key)
             .expect("property cannot disappear while preparing one deterministic model transition");
         property.in_flight = Some(request.clone());
+        self.pending_readbacks
+            .entry(source)
+            .or_default()
+            .insert(key.clone());
         self.request_owners.insert(
             request_id,
             RequestOwner::Property {
@@ -1109,7 +1136,15 @@ impl ClientModel {
         self.snapshot.nodes.clear();
         self.snapshot.ports.clear();
         self.snapshot.links.clear();
-        self.snapshot.source_command_requests.clear();
+        let commands = self
+            .snapshot
+            .source_command_requests
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for source in commands {
+            self.retire_source_command(source, reason);
+        }
         self.request_owners.clear();
         for desired in self.desired.values_mut() {
             desired.submitted = None;
@@ -1117,7 +1152,23 @@ impl ClientModel {
         }
     }
 
+    fn retire_source_command(&mut self, source: NodeIdentity, reason: &str) {
+        if let Some(mut command) = self.snapshot.source_command_requests.remove(&source) {
+            if self.request_owners.remove(&command.request_id).is_some() {
+                command.stage = RequestStage::Indeterminate {
+                    reason: reason.to_owned(),
+                };
+            }
+            let history = &mut self.snapshot.retired_source_commands;
+            if history.len() == RETIRED_REQUEST_CAPACITY {
+                history.remove(0);
+            }
+            history.push(command);
+        }
+    }
+
     fn retain_source_state(&mut self, source: NodeIdentity, nodes: &[NodeSnapshot], reason: &str) {
+        self.pending_readbacks.remove(&source);
         let match_criteria = nodes
             .iter()
             .find(|node| node.identity == Some(source))
@@ -1134,6 +1185,9 @@ impl ClientModel {
                 self.retained_drafts
                     .insert((match_criteria.clone(), property.info.key.clone()), draft);
             }
+            if let Some(result) = property.last_result.take() {
+                retired.push(result);
+            }
             if let Some(mut request) = property.in_flight.take() {
                 request.stage = RequestStage::Indeterminate {
                     reason: reason.to_owned(),
@@ -1148,6 +1202,7 @@ impl ClientModel {
     }
 
     fn indeterminate_source(&mut self, source: NodeIdentity, reason: &str) {
+        self.pending_readbacks.remove(&source);
         let mut retired = Vec::new();
         if let Some(control) = self.snapshot.controls.get_mut(&source) {
             for property in &mut control.properties {
@@ -1170,6 +1225,15 @@ impl ClientModel {
     }
 
     fn push_retired_request(&mut self, request: PropertyRequestSnapshot) {
+        // A source-level failure may already have recorded this result.
+        if self
+            .snapshot
+            .retired_requests
+            .iter()
+            .any(|result| result.request_id == request.request_id)
+        {
+            return;
+        }
         if self.snapshot.retired_requests.len() == RETIRED_REQUEST_CAPACITY {
             self.snapshot.retired_requests.remove(0);
         }
