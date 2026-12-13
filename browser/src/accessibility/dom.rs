@@ -130,12 +130,14 @@ impl Dom {
             }
             _ => false,
         };
+        // The AccessKit node reports enabled state for the last rendered pass.
+        // Between passes, read_response can still return the disabled widget
+        // from a dialog's sizing pass. Only use it to check the widget's layer.
         allowed
             && !entry.view.disabled
             && inspect_widgets(ctx, || {
                 widget_response(ctx, action.target_node).is_some_and(|response| {
-                    response.enabled()
-                        && ctx.memory(|memory| memory.is_above_modal_layer(response.layer_id))
+                    ctx.memory(|memory| memory.is_above_modal_layer(response.layer_id))
                 })
             })
     }

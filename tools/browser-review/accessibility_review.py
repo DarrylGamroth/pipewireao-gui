@@ -49,6 +49,18 @@ def run(page, url):
 
     page.keyboard.press('Tab')
     expect(button('File')).to_be_focused()
+    # Activate the disclosure on its first accessible frame. A second render
+    # used to mask a dropped click immediately after the dialog's sizing pass.
+    token_label = 'Bridge token (if required)'
+    page.evaluate('''label => {
+        const observer = new MutationObserver(() => {
+            if (document.querySelector(`button[aria-label="${label}"][aria-expanded="false"]`)) {
+                observer.disconnect();
+                window.deferUiFrame = true;
+            }
+        });
+        observer.observe(document.body, {childList: true, subtree: true});
+    }''', token_label)
     connect.press('Enter')
     dialog = page.get_by_role('dialog', name='Connection', exact=True)
     expect(dialog).to_have_count(1)
@@ -62,9 +74,11 @@ def run(page, url):
     expect(cancel).to_be_focused()
     page.keyboard.press('Tab')
     expect(confirm).to_be_focused()
-    token_details = dialog.get_by_role('button', name='Bridge token (if required)', exact=True)
-    assert ax_property(ax_node(cdp, 'button', 'Bridge token (if required)'), 'expanded') is False
+    token_details = dialog.get_by_role('button', name=token_label, exact=True)
+    assert ax_property(ax_node(cdp, 'button', token_label), 'expanded') is False
+    assert page.evaluate('window.deferUiFrame')
     token_details.press('Space')
+    page.evaluate('window.deferUiFrame = false')
     expect(token_details).to_have_attribute('aria-expanded', 'true')
     token = dialog.get_by_label('Bridge token', exact=True)
     expect(token).to_have_attribute('type', 'password')
