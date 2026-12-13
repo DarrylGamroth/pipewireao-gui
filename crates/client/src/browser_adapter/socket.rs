@@ -21,7 +21,7 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 const OUTBOX_BYTES: u32 = 64 * 1024;
-const SAMPLE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const SAMPLE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const SOCKET_FAILED: &str = "Bridge WebSocket failed";
 
 struct Socket {
@@ -197,29 +197,21 @@ impl Drop for Socket {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingReply {
+    request: u64,
+    deadline: web_time::Instant,
+}
+
 /// One verification budget spans socket opening, source discovery and Subscribe.
 #[derive(Clone, Copy)]
 enum Subscription {
-    AwaitingRegistry {
-        deadline: web_time::Instant,
-    },
-    AwaitingReply {
-        deadline: web_time::Instant,
-        request: u64,
-    },
+    AwaitingRegistry { deadline: web_time::Instant },
+    AwaitingReply(PendingReply),
     Acknowledged,
 }
 
 impl Subscription {
-    fn deadline(self) -> Option<web_time::Instant> {
-        match self {
-            Self::AwaitingRegistry { deadline } | Self::AwaitingReply { deadline, .. } => {
-                Some(deadline)
-            }
-            Self::Acknowledged => None,
-        }
-    }
-
     fn request_sent(self) -> bool {
         !matches!(self, Self::AwaitingRegistry { .. })
     }
@@ -233,10 +225,34 @@ struct Stream {
     port: Option<PortObservation>,
     selection: NdArraySelection,
     subscription: Subscription,
-    rate_request: Option<u64>,
+    rate_request: Option<PendingReply>,
     assembler: Assembler,
     retry_delay: std::time::Duration,
 }
+
+impl Stream {
+    /// Rate updates may follow Subscribe before its acknowledgement arrives.
+    /// The earlier subscription deadline always takes priority in that case.
+    fn pending_timeout(&self) -> Option<(web_time::Instant, &'static str)> {
+        match self.subscription {
+            Subscription::AwaitingRegistry { deadline } => Some((
+                deadline,
+                "sample socket did not freshly verify the selected source",
+            )),
+            Subscription::AwaitingReply(reply) => Some((
+                reply.deadline,
+                "sample socket timed out waiting for Subscribe acknowledgement",
+            )),
+            Subscription::Acknowledged => self.rate_request.map(|reply| {
+                (
+                    reply.deadline,
+                    "sample socket timed out waiting for a rate update acknowledgement",
+                )
+            }),
+        }
+    }
+}
+
 struct ControlCache {
     source: NodeIdentity,
     info_revision: Option<u64>,
@@ -282,7 +298,7 @@ pub struct BrowserAdapter {
     engineering: events::Engineering,
 }
 impl BrowserAdapter {
-    /// Sample sockets wake the GUI on arrival. Only verification and retry need a timer.
+    /// Sample sockets wake the GUI on arrival. Pending requests and retries also need a timer.
     pub fn next_poll_delay(&self) -> Option<std::time::Duration> {
         if !self.pending.is_empty() {
             return Some(std::time::Duration::ZERO);
@@ -294,8 +310,8 @@ impl BrowserAdapter {
             .chain(
                 self.streams
                     .iter()
-                    .filter_map(|stream| stream.subscription.deadline())
-                    .map(|deadline| deadline.saturating_duration_since(now)),
+                    .filter_map(Stream::pending_timeout)
+                    .map(|(deadline, _)| deadline.saturating_duration_since(now)),
             )
             .min()
     }
@@ -990,7 +1006,7 @@ impl BrowserAdapter {
             port,
             selection,
             subscription: Subscription::AwaitingRegistry {
-                deadline: web_time::Instant::now() + SAMPLE_VERIFICATION_TIMEOUT,
+                deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
             },
             rate_request: None,
             assembler: Assembler::for_profile(self.full_profile),
@@ -1045,15 +1061,7 @@ impl BrowserAdapter {
         let Ok(registry) = self.current(port.source) else {
             return false;
         };
-        let snapshot = ClientSnapshot {
-            connection_generation: Some(self.generation),
-            connection_status: registry.graph.connection_status,
-            nodes: registry.graph.nodes.clone(),
-            ports: registry.graph.ports.clone(),
-            links: registry.graph.links.clone(),
-            ..Default::default()
-        };
-        port.is_current(&snapshot)
+        port.is_current_in_graph(&registry.graph, self.generation)
     }
     fn poll_stream(&mut self, index: usize) -> Result<(), String> {
         if self.streams[index]
@@ -1093,10 +1101,10 @@ impl BrowserAdapter {
                     }
                 }
                 Kind::Subscribe => {
-                    let Subscription::AwaitingReply { request, .. } = stream.subscription else {
+                    let Subscription::AwaitingReply(reply) = stream.subscription else {
                         return Err("unsolicited Subscribe reply".into());
                     };
-                    if request != header.request_id
+                    if reply.request != header.request_id
                         || !projection::fields(&bridge_pod::decode(payload)?)?.is_empty()
                     {
                         return Err("unexpected Subscribe reply".into());
@@ -1104,7 +1112,7 @@ impl BrowserAdapter {
                     stream.subscription = Subscription::Acknowledged;
                 }
                 Kind::UpdateRate => {
-                    if stream.rate_request != Some(header.request_id)
+                    if stream.rate_request.map(|reply| reply.request) != Some(header.request_id)
                         || !projection::fields(&bridge_pod::decode(payload)?)?.is_empty()
                     {
                         return Err("Unexpected observation rate response".into());
@@ -1195,17 +1203,10 @@ impl BrowserAdapter {
         }
         let stream = &mut self.streams[index];
         // Drain queued replies first so delayed painting cannot expire an acknowledged stream.
-        if stream
-            .subscription
-            .deadline()
-            .is_some_and(|deadline| web_time::Instant::now() >= deadline)
+        if let Some((deadline, reason)) = stream.pending_timeout()
+            && web_time::Instant::now() >= deadline
         {
-            return Err(if stream.subscription.request_sent() {
-                "sample socket timed out waiting for Subscribe acknowledgement"
-            } else {
-                "sample socket did not freshly verify the selected source"
-            }
-            .into());
+            return Err(reason.into());
         }
         if let Subscription::AwaitingRegistry { deadline } = stream.subscription
             && let Some(registry) = &stream.socket.registry
@@ -1243,7 +1244,7 @@ impl BrowserAdapter {
             let request = stream
                 .socket
                 .send(Kind::Subscribe, Value::Struct(fields), None)?;
-            stream.subscription = Subscription::AwaitingReply { deadline, request };
+            stream.subscription = Subscription::AwaitingReply(PendingReply { deadline, request });
         }
         Ok(())
     }
@@ -1332,7 +1333,12 @@ impl ClientAdapter for BrowserAdapter {
                     Value::Struct(vec![Value::Int(millis as i32)]),
                     None,
                 ) {
-                    Ok(id) => self.streams[index].rate_request = Some(id),
+                    Ok(request) => {
+                        self.streams[index].rate_request = Some(PendingReply {
+                            request,
+                            deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
+                        });
+                    }
                     Err(error) => {
                         // Earlier streams may have accepted this read-only cadence.
                         // Retire the whole attachment rather than present a mixed rate.
@@ -1385,15 +1391,9 @@ impl ClientAdapter for BrowserAdapter {
                 }
                 if let Some(port) = &port {
                     let registry = self.current(source)?;
-                    let snapshot = ClientSnapshot {
-                        connection_generation: Some(self.generation),
-                        connection_status: registry.graph.connection_status,
-                        nodes: registry.graph.nodes.clone(),
-                        ports: registry.graph.ports.clone(),
-                        links: registry.graph.links.clone(),
-                        ..Default::default()
-                    };
-                    if !port.is_current(&snapshot) || port.source != source {
+                    if !port.is_current_in_graph(&registry.graph, self.generation)
+                        || port.source != source
+                    {
                         return Err("Selected port observation is stale".into());
                     }
                 }
@@ -1436,15 +1436,7 @@ impl ClientAdapter for BrowserAdapter {
                     return Err("Exact port observations require full profile".into());
                 }
                 let registry = self.current(port.source)?;
-                let snapshot = ClientSnapshot {
-                    connection_generation: Some(self.generation),
-                    connection_status: registry.graph.connection_status,
-                    nodes: registry.graph.nodes.clone(),
-                    ports: registry.graph.ports.clone(),
-                    links: registry.graph.links.clone(),
-                    ..Default::default()
-                };
-                if !port.is_current(&snapshot) {
+                if !port.is_current_in_graph(&registry.graph, self.generation) {
                     return Err("Selected port observation is stale".into());
                 }
                 let source = port.source;

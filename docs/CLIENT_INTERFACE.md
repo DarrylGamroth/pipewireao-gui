@@ -160,6 +160,9 @@ socket. The browser processes queued replies before checking the deadline.
 If the Registry still lacks the source or the matching Subscribe acknowledgement
 is missing, the browser retires the socket and retries the same route. After
 acknowledgement, an idle source stays attached even before its first frame.
+Each live display rate change also has five seconds to receive its reply. A
+missing reply retires only the affected sample socket. Its next subscription
+requests the new display period without reconnecting the primary session.
 
 Waiting attempts reserve the existing sixteen-source and 256-observation budgets.
 The adapter starts at most one due attempt per poll. Failed attempts back off from

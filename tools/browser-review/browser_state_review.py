@@ -256,11 +256,15 @@ def main():
                 report['full_rate' if full else 'restricted_rate'] = fixture.subscriptions
                 context.close()
         if args.case in ('all', 'sample-deadline'):
-            from sample_deadline_case import sample_deadline
+            from sample_deadline_case import rate_deadline, sample_deadline
             for full in (False, True):
                 context, page = new()
                 report['full_sample' if full else 'restricted_sample'] = sample_deadline(page, args.url, full)
                 context.close()
+            context, page = new()
+            seed(page, configured=100)
+            report['rate_deadline'] = rate_deadline(page, args.url)
+            context.close()
         if args.case in ('all', 'selection'):
             for full in (False, True):
                 context, page = new()

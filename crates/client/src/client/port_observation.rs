@@ -1,8 +1,39 @@
 //! Exact graph-port selection of an existing bounded ndarray queue output.
 
 use super::{
-    ClientSnapshot, ConnectionStatus, NodeIdentity, NodeSnapshot, PortDirection, PortSnapshot,
+    ClientSnapshot, ConnectionGeneration, ConnectionStatus, GraphSnapshot, LinkSnapshot,
+    NodeIdentity, NodeSnapshot, PortDirection, PortSnapshot,
 };
+
+struct PortRouteGraph<'a> {
+    generation: Option<ConnectionGeneration>,
+    status: ConnectionStatus,
+    nodes: &'a [NodeSnapshot],
+    ports: &'a [PortSnapshot],
+    links: &'a [LinkSnapshot],
+}
+
+impl<'a> PortRouteGraph<'a> {
+    fn from_client(snapshot: &'a ClientSnapshot) -> Self {
+        Self {
+            generation: snapshot.connection_generation,
+            status: snapshot.connection_status,
+            nodes: &snapshot.nodes,
+            ports: &snapshot.ports,
+            links: &snapshot.links,
+        }
+    }
+
+    fn from_graph(snapshot: &'a GraphSnapshot, generation: ConnectionGeneration) -> Self {
+        Self {
+            generation: Some(generation),
+            status: snapshot.connection_status,
+            nodes: &snapshot.nodes,
+            ports: &snapshot.ports,
+            links: &snapshot.links,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,19 +52,23 @@ pub struct PortObservation {
 impl PortObservation {
     /// Resolve only an existing queue output, never attach to the selected producer.
     pub fn resolve(snapshot: &ClientSnapshot, node: NodeIdentity, port_id: u64) -> Option<Self> {
-        if snapshot.connection_status != ConnectionStatus::Connected
-            || snapshot.connection_generation != Some(node.connection_generation)
+        Self::resolve_in(PortRouteGraph::from_client(snapshot), node, port_id)
+    }
+
+    fn resolve_in(graph: PortRouteGraph<'_>, node: NodeIdentity, port_id: u64) -> Option<Self> {
+        if graph.status != ConnectionStatus::Connected
+            || graph.generation != Some(node.connection_generation)
             || node.object_serial.is_none()
         {
             return None;
         }
         let selected = unique(
-            snapshot
+            graph
                 .nodes
                 .iter()
                 .filter(|current| current.identity == Some(node)),
         )?;
-        let port = unique(snapshot.ports.iter().filter(|port| {
+        let port = unique(graph.ports.iter().filter(|port| {
             port.id == port_id
                 && port.node_id == node.object_id
                 && port.direction == PortDirection::Output
@@ -43,17 +78,17 @@ impl PortObservation {
         let (source, queue_input, link) = if queue_output(selected) {
             (selected, None, None)
         } else {
-            let link = unique(snapshot.links.iter().filter(|link| {
+            let link = unique(graph.links.iter().filter(|link| {
                 link.output_node_id == node.object_id
                     && link.output_port_id == port_id
-                    && snapshot.nodes.iter().any(|candidate| {
+                    && graph.nodes.iter().any(|candidate| {
                         candidate.object_id() == link.input_node_id
                             && candidate.device_api == "pipewireao.queue"
                             && candidate.media_class == "Data/Sink"
                     })
             }))?;
             let link_serial = link.object_serial?;
-            let input = unique(snapshot.nodes.iter().filter(|candidate| {
+            let input = unique(graph.nodes.iter().filter(|candidate| {
                 candidate.object_id() == link.input_node_id
                     && candidate.device_api == "pipewireao.queue"
                     && candidate.media_class == "Data/Sink"
@@ -64,13 +99,13 @@ impl PortObservation {
             if input_node.connection_generation != node.connection_generation {
                 return None;
             }
-            let input_port = unique(snapshot.ports.iter().filter(|candidate| {
+            let input_port = unique(graph.ports.iter().filter(|candidate| {
                 candidate.id == link.input_port_id
                     && candidate.node_id == input_node.object_id
                     && candidate.direction == PortDirection::Input
             }))?;
             input_port.object_serial?;
-            let output = unique(snapshot.nodes.iter().filter(|candidate| {
+            let output = unique(graph.nodes.iter().filter(|candidate| {
                 queue_output(candidate) && candidate.queue_id == input.queue_id
             }))?;
             (
@@ -81,7 +116,7 @@ impl PortObservation {
         };
         // queue.id belongs to one module instance. Duplicate endpoints are ambiguous.
         let source =
-            unique(snapshot.nodes.iter().filter(|candidate| {
+            unique(graph.nodes.iter().filter(|candidate| {
                 queue_output(candidate) && candidate.queue_id == source.queue_id
             }))?;
         let source_identity = source.identity?;
@@ -89,7 +124,7 @@ impl PortObservation {
         if source_identity.connection_generation != node.connection_generation {
             return None;
         }
-        let output = unique(snapshot.ports.iter().filter(|candidate| {
+        let output = unique(graph.ports.iter().filter(|candidate| {
             candidate.node_id == source_identity.object_id
                 && candidate.direction == PortDirection::Output
         }))?;
@@ -107,7 +142,7 @@ impl PortObservation {
 
     /// Project an observation proof onto a separately verified observer connection.
     /// This never validates the route; callers must recheck `is_current` there.
-    pub fn for_connection(&self, generation: super::ConnectionGeneration) -> Self {
+    pub fn for_connection(&self, generation: ConnectionGeneration) -> Self {
         let mut proof = self.clone();
         proof.node.connection_generation = generation;
         proof.source.connection_generation = generation;
@@ -119,7 +154,19 @@ impl PortObservation {
 
     /// A replaced object, changed mapping or ambiguous export invalidates the selection.
     pub fn is_current(&self, snapshot: &ClientSnapshot) -> bool {
-        Self::resolve(snapshot, self.node, self.port.id).as_ref() == Some(self)
+        self.is_current_in(PortRouteGraph::from_client(snapshot))
+    }
+
+    pub(crate) fn is_current_in_graph(
+        &self,
+        snapshot: &GraphSnapshot,
+        generation: ConnectionGeneration,
+    ) -> bool {
+        self.is_current_in(PortRouteGraph::from_graph(snapshot, generation))
+    }
+
+    fn is_current_in(&self, graph: PortRouteGraph<'_>) -> bool {
+        Self::resolve_in(graph, self.node, self.port.id).as_ref() == Some(self)
     }
 }
 

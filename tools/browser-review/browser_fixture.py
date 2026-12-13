@@ -145,6 +145,9 @@ class Fixture:
         route.send(envelope(4, record(), request))
         self.initial_sample(route, selection)
 
+    def update_rate(self, route, request, period):
+        route.send(envelope(10, record(), request))
+
     def initial_sample(self, route, selection):
         if self.transport == 'selected':
             assert selection == dict(optical_classification='fringed', trigger_state='low'), selection
@@ -181,6 +184,10 @@ class Fixture:
                     reply = record(pod(*source), pod(*serial), long(1), long(0),
                                    pod(*parameter), records)
                     route.send(envelope(3, reply, request))
+                elif kind == 10:
+                    assert path == '/samples' and full
+                    (period,) = fields(data[32:])
+                    self.update_rate(route, request, struct.unpack('<i', period[1])[0])
                 elif kind == 4:
                     values = fields(data[32:])
                     period = struct.unpack('<i', values[3][1])[0]

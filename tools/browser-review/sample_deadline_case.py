@@ -3,7 +3,8 @@
 import time
 
 from browser_fixture import PIXELS, Fixture, envelope, long, pod, record, text
-from live_review import connect, state, wait_state
+from live_review import connect, open_menu, state, wait_state
+from review import click
 from rtc_deadline_case import advance_clock, open_clocked_browser
 
 
@@ -93,3 +94,44 @@ def sample_deadline(page, url, full):
     assert current['generation'] == generation and fixture.events == events, fixture.sockets
     assert current['status'] == 'Connected' and not current['frames']
     return dict(attempts=6, selected_sequence=95)
+
+
+class RateFixture(Fixture):
+    def __init__(self, page):
+        super().__init__(page)
+        self.updates = []
+
+    def update_rate(self, route, request, period):
+        self.updates.append(period)
+        if len(self.updates) > 1:
+            super().update_rate(route, request, period)
+
+
+def rate_deadline(page, url):
+    fixture = RateFixture(page)
+    open_clocked_browser(page, url)
+    connect(page)
+    page.wait_for_function("receiptClock.messages['/samples'] === 3", timeout=5000)
+    generation = state(page)['generation']
+
+    def change_rate(current, target):
+        open_menu(page, 'Preferences')
+        click(page, current, settled=True)
+        click(page, target, settled=True)
+        page.keyboard.press('Escape')
+
+    change_rate('10 Hz', '15 Hz')
+    assert fixture.updates == [67], fixture.updates
+    advance_clock(page, 5000)
+    page.wait_for_function("receiptClock.closes['/samples'] === 1", timeout=5000)
+    advance_clock(page, 500)
+    page.wait_for_function("receiptClock.messages['/samples'] === 6", timeout=5000)
+    assert fixture.subscriptions == [100, 67], fixture.subscriptions
+
+    change_rate('15 Hz', '10 Hz')
+    page.wait_for_function("receiptClock.messages['/samples'] === 7", timeout=5000)
+    assert fixture.updates == [67, 100], fixture.updates
+    advance_clock(page, 15000)
+    assert_open(page, 2)
+    assert state(page)['generation'] == generation
+    return dict(updates=fixture.updates, subscriptions=fixture.subscriptions)
