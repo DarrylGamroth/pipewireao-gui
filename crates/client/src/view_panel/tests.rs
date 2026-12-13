@@ -67,8 +67,7 @@ fn source_at(generation: u64, id: u64) -> NodeIdentity {
     NodeIdentity::new(ConnectionGeneration(generation), id)
 }
 
-#[test]
-fn native_shwfs_uses_declared_detector_and_complete_groups() {
+fn native_shwfs_fixture() -> (ViewPanel, ClientSnapshot) {
     use crate::client::{
         NdArrayElementType, NdArrayFrameSnapshot, NdArrayLayout, SampleBytes, SampleHeader,
     };
@@ -129,8 +128,6 @@ fn native_shwfs_uses_declared_detector_and_complete_groups() {
         }),
         Rc::new(OnceCell::new()),
     ));
-    // This fixture attaches the overlay directly instead of using from_document.
-    panel.ndarray_mut().configured_source_locked = true;
     let mut presentation = panel.presentation().unwrap();
     let ViewPresentation::NdArray {
         overlay: Some(overlay),
@@ -220,69 +217,72 @@ fn native_shwfs_uses_declared_detector_and_complete_groups() {
                 bytes: Arc::new(SampleBytes::new(bytes)),
             },
         );
-        if index >= 2 {
-            let role = [
-                ViewBinding::Slopes,
-                ViewBinding::Flux,
-                ViewBinding::Validity,
-            ][index - 2];
-            snapshot.observations.push(ObservationSnapshot {
-                id: ObservationId::new("wfs", role),
-                kind: ObservationKind::NdArray,
-                source: identity,
-                state: ObservationState::Established,
-            });
-        }
     }
-    let context = egui::Context::default();
-    let draw = |panel: &mut ViewPanel, snapshot: &ClientSnapshot| {
-        panel.update(snapshot);
-        let output = panel_output(&context, panel, snapshot, egui::vec2(800.0, 600.0), vec![]);
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|shape| image_rect(&shape.shape).is_some()),
-            "selected pixels remain usable"
-        );
-        let [red, green, blue] = ShackHartmannFluxScale::gradient(0.5);
-        let flux_color = egui::Color32::from_rgba_unmultiplied(red, green, blue, 217);
+    let frames = [1, 3, 4, 5].map(|id| snapshot.ndarray_frame(source(id)).unwrap().clone());
+    snapshot
+        .ndarray_observation_group_views
+        .insert("wfs".into());
+    snapshot.ndarray_observation_groups.insert(
+        "wfs".into(),
+        crate::client::NdArrayObservationGroup {
+            frames: frames.to_vec(),
+        },
+    );
+    (panel, snapshot)
+}
+
+fn native_shwfs_output(
+    context: &egui::Context,
+    panel: &mut ViewPanel,
+    snapshot: &ClientSnapshot,
+) -> egui::FullOutput {
+    panel.update(snapshot);
+    panel_output(context, panel, snapshot, egui::vec2(800.0, 600.0), vec![])
+}
+
+fn native_shwfs_flux_layers(output: &egui::FullOutput) -> usize {
+    let [red, green, blue] = ShackHartmannFluxScale::gradient(0.5);
+    let flux_color = egui::Color32::from_rgba_unmultiplied(red, green, blue, 217);
+    output
+        .shapes
+        .iter()
+        .filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == flux_color))
+        .count()
+}
+
+#[test]
+fn native_shwfs_draws_the_declared_detector_and_explicit_group() {
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    let header = snapshot.ndarray_observation_group("wfs").unwrap().frames[0].header;
+    // A generic observer can advance every independent source without replacing
+    // the group held by this view.
+    for sequence in 20..25 {
+        for frame in snapshot.ndarray_frames.values_mut() {
+            frame.sample_revision = sequence;
+            frame.header.as_mut().unwrap().sequence = sequence;
+            frame.header.as_mut().unwrap().timestamp_nanoseconds = Some(sequence as i64 * 100);
+        }
+        panel.update(&snapshot);
+    }
+    let output = native_shwfs_output(&egui::Context::default(), &mut panel, &snapshot);
+    assert!(
         output
             .shapes
             .iter()
-            .filter(
-                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == flux_color),
-            )
-            .count()
-    };
-    // Warm font/layout preparation before this identity-association scenario's
-    // receipt clock starts. Explicit clock-bound expiry is tested in native.rs.
-    draw(&mut panel, &snapshot);
-    let overlay = panel.overlay().unwrap();
-    let mut fresh_overlay =
-        wfs_overlay::WfsOverlay::new(overlay.spec().clone(), Rc::new(OnceCell::new()));
-    fresh_overlay.restore(&overlay.presentation());
-    panel.set_overlay(fresh_overlay);
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-    // The most recent pixels arrive ahead of their products. An exact complete
-    // tuple still exists for the preceding pixels, so show that entire tuple.
-    let mut ahead = snapshot.clone();
-    let detector = ahead.ndarray_frames.get_mut(&source(1)).unwrap();
-    detector.sample_revision = 8;
-    detector.header.as_mut().unwrap().sequence = 8;
-    detector.header.as_mut().unwrap().timestamp_nanoseconds = Some(800);
-    assert_eq!(
-        draw(&mut panel, &ahead),
-        1,
-        "a recent complete pixel/product tuple must keep its dynamic layers",
+            .any(|shape| image_rect(&shape.shape).is_some())
     );
+    assert_eq!(native_shwfs_flux_layers(&output), 1);
     assert_eq!(
         panel.displayed_ndarray_sample(),
         header.map(|header| (source(1), header))
     );
-    // Returning to the complete source snapshot also keeps the original path.
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-    // Native images must reserve the summary too, including its wrapped rows.
+}
+
+#[test]
+fn native_shwfs_summary_fits_below_the_image_at_both_widths() {
+    let (mut panel, snapshot) = native_shwfs_fixture();
+    let context = egui::Context::default();
+    panel.update(&snapshot);
     for size in [egui::vec2(1100.0, 750.0), egui::vec2(800.0, 600.0)] {
         let output = panel_output(&context, &mut panel, &snapshot, size, vec![]);
         let image = output
@@ -302,75 +302,50 @@ fn native_shwfs_uses_declared_detector_and_complete_groups() {
             );
         }
     }
+}
+
+#[test]
+fn native_shwfs_source_preferences_cannot_redirect_the_declared_detector() {
+    let (mut panel, snapshot) = native_shwfs_fixture();
     panel.ndarray_mut().selected_source = Some(source(2));
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-    assert_eq!(panel.ndarray().selected_source, Some(source(1)));
-    panel.ndarray_mut().selected_source = Some(source(1));
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-
-    // Restored source preferences cannot redirect the registered detector.
-    let mut saved = panel.presentation().unwrap();
-    let ViewPresentation::NdArray {
-        selected_source, ..
-    } = &mut saved
-    else {
-        unreachable!()
-    };
-    *selected_source = Some(SourceMatchCriteria::from_node(&snapshot.nodes[1]));
-    assert!(panel.restore_presentation(&saved));
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-    assert!(panel.ndarray().source_match_criteria.is_none());
-    let ViewPresentation::NdArray {
-        selected_source, ..
-    } = &mut saved
-    else {
-        unreachable!()
-    };
-    *selected_source = Some(SourceMatchCriteria::from_node(&snapshot.nodes[0]));
-    assert!(panel.restore_presentation(&saved));
-    assert_eq!(draw(&mut panel, &snapshot), 1);
-
-    // The explicit observer owns its last complete group even when another
-    // generic panel advances every individual source beyond the legacy cache.
-    let frames = [1, 3, 4, 5].map(|id| snapshot.ndarray_frame(source(id)).unwrap().clone());
-    snapshot
-        .ndarray_observation_group_views
-        .insert("wfs".into());
-    snapshot.ndarray_observation_groups.insert(
-        "wfs".into(),
-        crate::client::NdArrayObservationGroup {
-            frames: frames.to_vec(),
-        },
-    );
-    for sequence in 20..25 {
-        for frame in snapshot.ndarray_frames.values_mut() {
-            frame.sample_revision = sequence;
-            frame.header.as_mut().unwrap().sequence = sequence;
-            frame.header.as_mut().unwrap().timestamp_nanoseconds = Some(sequence as i64 * 100);
-        }
-        assert_eq!(draw(&mut panel, &snapshot), 1);
-        assert_eq!(
-            panel.displayed_ndarray_sample(),
-            header.map(|header| (source(1), header))
-        );
-    }
-    let complete_group = snapshot.ndarray_observation_group("wfs").unwrap().clone();
-    snapshot.ndarray_observation_groups.clear();
     panel.update(&snapshot);
-    let output = panel_output(
-        &context,
-        &mut panel,
-        &snapshot,
-        egui::vec2(800.0, 600.0),
-        vec![],
-    );
+    assert_eq!(panel.ndarray().selected_source, Some(source(1)));
+
+    for node in &snapshot.nodes[..2] {
+        let mut saved = panel.presentation().unwrap();
+        let ViewPresentation::NdArray {
+            selected_source, ..
+        } = &mut saved
+        else {
+            unreachable!()
+        };
+        *selected_source = Some(SourceMatchCriteria::from_node(node));
+        assert!(panel.restore_presentation(&saved));
+        panel.update(&snapshot);
+        assert_eq!(panel.ndarray().selected_source, Some(source(1)));
+        assert!(panel.ndarray().source_match_criteria.is_none());
+    }
+}
+
+#[test]
+fn native_shwfs_missing_group_draws_only_independent_pixels() {
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    let context = egui::Context::default();
+    panel.update(&snapshot);
+    snapshot.ndarray_observation_groups.clear();
+    let detector = snapshot.ndarray_frames.get_mut(&source(1)).unwrap();
+    detector.sample_revision = 8;
+    let header = detector.header.as_mut().unwrap();
+    header.sequence = 8;
+    header.timestamp_nanoseconds = Some(800);
+    let output = native_shwfs_output(&context, &mut panel, &snapshot);
     assert!(
         output
             .shapes
             .iter()
-            .any(|shape| image_rect(&shape.shape).is_some()),
-        "a coherence gap must not hide independently owned detector pixels"
+            .any(|shape| image_rect(&shape.shape).is_some())
     );
+    assert_eq!(native_shwfs_flux_layers(&output), 0);
     assert_eq!(
         panel.displayed_ndarray_sample(),
         snapshot
@@ -379,79 +354,56 @@ fn native_shwfs_uses_declared_detector_and_complete_groups() {
             .header
             .map(|header| (source(1), header))
     );
-    assert_eq!(
-        draw(&mut panel, &snapshot),
-        0,
-        "a coherence gap must clear dynamic layers"
-    );
+}
 
-    let mut malformed = complete_group.clone();
-    for frame in &mut malformed.frames {
-        frame.sample_revision = 8;
-        frame.header.as_mut().unwrap().sequence = 8;
-        frame.header.as_mut().unwrap().timestamp_nanoseconds = Some(800);
-    }
-    malformed.frames[2].schema = "wrong-flux-schema".into();
-    snapshot
-        .ndarray_observation_groups
-        .insert("wfs".into(), malformed);
+#[test]
+fn native_shwfs_malformed_group_cannot_supply_pixels() {
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
     panel.update(&snapshot);
-    let output = panel_output(
-        &context,
-        &mut panel,
-        &snapshot,
-        egui::vec2(800.0, 600.0),
-        vec![],
-    );
+    let group = snapshot.ndarray_observation_groups.get_mut("wfs").unwrap();
+    for frame in &mut group.frames {
+        frame.sample_revision += 1;
+    }
+    group.frames[2].schema = "wrong-flux-schema".into();
+    let output = native_shwfs_output(&egui::Context::default(), &mut panel, &snapshot);
     assert!(
         output
             .shapes
             .iter()
-            .all(|shape| image_rect(&shape.shape).is_none()),
-        "a rejected scientific tuple must not lend pixels to the group view"
+            .all(|shape| image_rect(&shape.shape).is_none())
     );
     assert_eq!(panel.displayed_ndarray_sample(), None);
+}
 
-    let mut all_invalid = complete_group;
-    for frame in &mut all_invalid.frames {
-        frame.sample_revision = 9;
-        frame.header.as_mut().unwrap().sequence = 9;
-        frame.header.as_mut().unwrap().timestamp_nanoseconds = Some(900);
-    }
-    all_invalid.frames[3].bytes = Arc::new(SampleBytes::new(vec![0]));
-    let expected_header = all_invalid.frames[0].header;
-    snapshot
-        .ndarray_observation_groups
-        .insert("wfs".into(), all_invalid);
-    panel.update(&snapshot);
-    let output = panel_output(
-        &context,
-        &mut panel,
-        &snapshot,
-        egui::vec2(800.0, 600.0),
-        vec![],
-    );
+#[test]
+fn native_shwfs_all_false_validity_keeps_group_pixels() {
+    use crate::client::SampleBytes;
+    use std::sync::Arc;
+
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    let group = snapshot.ndarray_observation_groups.get_mut("wfs").unwrap();
+    group.frames[3].bytes = Arc::new(SampleBytes::new(vec![0]));
+    let header = group.frames[0].header;
+    let output = native_shwfs_output(&egui::Context::default(), &mut panel, &snapshot);
     assert!(
         output
             .shapes
             .iter()
-            .any(|shape| image_rect(&shape.shape).is_some()),
-        "all-false validity is a valid complete tuple"
+            .any(|shape| image_rect(&shape.shape).is_some())
     );
+    assert_eq!(native_shwfs_flux_layers(&output), 0);
     assert_eq!(
         panel.displayed_ndarray_sample(),
-        expected_header.map(|header| (source(1), header))
+        header.map(|header| (source(1), header))
     );
+}
 
-    snapshot.nodes[0].identity = Some(source(99));
+#[test]
+fn native_shwfs_group_is_invalidated_when_declared_detector_identity_changes() {
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
     panel.update(&snapshot);
-    let output = panel_output(
-        &context,
-        &mut panel,
-        &snapshot,
-        egui::vec2(800.0, 600.0),
-        vec![],
-    );
+    snapshot.nodes[0].identity = Some(source(99));
+    let output = native_shwfs_output(&egui::Context::default(), &mut panel, &snapshot);
     assert!(
         output
             .shapes

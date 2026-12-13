@@ -20,7 +20,6 @@ use std::{
     collections::HashMap,
     fs::File,
     io::Read,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -94,7 +93,8 @@ impl SessionBroker {
         configured_remote: String,
         configuration: Configuration,
     ) -> Result<Arc<Self>, String> {
-        operator_view::validate(&configuration.document, limits()).map_err(|e| e.to_string())?;
+        operator_view::validate(&configuration.document, ConfigLimits::DEFAULT)
+            .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             runtime,
             configured_remote,
@@ -315,8 +315,12 @@ impl SessionBroker {
     ) -> Result<Selected, String> {
         session_bridge::validate_configuration(&text, &catalogs)?;
         let current = self.resolve(attachment)?;
-        let document = operator_view::parse_and_validate_with_colormaps(&text, &catalogs, limits())
-            .map_err(|e| e.to_string())?;
+        let document = operator_view::parse_and_validate_with_colormaps(
+            &text,
+            &catalogs,
+            ConfigLimits::DEFAULT,
+        )
+        .map_err(|e| e.to_string())?;
         self.insert(SessionTarget {
             remote: current.remote.clone(),
             record: current.record.clone(),
@@ -453,13 +457,6 @@ impl Drop for SessionConnection {
     }
 }
 
-fn limits() -> ConfigLimits {
-    ConfigLimits {
-        max_views: NonZeroUsize::new(64).unwrap(),
-        max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-        max_title_bytes: NonZeroUsize::new(160).unwrap(),
-    }
-}
 fn bounded(detail: &str) -> String {
     DiscoveryEntry::new(None, discovery::Verification::Malformed, detail).detail
 }

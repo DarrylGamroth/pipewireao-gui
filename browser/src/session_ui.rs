@@ -74,7 +74,7 @@ impl PipeWireAoApp {
                 self.diagnostic = Some(error);
             }
         }
-        if let Some(result) = self.view_config.poll(super::config_limits()) {
+        if let Some(result) = self.view_config.poll() {
             match result {
                 Ok(candidate) => {
                     if let Some(attachment) = self.attachment.clone() {

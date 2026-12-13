@@ -1,6 +1,6 @@
 //! Resolve cold scientific metadata only behind the existing native session fence.
 use super::PipeWireAoApp;
-use pipewireao_gui::view_panel::ViewPanel;
+use pipewireao_gui::{operator_view::ConfigLimits, view_panel::ViewPanel};
 
 impl PipeWireAoApp {
     pub(super) fn reconcile_instrument_views(&mut self) {
@@ -44,7 +44,7 @@ impl PipeWireAoApp {
                 })
                 .and_then(|definition| {
                     self.view_document
-                        .resolve_instrument(&definition, super::view_config::limits())
+                        .resolve_instrument(&definition, ConfigLimits::DEFAULT)
                 })
         });
         let (document, error) = match resolved {
@@ -130,7 +130,7 @@ view:
   title: Camera
   source: {node_name: dm, media_name: video}
 "#,
-                crate::view_config::limits(),
+                ConfigLimits::DEFAULT,
             )
             .unwrap(),
             source: "test".into(),

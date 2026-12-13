@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -44,7 +43,10 @@ pub(crate) fn load(arguments: impl IntoIterator<Item = OsString>) -> Startup {
             if let Some(label) = options.session_label
                 && config.error.is_none()
             {
-                match config.document.with_session_label(label, limits()) {
+                match config
+                    .document
+                    .with_session_label(label, ConfigLimits::DEFAULT)
+                {
                     Ok(document) => config.document = document,
                     Err(error) => {
                         return Startup::Run {
@@ -158,8 +160,8 @@ fn load_path(path: &Path) -> ViewConfig {
 
 pub(crate) fn load_file(path: &Path) -> Result<ViewConfig, String> {
     let source = path.display().to_string();
-    let document =
-        load_and_validate(path, limits()).map_err(|error| format!("{source}: {error}"))?;
+    let document = load_and_validate(path, ConfigLimits::DEFAULT)
+        .map_err(|error| format!("{source}: {error}"))?;
     Ok(ViewConfig {
         document,
         source,
@@ -169,18 +171,10 @@ pub(crate) fn load_file(path: &Path) -> Result<ViewConfig, String> {
 
 fn empty_configuration(error: Option<String>) -> ViewConfig {
     ViewConfig {
-        document: parse_and_validate(EMPTY_CONFIG, limits())
+        document: parse_and_validate(EMPTY_CONFIG, ConfigLimits::DEFAULT)
             .expect("embedded empty operator-view configuration must be valid"),
         source: "no operator-view file".into(),
         error,
-    }
-}
-
-pub(crate) fn limits() -> ConfigLimits {
-    ConfigLimits {
-        max_views: NonZeroUsize::new(64).expect("non-zero view limit"),
-        max_identifier_bytes: NonZeroUsize::new(96).expect("non-zero identifier limit"),
-        max_title_bytes: NonZeroUsize::new(160).expect("non-zero title limit"),
     }
 }
 
@@ -197,8 +191,21 @@ enum ParseOutcome {
 }
 
 #[cfg(test)]
+#[path = "../tests/fixtures/operator_view_limits.rs"]
+mod limit_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_configuration_enforces_operator_view_limits() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        limit_fixture::assert_operator_view_limits(|text| {
+            std::fs::write(file.path(), text).unwrap();
+            load_file(file.path())
+        });
+    }
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -469,7 +476,7 @@ mod tests {
     fn example_uses_the_gui_owned_closed_view_registry() {
         let document = parse_and_validate(
             include_str!("../config/operator-views.example.yaml"),
-            limits(),
+            ConfigLimits::DEFAULT,
         )
         .unwrap();
         assert_eq!(document.views().len(), 6);
@@ -508,7 +515,7 @@ view:
     colormap: "viridis"
     preserve_square_pixels: true
 "#,
-            limits(),
+            ConfigLimits::DEFAULT,
         )
         .unwrap();
 

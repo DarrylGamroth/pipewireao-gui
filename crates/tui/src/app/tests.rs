@@ -1977,7 +1977,27 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
 }
 
 #[test]
-fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts() {
+fn imported_calibration_follows_the_scalar_receipt() {
+    catalog_transaction(CatalogScenario::ImportAfterScalar);
+}
+
+#[test]
+fn lost_artifact_receipt_stops_mixed_transaction_without_replay() {
+    catalog_transaction(CatalogScenario::DisconnectAfterScalar);
+}
+
+#[test]
+fn catalog_artifact_submits_without_a_scalar() {
+    catalog_transaction(CatalogScenario::ArtifactOnly);
+}
+
+enum CatalogScenario {
+    ImportAfterScalar,
+    DisconnectAfterScalar,
+    ArtifactOnly,
+}
+
+fn catalog_transaction(scenario: CatalogScenario) {
     use pipewireao_gui::artifact::{ArrayLayout, ParameterBinding};
     use pipewireao_gui_native::configuration_service::ConfigurationService;
     use serde_json::{Value, json};
@@ -1999,269 +2019,278 @@ fn catalog_artifact_and_scalar_updates_submit_directly_and_stop_on_lost_receipts
         units: None,
     };
 
-    for (import, mixed, disconnect) in [
-        (true, true, false),
-        (false, true, true),
-        (false, false, false),
-    ] {
-        let (mut app, peer) = app();
-        app.target = None;
-        app.resolved_parameters = Some(vec![parameter.clone()].into());
-        app.show_page(Page::Transaction);
-        app.poll();
-        assert_properties(&peer, 2);
-        app.poll();
+    let import = matches!(scenario, CatalogScenario::ImportAfterScalar);
+    let mixed = !matches!(scenario, CatalogScenario::ArtifactOnly);
+    let disconnect = matches!(scenario, CatalogScenario::DisconnectAfterScalar);
+    let (mut app, peer) = app();
+    app.target = None;
+    app.resolved_parameters = Some(vec![parameter.clone()].into());
+    app.show_page(Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
 
-        let directory = tempfile::tempdir().unwrap();
-        let socket = directory.path().join("catalog.sock");
-        let payload = directory.path().join("prepared.bin");
-        fs::write(&payload, 0.25_f32.to_le_bytes()).unwrap();
-        fs::set_permissions(&payload, fs::Permissions::from_mode(0o400)).unwrap();
-        let input = directory.path().join("calibration.fits");
-        if import {
-            let header = |cards: &[&str]| {
-                let mut bytes = cards
-                    .iter()
-                    .map(|card| format!("{card:<80}"))
-                    .collect::<String>()
-                    .into_bytes();
-                bytes.resize(2880, b' ');
-                bytes
-            };
-            let mut fits = header(&[
-                "SIMPLE  =                    T",
-                "BITPIX  =                    8",
-                "NAXIS   =                    0",
-                "EXTEND  =                    T",
-                "END",
-            ]);
-            fits.extend(header(&[
-                "XTENSION= 'IMAGE   '",
-                "BITPIX  =                  -32",
-                "NAXIS   =                    1",
-                "NAXIS1  =                    1",
-                "PCOUNT  =                    0",
-                "GCOUNT  =                    1",
-                "EXTNAME = 'CALIBRATION'",
-                "END",
-            ]));
-            fits.extend_from_slice(&0.25_f32.to_be_bytes());
-            fits.resize(8640, 0);
-            fs::write(&input, fits).unwrap();
-            fs::write(directory.path().join("invalid.fits"), b"invalid FITS").unwrap();
-        }
-        let listener = UnixListener::bind(&socket).unwrap();
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-        let service = ConfigurationService::connect(socket, "pipewireao.configuration/1").unwrap();
-        let mock_payload = payload.clone();
-        let owner = thread::spawn(move || {
-            let artifact = json!({
-                "id": "fixture-artifact", "content_oid": "fixture-content",
-                "commit_oid": "fixture-commit", "object_format": "sha256", "sequence": 2,
-                "manifest": {
-                    "label": "Stored calibration", "schema": "",
-                    "scope": {"session_label":"fixture","graph":GRAPH,"parameter":"filter:calibration"},
-                    "preparation": {"target_type": "Float32", "target_shape":[1]}
-                }
-            });
-            let mut foreign = artifact.clone();
-            foreign["manifest"]["scope"]["session_label"] = "different-owner".into();
-            foreign["sequence"] = 1.into();
-            let responses = [
-                (
-                    "list",
-                    Some(0),
-                    json!({"items":[foreign], "next_after_sequence": 1}),
-                ),
-                ("list", Some(1), json!({"items":[artifact.clone()]})),
-                ("register", None, artifact.clone()),
-                (
-                    "get",
-                    None,
-                    json!({
-                        "target_type":"Float32","shape":[1],"schema":"",
-                        "storage_order":"row-major","prepared_path":mock_payload,
-                        "id": artifact["id"], "content_oid":artifact["content_oid"],
-                        "commit_oid":artifact["commit_oid"], "object_format":artifact["object_format"],
-                        "sequence":artifact["sequence"], "manifest":artifact["manifest"]
-                    }),
-                ),
-            ];
-            for (op, cursor, result) in responses
-                .into_iter()
-                .filter(|(op, _, _)| import || *op != "register")
-            {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(request["request"]["op"], op);
-                if let Some(cursor) = cursor {
-                    assert_eq!(
-                        request["request"]["arguments"],
-                        json!({
-                            "limit": 50, "after_sequence": cursor
-                        })
-                    );
-                }
-                if op == "register" {
-                    assert_eq!(request["request"]["arguments"]["hdu"], 2);
-                    assert_eq!(
-                        request["request"]["arguments"]["scope"]["session_label"],
-                        "fixture"
-                    );
-                    assert!(request["request"]["arguments"].get("path").is_none());
-                }
-                writeln!(
-                    stream,
-                    "{}",
-                    json!({
-                        "id": request["id"], "protocol": "pipewireao.management/1",
-                        "ok": true, "result": result
-                    })
-                )
-                .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("catalog.sock");
+    let payload = directory.path().join("prepared.bin");
+    fs::write(&payload, 0.25_f32.to_le_bytes()).unwrap();
+    fs::set_permissions(&payload, fs::Permissions::from_mode(0o400)).unwrap();
+    let input = directory.path().join("calibration.fits");
+    if import {
+        let header = |cards: &[&str]| {
+            let mut bytes = cards
+                .iter()
+                .map(|card| format!("{card:<80}"))
+                .collect::<String>()
+                .into_bytes();
+            bytes.resize(2880, b' ');
+            bytes
+        };
+        let mut fits = header(&[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+            "EXTEND  =                    T",
+            "END",
+        ]);
+        fits.extend(header(&[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  =                  -32",
+            "NAXIS   =                    1",
+            "NAXIS1  =                    1",
+            "PCOUNT  =                    0",
+            "GCOUNT  =                    1",
+            "EXTNAME = 'CALIBRATION'",
+            "END",
+        ]));
+        fits.extend_from_slice(&0.25_f32.to_be_bytes());
+        fits.resize(8640, 0);
+        fs::write(&input, fits).unwrap();
+        fs::write(directory.path().join("invalid.fits"), b"invalid FITS").unwrap();
+    }
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let service = ConfigurationService::connect(socket, "pipewireao.configuration/1").unwrap();
+    let mock_payload = payload.clone();
+    let owner = thread::spawn(move || {
+        let artifact = json!({
+            "id": "fixture-artifact", "content_oid": "fixture-content",
+            "commit_oid": "fixture-commit", "object_format": "sha256", "sequence": 2,
+            "manifest": {
+                "label": "Stored calibration", "schema": "",
+                "scope": {"session_label":"fixture","graph":GRAPH,"parameter":"filter:calibration"},
+                "preparation": {"target_type": "Float32", "target_shape":[1]}
             }
         });
-
-        if mixed {
-            open_scalar_proposal(&mut app);
-            app.key(KeyCode::Char('4'));
-            app.key(KeyCode::Enter);
-            app.key(KeyCode::Char('a'));
-        }
-        app.edit = Some(Edit::Artifact(Box::new(
-            ArtifactPicker::with_service(
-                parameter.clone(),
-                app.rtc.snapshot_ref(),
-                "fixture",
-                service,
-            )
-            .unwrap(),
-        )));
-        fn poll_until(app: &mut App, ready: impl Fn(&App) -> bool) {
+        let mut foreign = artifact.clone();
+        foreign["manifest"]["scope"]["session_label"] = "different-owner".into();
+        foreign["sequence"] = 1.into();
+        let responses = [
+            (
+                "list",
+                Some(0),
+                json!({"items":[foreign], "next_after_sequence": 1}),
+            ),
+            ("list", Some(1), json!({"items":[artifact.clone()]})),
+            ("register", None, artifact.clone()),
+            (
+                "get",
+                None,
+                json!({
+                    "target_type":"Float32","shape":[1],"schema":"",
+                    "storage_order":"row-major","prepared_path":mock_payload,
+                    "id": artifact["id"], "content_oid":artifact["content_oid"],
+                    "commit_oid":artifact["commit_oid"], "object_format":artifact["object_format"],
+                    "sequence":artifact["sequence"], "manifest":artifact["manifest"]
+                }),
+            ),
+        ];
+        for (op, cursor, result) in responses
+            .into_iter()
+            .filter(|(op, _, _)| import || *op != "register")
+        {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready(app) {
-                app.poll();
-                assert!(Instant::now() < deadline, "{}", app.status);
-                thread::sleep(Duration::from_millis(5));
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "timed out awaiting {op}");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("catalog accept failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["request"]["op"], op);
+            if let Some(cursor) = cursor {
+                assert_eq!(
+                    request["request"]["arguments"],
+                    json!({
+                        "limit": 50, "after_sequence": cursor
+                    })
+                );
             }
+            if op == "register" {
+                assert_eq!(request["request"]["arguments"]["hdu"], 2);
+                assert_eq!(
+                    request["request"]["arguments"]["scope"]["session_label"],
+                    "fixture"
+                );
+                assert!(request["request"]["arguments"].get("path").is_none());
+            }
+            writeln!(
+                stream,
+                "{}",
+                json!({
+                    "id": request["id"], "protocol": "pipewireao.management/1",
+                    "ok": true, "result": result
+                })
+            )
+            .unwrap();
         }
+    });
+
+    if mixed {
+        open_scalar_proposal(&mut app);
+        app.key(KeyCode::Char('4'));
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Char('a'));
+    }
+    app.edit = Some(Edit::Artifact(Box::new(
+        ArtifactPicker::with_service(
+            parameter.clone(),
+            app.rtc.snapshot_ref(),
+            "fixture",
+            service,
+        )
+        .unwrap(),
+    )));
+    fn poll_until(app: &mut App, ready: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready(app) {
+            app.poll();
+            assert!(Instant::now() < deadline, "{}", app.status);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    poll_until(&mut app, |app| {
+        matches!(&app.edit, Some(Edit::Artifact(picker))
+                if picker.message() == "No compatible artifacts on this page.")
+    });
+    app.key(KeyCode::PageDown);
+    poll_until(&mut app, |app| {
+        matches!(&app.edit, Some(Edit::Artifact(picker)) if {
+            picker.items().len() == 1 && picker.items()[0].id == "fixture-artifact"
+        })
+    });
+    if import {
+        app.key(KeyCode::Char('i'));
+        app.key(KeyCode::Esc);
+        assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
+        app.key(KeyCode::Char('i'));
+        app.key(KeyCode::Char('p'));
+        for ch in directory.path().to_str().unwrap().chars() {
+            app.key(KeyCode::Char(ch));
+        }
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::End);
+        app.key(KeyCode::Enter);
+        poll_until(&mut app, |app| {
+            !app.status.is_empty()
+                && matches!(&app.edit, Some(Edit::Artifact(picker))
+                    if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
+        });
+        app.key(KeyCode::Home);
+        app.key(KeyCode::Enter);
         poll_until(&mut app, |app| {
             matches!(&app.edit, Some(Edit::Artifact(picker))
-                if picker.message() == "No compatible artifacts on this page.")
-        });
-        app.key(KeyCode::PageDown);
-        poll_until(&mut app, |app| {
-            matches!(&app.edit, Some(Edit::Artifact(picker)) if {
-                picker.items().len() == 1 && picker.items()[0].id == "fixture-artifact"
-            })
-        });
-        if import {
-            app.key(KeyCode::Char('i'));
-            app.key(KeyCode::Esc);
-            assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
-            app.key(KeyCode::Char('i'));
-            app.key(KeyCode::Char('p'));
-            for ch in directory.path().to_str().unwrap().chars() {
-                app.key(KeyCode::Char(ch));
-            }
-            app.key(KeyCode::Enter);
-            app.key(KeyCode::End);
-            app.key(KeyCode::Enter);
-            poll_until(&mut app, |app| {
-                !app.status.is_empty()
-                    && matches!(&app.edit, Some(Edit::Artifact(picker))
-                    if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
-            });
-            app.key(KeyCode::Home);
-            app.key(KeyCode::Enter);
-            poll_until(&mut app, |app| {
-                matches!(&app.edit, Some(Edit::Artifact(picker))
                     if matches!(picker.import_view(), Some(ArtifactImportView::Hdu(_, datasets))
                         if datasets.len() == 1 && datasets[0].index == 1))
-            });
-            app.key(KeyCode::Enter);
-        } else {
-            app.key(KeyCode::Enter);
-        }
-        poll_until(&mut app, |app| app.edit.is_none());
-        assert!(app.transaction.artifacts.is_empty());
-        assert!(app.transaction_proposal().is_some(), "{}", app.status);
-        assert!(peer.take_request().is_none());
-        app.key(KeyCode::Char('a'));
-        assert_eq!(app.transaction.artifacts.len(), 1);
-        owner.join().unwrap();
-        assert!(peer.take_request().is_none());
+        });
+        app.key(KeyCode::Enter);
+    } else {
+        app.key(KeyCode::Enter);
+    }
+    poll_until(&mut app, |app| app.edit.is_none());
+    assert!(app.transaction.artifacts.is_empty());
+    assert!(app.transaction_proposal().is_some(), "{}", app.status);
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Char('a'));
+    assert_eq!(app.transaction.artifacts.len(), 1);
+    owner.join().unwrap();
+    assert!(peer.take_request().is_none());
 
-        app.key(KeyCode::Char('u'));
-        if mixed {
-            assert_properties(&peer, 2);
-            app.poll();
-            let scalar = peer.take_request().expect("scalar comes before artifact");
-            assert!(matches!(scalar.command, RtcCommand::PropertiesSet { .. }));
-            app.poll();
-            assert!(peer.take_request().is_none());
-            reply(
-                &peer,
-                scalar,
-                RtcResult::PropertiesSet {
-                    graph: GRAPH.into(),
-                    generations: Default::default(),
-                    active_adoption_observed: false,
-                },
-            );
-            app.poll();
+    app.key(KeyCode::Char('u'));
+    if mixed {
+        assert_properties(&peer, 2);
+        app.poll();
+        let scalar = peer.take_request().expect("scalar comes before artifact");
+        assert!(matches!(scalar.command, RtcCommand::PropertiesSet { .. }));
+        app.poll();
+        assert!(peer.take_request().is_none());
+        reply(
+            &peer,
+            scalar,
+            RtcResult::PropertiesSet {
+                graph: GRAPH.into(),
+                generations: Default::default(),
+                active_adoption_observed: false,
+            },
+        );
+        app.poll();
+    }
+    let artifact = peer
+        .take_request()
+        .expect("artifact follows the scalar receipt");
+    assert_eq!(
+        artifact.command,
+        RtcCommand::Parameter {
+            graph: GRAPH.into(),
+            parameter: parameter.parameter.clone(),
+            element_type: "F32_LE".into(),
+            dimensions: vec![1],
+            schema: String::new(),
+            path: payload.to_str().unwrap().to_owned(),
         }
-        let artifact = peer
-            .take_request()
-            .expect("artifact follows the scalar receipt");
-        assert_eq!(
-            artifact.command,
-            RtcCommand::Parameter {
+    );
+    if disconnect {
+        peer.send(RtcEvent::ConnectionLost {
+            generation: artifact.generation,
+            detail: "Fixture dropped the connection".into(),
+        });
+        app.poll();
+        assert!(app.status.contains("unknown outcome") && app.status.contains("1 of 2"));
+    } else {
+        reply(
+            &peer,
+            artifact,
+            RtcResult::Parameter {
                 graph: GRAPH.into(),
                 parameter: parameter.parameter.clone(),
-                element_type: "F32_LE".into(),
-                dimensions: vec![1],
-                schema: String::new(),
-                path: payload.to_str().unwrap().to_owned(),
-            }
+                generation: None,
+                active_adoption_observed: false,
+            },
         );
-        if disconnect {
-            peer.send(RtcEvent::ConnectionLost {
-                generation: artifact.generation,
-                detail: "Fixture dropped the connection".into(),
-            });
+        app.poll();
+        if mixed {
+            assert_properties(&peer, 4);
             app.poll();
-            assert!(app.status.contains("unknown outcome") && app.status.contains("1 of 2"));
-        } else {
-            reply(
-                &peer,
-                artifact,
-                RtcResult::Parameter {
-                    graph: GRAPH.into(),
-                    parameter: parameter.parameter.clone(),
-                    generation: None,
-                    active_adoption_observed: false,
-                },
+            assert!(
+                app.status.contains("All 2 operations acknowledged")
+                    && app.status.contains("set to 4")
             );
-            app.poll();
-            if mixed {
-                assert_properties(&peer, 4);
-                app.poll();
-                assert!(
-                    app.status.contains("All 2 operations acknowledged")
-                        && app.status.contains("set to 4")
-                );
-            } else {
-                assert_eq!(app.status, "Artifact acknowledged.");
-            }
+        } else {
+            assert_eq!(app.status, "Artifact acknowledged.");
         }
-        assert!(peer.take_request().is_none());
     }
+    assert!(peer.take_request().is_none());
 }
 
 #[test]

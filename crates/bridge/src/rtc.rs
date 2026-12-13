@@ -1,7 +1,6 @@
 //! Browser controls retain the native adapter and its exact verified authority.
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     path::PathBuf,
     sync::{
         Arc, OnceLock,
@@ -284,7 +283,7 @@ impl Attachment {
                         .and_then(|definition| {
                             self.control
                                 .document
-                                .resolve_instrument(&definition, limits())
+                                .resolve_instrument(&definition, ConfigLimits::DEFAULT)
                                 .ok()
                         });
                     self.selected = Some(selected.clone());
@@ -859,14 +858,6 @@ fn external_event(mut event: RtcEvent, id: &str) -> RtcEvent {
         RtcEvent::ConnectionLost { .. } => (),
     }
     event
-}
-
-fn limits() -> ConfigLimits {
-    ConfigLimits {
-        max_views: NonZeroUsize::new(64).unwrap(),
-        max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-        max_title_bytes: NonZeroUsize::new(160).unwrap(),
-    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! as the production hosts.
 #![allow(dead_code)] // Persistence helpers in the reused workspace are not exercised here.
 
-use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use eframe::egui;
 use pipewireao_gui::{
@@ -96,15 +96,8 @@ impl PipeWireAoApp {
         } else {
             include_str!("../../../config/operator-views.example.yaml")
         };
-        let document = parse_and_validate(
-            text,
-            ConfigLimits {
-                max_views: NonZeroUsize::new(64).unwrap(),
-                max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-                max_title_bytes: NonZeroUsize::new(160).unwrap(),
-            },
-        )
-        .expect("maintained review configuration");
+        let document = parse_and_validate(text, ConfigLimits::DEFAULT)
+            .expect("maintained review configuration");
         self.arrange_ui.set_presets(document.layout_presets());
         self.view_groups = document.groups().to_vec();
         self.view_group_ids = document

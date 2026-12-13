@@ -297,7 +297,7 @@ impl BrowserViewConfig {
     }
 
     /// Poll each GUI frame. Only complete shared-validated candidates are returned.
-    pub fn poll(&mut self, limits: ConfigLimits) -> Option<Result<LoadedViewConfig, String>> {
+    pub fn poll(&mut self) -> Option<Result<LoadedViewConfig, String>> {
         let result = self.local.borrow_mut().result.take()?;
         match result {
             LocalResult::Cancelled => {
@@ -326,7 +326,7 @@ impl BrowserViewConfig {
                     self.candidate
                         .take()
                         .ok_or("View configuration is no longer selected")?
-                        .finish(files, limits)
+                        .finish(files, ConfigLimits::DEFAULT)
                 } else {
                     let (label, source) = files
                         .into_iter()
@@ -334,7 +334,7 @@ impl BrowserViewConfig {
                         .ok_or("No view configuration selected")?;
                     let candidate = Candidate::new(label, source)?;
                     if candidate.companions.is_empty() {
-                        candidate.finish(Vec::new(), limits)
+                        candidate.finish(Vec::new(), ConfigLimits::DEFAULT)
                     } else {
                         self.candidate = Some(candidate);
                         return Ok(None);
@@ -380,17 +380,12 @@ fn js_error(error: JsValue) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../tests/fixtures/operator_view_limits.rs"]
+mod limit_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::num::NonZeroUsize;
-
-    fn limits() -> ConfigLimits {
-        ConfigLimits {
-            max_views: NonZeroUsize::new(64).unwrap(),
-            max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-            max_title_bytes: NonZeroUsize::new(160).unwrap(),
-        }
-    }
     const CONFIG: &str =
         "schema_version: 11\ncolormap_files: [palettes/a.yaml, palettes/b.yaml]\nview: []\n";
     const A: &str =
@@ -404,7 +399,7 @@ mod tests {
         let loaded = candidate
             .finish(
                 vec![("b.yaml".into(), B.into()), ("a.yaml".into(), A.into())],
-                limits(),
+                ConfigLimits::DEFAULT,
             )
             .unwrap();
         assert_eq!(loaded.label, "views.yaml");
@@ -431,7 +426,7 @@ mod tests {
             assert!(
                 Candidate::new("views.yaml".into(), CONFIG.into())
                     .unwrap()
-                    .finish(files, limits())
+                    .finish(files, ConfigLimits::DEFAULT)
                     .is_err()
             );
         }
@@ -455,7 +450,7 @@ mod tests {
                         ("a.yaml".into(), "x".repeat(MAX_BYTES + 1)),
                         ("b.yaml".into(), B.into())
                     ],
-                    limits()
+                    ConfigLimits::DEFAULT
                 )
                 .is_err()
         );
@@ -470,18 +465,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_file_configuration_enforces_operator_view_limits() {
+        let mut config = BrowserViewConfig::default();
+        limit_fixture::assert_operator_view_limits(|text| {
+            config.local.borrow_mut().result =
+                Some(LocalResult::Read(Ok(vec![("views.yaml".into(), text)])));
+            config.poll().expect("completed file read")
+        });
+    }
+
+    #[test]
     fn config_without_companions_still_requires_complete_shared_validation() {
         let valid = "schema_version: 11\nview: []\n";
         assert!(
             Candidate::new("views.yaml".into(), valid.into())
                 .unwrap()
-                .finish(Vec::new(), limits())
+                .finish(Vec::new(), ConfigLimits::DEFAULT)
                 .is_ok()
         );
         assert!(
             Candidate::new("views.yaml".into(), valid.replace("11", "999"))
                 .unwrap()
-                .finish(Vec::new(), limits())
+                .finish(Vec::new(), ConfigLimits::DEFAULT)
                 .is_err()
         );
     }

@@ -7,6 +7,9 @@ mod configuration;
 mod engineering;
 mod files;
 mod instrument;
+#[cfg(test)]
+#[path = "../../../tests/fixtures/operator_view_limits.rs"]
+mod limit_fixture;
 mod management;
 pub mod module_args;
 mod observation;

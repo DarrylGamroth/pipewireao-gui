@@ -36,7 +36,6 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::Read,
-    num::NonZeroUsize,
     path::Path,
     sync::Arc,
     thread,
@@ -490,11 +489,7 @@ fn load_view_document(path: &Path) -> Result<OperatorViewDocument, String> {
     parse_and_validate_at(
         source,
         path.parent().unwrap_or_else(|| Path::new(".")),
-        ConfigLimits {
-            max_views: NonZeroUsize::new(64).unwrap(),
-            max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-            max_title_bytes: NonZeroUsize::new(160).unwrap(),
-        },
+        ConfigLimits::DEFAULT,
     )
     .map_err(|error| format!("invalid operator-view config: {error}"))
 }
@@ -2080,15 +2075,7 @@ session:
     }
 
     fn mapped_dm_document() -> OperatorViewDocument {
-        parse_and_validate(
-            &mapped_dm_source(),
-            ConfigLimits {
-                max_views: NonZeroUsize::new(64).unwrap(),
-                max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-                max_title_bytes: NonZeroUsize::new(160).unwrap(),
-            },
-        )
-        .unwrap()
+        parse_and_validate(&mapped_dm_source(), ConfigLimits::DEFAULT).unwrap()
     }
 
     #[test]
@@ -2227,15 +2214,7 @@ session:
         let source = mapped_dm_source();
         let start = source.find("- id: \"dm\"").unwrap();
         let source = format!("schema_version: 11\nview:\n{}", &source[start..]);
-        let document = parse_and_validate(
-            &source,
-            ConfigLimits {
-                max_views: NonZeroUsize::new(64).unwrap(),
-                max_identifier_bytes: NonZeroUsize::new(96).unwrap(),
-                max_title_bytes: NonZeroUsize::new(160).unwrap(),
-            },
-        )
-        .unwrap();
+        let document = parse_and_validate(&source, ConfigLimits::DEFAULT).unwrap();
         let setup = mapped_setup(&document).unwrap();
         assert!(!setup.has_shwfs);
         assert_eq!(setup.demanded_feed, 0);

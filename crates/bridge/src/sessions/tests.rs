@@ -1,4 +1,5 @@
 use super::*;
+use crate::limit_fixture;
 use pipewireao_gui::bridge_pod::{self, Value};
 use std::os::unix::fs::PermissionsExt;
 
@@ -7,7 +8,7 @@ fn configuration() -> Configuration {
     Configuration {
         text: VIEW.as_bytes().to_vec(),
         colormaps: Vec::new(),
-        document: operator_view::parse_and_validate(VIEW, limits()).unwrap(),
+        document: operator_view::parse_and_validate(VIEW, ConfigLimits::DEFAULT).unwrap(),
     }
 }
 fn setup() -> (tempfile::TempDir, Arc<SessionBroker>) {
@@ -109,6 +110,29 @@ fn discovery_keeps_opaque_ids_and_exact_immutable_record_without_native_authorit
     broker.release(&selected.attachment).unwrap();
     assert!(broker.resolve(&selected.attachment).is_err());
     assert_eq!(target.remote(), first.remote); // existing contexts remain pinned
+}
+
+#[test]
+fn registered_and_uploaded_session_configurations_enforce_operator_view_limits() {
+    let broker =
+        SessionBroker::at(None, "/test/remote".into(), Configuration::empty().unwrap()).unwrap();
+    let Choice::Standalone { id, .. } = choices(&broker)[0] else {
+        panic!("standalone")
+    };
+    let original = broker.select_hint(id, None).unwrap();
+    limit_fixture::assert_operator_view_limits(|text| {
+        broker.configure_target(&original.attachment, text, Vec::new())
+    });
+
+    limit_fixture::assert_operator_view_limits(|text| {
+        let document = serde_yaml_ng::from_str(&text).unwrap();
+        let configuration = Configuration {
+            text: text.into_bytes(),
+            colormaps: Vec::new(),
+            document,
+        };
+        SessionBroker::at(None, "/test/remote".into(), configuration)
+    });
 }
 
 #[test]

@@ -12,7 +12,7 @@ use std::{
 fn configured() -> OperatorViewDocument {
     parse_and_validate(
         "schema_version: 11\nsession: { label: configured, graphs: [graph] }\nview: []\n",
-        limits(),
+        ConfigLimits::DEFAULT,
     )
     .unwrap()
 }
@@ -149,7 +149,7 @@ fn scalar_admission_requires_current_graph_readback_and_native_constraints() {
     let (mut attachment, arrival, release, commands) = fake_attachment();
     let control = Arc::get_mut(&mut attachment.control).unwrap();
     control.profile = rtc_bridge::Profile::Full;
-    control.document = parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n", limits()).unwrap();
+    control.document = parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n", ConfigLimits::DEFAULT).unwrap();
     fresh(&mut attachment);
     attachment.enabled = true;
     // Native metadata must be present independently of browser assertions.
@@ -414,9 +414,9 @@ view:
         &format!("{:x}", Sha256::digest(metadata.as_bytes())),
     )
     .unwrap();
-    parse_and_validate(text, limits())
+    parse_and_validate(text, ConfigLimits::DEFAULT)
         .unwrap()
-        .resolve_instrument(&definition, limits())
+        .resolve_instrument(&definition, ConfigLimits::DEFAULT)
         .unwrap()
 }
 
@@ -543,7 +543,7 @@ fn full_loop_intent_never_rebinds_to_replacement_graph_serial() {
     let (mut attachment, _, _, commands) = fake_attachment();
     let control = Arc::get_mut(&mut attachment.control).unwrap();
     control.profile = rtc_bridge::Profile::Full;
-    control.document = parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n", limits()).unwrap();
+    control.document = parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n", ConfigLimits::DEFAULT).unwrap();
     fresh(&mut attachment);
     attachment.enabled = true;
     attachment.graph.nodes.push(NodeSnapshot {
@@ -592,7 +592,7 @@ fn full_loop_controls_require_a_read_on_the_current_graph_identity() {
         control.profile = rtc_bridge::Profile::Full;
         control.document = parse_and_validate(
             "schema_version: 11\nsession: {label: configured, graphs: [graph], correction_loops: [{id: correction, title: Correction, graph: graph, property: 'controller:closed'}]}\nview: []\n",
-            limits(),
+            ConfigLimits::DEFAULT,
         ).unwrap();
         fresh(&mut attachment);
         attachment.enabled = true;
