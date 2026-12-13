@@ -63,6 +63,9 @@ cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
+The [Julia graph fixtures](scripts/README.md#julia-setup) require Julia 1.13 or
+later in the 1.x series. Their dependencies can use compatible patch releases.
+
 For WASM, install the `wasm32-unknown-unknown` Rust target and run the shared
 library, production browser, and browser review harness checks.
 

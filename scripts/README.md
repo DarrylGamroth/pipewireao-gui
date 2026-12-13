@@ -2,6 +2,32 @@
 
 Run these fixtures against a test PipeWireAO core. See the [SDK setup](../docs/gui-guide.md#build-and-test) for the shared library, module and plugin paths.
 
+## Julia setup
+
+The graph fixtures require Julia 1.13 or later in the 1.x series.
+[Project.toml](Project.toml) accepts PipeWireAO 0.9.x from 0.9.2 and
+PipeWireAO_jll 4.0.x from 4.0.2. The native SDK and the
+[live RTC coverage fixtures](../tools/module-review/README.md#workspace-coverage)
+have separate, exact version pins.
+
+From the repository root, add any missing registries once, then instantiate
+the scripts environment and run its tests.
+
+```sh
+julia --startup-file=no -e 'using Pkg; Pkg.Registry.add("General")'
+julia --startup-file=no -e 'using Pkg; Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git"))'
+julia --startup-file=no --project=scripts -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no --project=scripts scripts/runtests.jl
+```
+
+Git ignores `scripts/Manifest.toml`. A fresh checkout resolves compatible
+versions. If Julia warns that the project requirements have changed since
+the last resolution, refresh the local manifest from the repository root.
+
+```sh
+julia --startup-file=no --project=scripts -e 'using Pkg; Pkg.resolve()'
+```
+
 ## Iris video
 
 Install the [Iris SPA plugin and Iris GenTL](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#install).
@@ -60,9 +86,3 @@ For deployed camera properties and controls, use the
 build selected with `PIPEWIREAO_BUILD`. `run-gui.sh` launches the desktop
 against an installed SDK. The [GUI reference](../docs/gui-guide.md) describes
 the associated settings and view bindings.
-
-Run the Julia fixture tests with:
-
-```sh
-julia --startup-file=no --project=scripts scripts/runtests.jl
-```

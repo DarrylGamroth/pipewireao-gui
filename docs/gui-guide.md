@@ -515,6 +515,10 @@ directly so it does not depend on an XDG desktop portal; install the GTK 3
 development package
 (`libgtk-3-dev` on Debian or Ubuntu) before building.
 
+For the graph tests, [set up the Julia fixtures](../scripts/README.md#julia-setup)
+with Julia 1.13 or later in the 1.x series. The scripts accept PipeWireAO
+0.9.x from 0.9.2 and PipeWireAO_jll 4.0.x from 4.0.2.
+
 ```sh
 PIPEWIREAO_BUILD="$(realpath ../PipeWireAO/build)"
 export PKG_CONFIG_PATH="$PIPEWIREAO_BUILD/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -565,8 +569,8 @@ requires a visible rendered window. See the upstream
 ## Launch against installed PipeWireAO
 
 Use the native SDK selected by the RTC deployment for both the desktop
-application and the WebSocket bridge. CI uses PipeWireAO SDK 4.0.2. The Julia fixtures in `scripts/` resolve PipeWireAO 0.9.2
-and PipeWireAO_jll 4.0.2. The Rust binding pin
+application and the WebSocket bridge. The native CI build pins PipeWireAO
+SDK 4.0.2. The Rust binding pin
 `0897f4137df53cf89f19fda1d6233f434c931b5b` uses the native 4 metadata layout.
 Both clients share the [FITS metadata mapping](FITS_EXPORT.md#header-summaries-with-metadata-400).
 
