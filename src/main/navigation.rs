@@ -27,34 +27,6 @@ impl PipeWireAoApp {
         self.process_navigation_actions(actions);
     }
 
-    pub(super) fn persist_arrange(
-        &mut self,
-        storage: &mut dyn eframe::Storage,
-    ) -> Result<(), String> {
-        let existing = storage.get_string(super::workspace::arrange::STORAGE_KEY);
-        let Some(merged) = self
-            .arrange_ui
-            .prepare_save(existing.as_deref())
-            .map_err(str::to_owned)?
-        else {
-            return Ok(());
-        };
-        let serialized = serde_json::to_string(&merged).map_err(|error| error.to_string())?;
-        if serialized.len() > super::workspace::arrange::MAX_LAYOUT_BYTES {
-            return Err("Named layouts exceed the storage limit".into());
-        }
-        storage.set_string(super::workspace::arrange::STORAGE_KEY, serialized.clone());
-        if storage
-            .get_string(super::workspace::arrange::STORAGE_KEY)
-            .as_deref()
-            != Some(serialized.as_str())
-        {
-            return Err("Storage did not retain named layouts".into());
-        }
-        self.arrange_ui.storage_succeeded(merged);
-        Ok(())
-    }
-
     pub(super) fn show_arrange_layout(&mut self, context: &egui::Context) {
         let choices = super::workspace::panel_choices(&self.views);
         if let Some(layout) = self.arrange_ui.show(context, &choices)

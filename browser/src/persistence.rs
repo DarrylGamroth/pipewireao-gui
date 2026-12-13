@@ -144,7 +144,12 @@ pub(super) fn save(
     } else {
         GRAPH_ONLY_STORAGE_KEY
     };
-    app.persist_arrange(storage)?;
+    let layout_key = workspace::arrange::STORAGE_KEY;
+    let existing = storage.get_string(layout_key);
+    if let Some(merged) = app.arrange_ui.prepare_save(existing.as_deref())? {
+        write_value(storage, layout_key, &merged)?;
+        app.arrange_ui.storage_succeeded(merged);
+    }
     write_value(storage, key, &workspace)
 }
 

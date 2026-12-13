@@ -222,6 +222,11 @@ drag and split controls. The TUI restores the last applied arrangement for
 the same view configuration. Layouts refer to view and product IDs, so loading
 one skips panels unavailable in the current configuration.
 
+The desktop keeps named layouts in `layouts.json` in its application data
+directory. The first save carries over names from earlier versions. If another
+window is saving, the editor keeps your changes for a retry. Saving different
+names in two windows preserves both. Saving the same name replaces that layout.
+
 ## Operator-view configuration
 
 An optional `layout_preset` list defines instrument layouts. Each entry has a
