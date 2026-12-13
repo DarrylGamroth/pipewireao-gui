@@ -10,10 +10,12 @@ use pipewire::spa::{
     },
     utils::{Choice, ChoiceEnum},
 };
-use pipewireao_gui::client::{
-    EnumerationChoice, FloatConstraint, FloatStorage, IntegerConstraint, IntegerStorage,
-    ObservedPropertyValue, PropInfoSnapshot, PropertyKey, PropertyRole, PropertyShape,
-    PropertyValue, PropertyVisibility,
+use pipewireao_gui::{
+    client::{
+        EnumerationChoice, FloatStorage, IntegerStorage, ObservedPropertyValue, PropInfoSnapshot,
+        PropertyKey, PropertyShape, PropertyValue,
+    },
+    property_projection::{NumericChoice, PropInfoMetadata, insert_observed},
 };
 
 pub(crate) const MAX_PROPS_RECORDS: usize = 64;
@@ -149,7 +151,7 @@ pub fn parse_props(
                     &mut values,
                     &by_key,
                     PropertyKey::Name(name.clone()),
-                    &pair[1],
+                    |shape| property_value(&pair[1], shape),
                 )?;
             }
         } else {
@@ -157,7 +159,7 @@ pub fn parse_props(
                 &mut values,
                 &by_key,
                 PropertyKey::Id(property.key),
-                &property.value,
+                |shape| property_value(&property.value, shape),
             )?;
         }
     }
@@ -192,98 +194,35 @@ fn parse_prop_info_object(object: &Object) -> Result<PropInfoSnapshot, String> {
     {
         return Err("parameter is not SPA_PARAM_PropInfo".into());
     }
-    let advertised_name = string_property(object, spa::sys::SPA_PROP_INFO_name);
-    let description = string_property(object, spa::sys::SPA_PROP_INFO_description);
-    let group = string_property(object, spa::sys::SPA_PROP_INFO_group)
-        .map(|group| {
-            group
-                .split('/')
-                .filter(|category| !category.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter(|group| !group.is_empty());
-    let visibility = string_property(object, spa::sys::SPA_PROP_INFO_visibility)
-        .map(|value| parse_visibility(&value));
-    let id = object.properties.iter().find_map(|property| {
-        (property.key == spa::sys::SPA_PROP_INFO_id).then_some(&property.value)
-    });
-    let params = object.properties.iter().find_map(|property| {
-        (property.key == spa::sys::SPA_PROP_INFO_params).then_some(&property.value)
-    });
-    let key = match (id, params) {
-        (Some(Value::Id(id)), _) => PropertyKey::Id(id.0),
-        (None, Some(Value::Bool(_))) => PropertyKey::Name(
-            advertised_name
-                .clone()
-                .ok_or_else(|| "PropInfo has no property name".to_owned())?,
-        ),
-        (Some(_), _) => return Err("PropInfo id is not an Id".into()),
-        _ => return Err("PropInfo has neither numeric id nor named params key".into()),
+    let find_property = |key| {
+        object
+            .properties
+            .iter()
+            .find(|property| property.key == key)
     };
-    let unnamed_numeric = advertised_name.is_none();
-    let name = advertised_name.unwrap_or_else(|| match &key {
-        PropertyKey::Id(id) => format!("0x{id:08x}"),
-        PropertyKey::Name(name) => name.clone(),
-    });
-    let type_property = object
-        .properties
-        .iter()
-        .find(|property| property.key == spa::sys::SPA_PROP_INFO_type)
-        .ok_or_else(|| "PropInfo has no type".to_owned())?;
-    let writable = !type_property.flags.contains(PropertyFlags::READONLY)
-        && !matches!(params, Some(Value::Bool(false)));
-    let shape = property_shape(&type_property.value, labels(object)?, writable)?;
-    let role = if name.starts_with("genicam-command.") {
-        PropertyRole::MomentaryCommand
-    } else {
-        PropertyRole::Value
+    let id = match find_property(spa::sys::SPA_PROP_INFO_id).map(|property| &property.value) {
+        Some(Value::Id(id)) => Some(id.0),
+        None => None,
+        Some(_) => return Err("PropInfo id is not an Id".into()),
     };
-    // Compatibility prefixes become presentation metadata; native keys stay exact.
-    let display_name = string_property(object, spa::sys::SPA_PROP_INFO_displayName)
-        .filter(|label| !label.trim().is_empty())
-        .or_else(|| {
-            name.strip_prefix("genicam-command.")
-                .or_else(|| name.strip_prefix("genicam."))
-                .map(str::to_owned)
-                .or_else(|| {
-                    unnamed_numeric
-                        .then(|| description.clone())
-                        .flatten()
-                        .filter(|label| !label.trim().is_empty())
-                })
+    let params =
+        find_property(spa::sys::SPA_PROP_INFO_params).and_then(|property| match &property.value {
+            Value::Bool(value) => Some(*value),
+            _ => None,
         });
-    Ok(PropInfoSnapshot {
-        key,
-        name,
-        display_name,
-        description,
-        group,
-        visibility,
-        shape,
-        writable,
-        role,
-    })
-}
-
-fn insert_observed(
-    values: &mut BTreeMap<PropertyKey, PropertyValue>,
-    infos: &BTreeMap<&PropertyKey, &PropInfoSnapshot>,
-    key: PropertyKey,
-    value: &Value,
-) -> Result<(), String> {
-    let Some(info) = infos.get(&key) else {
-        return Ok(());
-    };
-    if !info.writable
-        && matches!(info.shape, PropertyShape::Float { .. })
-        && (matches!(value, Value::Float(value) if !value.is_finite())
-            || matches!(value, Value::Double(value) if !value.is_finite()))
-    {
-        return Ok(());
+    let type_property = find_property(spa::sys::SPA_PROP_INFO_type)
+        .ok_or_else(|| "PropInfo has no type".to_owned())?;
+    PropInfoMetadata {
+        id,
+        params,
+        read_only: type_property.flags.contains(PropertyFlags::READONLY),
+        advertised_name: string_property(object, spa::sys::SPA_PROP_INFO_name),
+        display_name: string_property(object, spa::sys::SPA_PROP_INFO_displayName),
+        description: string_property(object, spa::sys::SPA_PROP_INFO_description),
+        group: string_property(object, spa::sys::SPA_PROP_INFO_group),
+        visibility: string_property(object, spa::sys::SPA_PROP_INFO_visibility),
     }
-    values.insert(key, property_value(value, &info.shape)?);
-    Ok(())
+    .project(|writable| property_shape(&type_property.value, labels(object)?, writable))
 }
 
 fn string_property(object: &Object, key: u32) -> Option<String> {
@@ -295,18 +234,6 @@ fn string_property(object: &Object, key: u32) -> Option<String> {
                 _ => None,
             })
     })
-}
-
-fn parse_visibility(value: &str) -> PropertyVisibility {
-    if value.eq_ignore_ascii_case("expert") {
-        PropertyVisibility::Expert
-    } else if value.eq_ignore_ascii_case("guru") {
-        PropertyVisibility::Guru
-    } else if value.eq_ignore_ascii_case("invisible") {
-        PropertyVisibility::Invisible
-    } else {
-        PropertyVisibility::Beginner
-    }
 }
 
 fn labels(object: &Object) -> Result<Vec<EnumerationChoice>, String> {
@@ -348,44 +275,29 @@ fn property_shape(
             }
             _ => Err("Boolean PropInfo has unsupported choice".into()),
         },
-        Value::Int(default) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Int,
-            constraint: unconstrained_integer(i64::from(*default)),
-        }),
-        Value::Long(default) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Long,
-            constraint: unconstrained_integer(*default),
-        }),
-        Value::Choice(ChoiceValue::Int(Choice(_, choice))) if !labels.is_empty() => {
-            Ok(PropertyShape::Enumeration {
-                default: choice_default(choice),
-                choices: labels,
-            })
+        Value::Int(default) => Ok(NumericChoice::fixed(i64::from(*default))
+            .integer_shape(IntegerStorage::Int, Vec::new())),
+        Value::Long(default) => {
+            Ok(NumericChoice::fixed(*default).integer_shape(IntegerStorage::Long, Vec::new()))
         }
-        Value::Choice(ChoiceValue::Int(Choice(_, choice))) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Int,
-            constraint: integer_choice(choice, i64::from),
-        }),
-        Value::Choice(ChoiceValue::Long(Choice(_, choice))) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Long,
-            constraint: integer_choice(choice, |value| value),
-        }),
-        Value::Float(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
-            storage: FloatStorage::Float,
-            constraint: unconstrained_float(f64::from(*default)),
-        }),
-        Value::Double(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
-            storage: FloatStorage::Double,
-            constraint: unconstrained_float(*default),
-        }),
-        Value::Choice(ChoiceValue::Float(Choice(_, choice))) => Ok(PropertyShape::Float {
-            storage: FloatStorage::Float,
-            constraint: float_choice(choice, f64::from),
-        }),
-        Value::Choice(ChoiceValue::Double(Choice(_, choice))) => Ok(PropertyShape::Float {
-            storage: FloatStorage::Double,
-            constraint: float_choice(choice, |value| value),
-        }),
+        Value::Choice(ChoiceValue::Int(Choice(_, choice))) => {
+            Ok(numeric_choice(choice, i64::from).integer_shape(IntegerStorage::Int, labels))
+        }
+        Value::Choice(ChoiceValue::Long(Choice(_, choice))) => {
+            Ok(numeric_choice(choice, i64::from).integer_shape(IntegerStorage::Long, labels))
+        }
+        Value::Float(default) => {
+            NumericChoice::fixed(f64::from(*default)).float_shape(FloatStorage::Float, writable)
+        }
+        Value::Double(default) => {
+            NumericChoice::fixed(*default).float_shape(FloatStorage::Double, writable)
+        }
+        Value::Choice(ChoiceValue::Float(Choice(_, choice))) => {
+            numeric_choice(choice, f64::from).float_shape(FloatStorage::Float, writable)
+        }
+        Value::Choice(ChoiceValue::Double(Choice(_, choice))) => {
+            numeric_choice(choice, f64::from).float_shape(FloatStorage::Double, writable)
+        }
         Value::String(default) => Ok(PropertyShape::String {
             default: default.clone(),
         }),
@@ -393,87 +305,37 @@ fn property_shape(
     }
 }
 
-fn choice_default(choice: &ChoiceEnum<i32>) -> i32 {
-    match choice {
-        ChoiceEnum::None(value) => *value,
-        ChoiceEnum::Range { default, .. }
-        | ChoiceEnum::Step { default, .. }
-        | ChoiceEnum::Enum { default, .. }
-        | ChoiceEnum::Flags { default, .. } => *default,
-    }
-}
-
-fn unconstrained_integer(default: i64) -> IntegerConstraint {
-    IntegerConstraint {
-        default,
-        minimum: None,
-        maximum: None,
-        step: None,
-    }
-}
-
-fn integer_choice<T: spa::pod::CanonicalFixedSizedPod + Copy>(
+fn numeric_choice<T: spa::pod::CanonicalFixedSizedPod + Copy, U>(
     choice: &ChoiceEnum<T>,
-    convert: impl Fn(T) -> i64,
-) -> IntegerConstraint {
+    convert: impl Fn(T) -> U,
+) -> NumericChoice<U> {
     match choice {
-        ChoiceEnum::Range { default, min, max } => IntegerConstraint {
-            default: convert(*default),
-            minimum: Some(convert(*min)),
-            maximum: Some(convert(*max)),
-            step: None,
+        ChoiceEnum::None(default) => NumericChoice::fixed(convert(*default)),
+        ChoiceEnum::Range { default, min, max } => NumericChoice {
+            bounds: Some((convert(*min), convert(*max))),
+            ..NumericChoice::fixed(convert(*default))
         },
         ChoiceEnum::Step {
             default,
             min,
             max,
             step,
-        } => IntegerConstraint {
-            default: convert(*default),
-            minimum: Some(convert(*min)),
-            maximum: Some(convert(*max)),
+        } => NumericChoice {
+            bounds: Some((convert(*min), convert(*max))),
             step: Some(convert(*step)),
+            ..NumericChoice::fixed(convert(*default))
         },
-        ChoiceEnum::None(default)
-        | ChoiceEnum::Enum { default, .. }
-        | ChoiceEnum::Flags { default, .. } => unconstrained_integer(convert(*default)),
-    }
-}
-
-fn unconstrained_float(default: f64) -> FloatConstraint {
-    FloatConstraint {
-        default,
-        minimum: None,
-        maximum: None,
-        step: None,
-    }
-}
-
-fn float_choice<T: spa::pod::CanonicalFixedSizedPod + Copy>(
-    choice: &ChoiceEnum<T>,
-    convert: impl Fn(T) -> f64,
-) -> FloatConstraint {
-    match choice {
-        ChoiceEnum::Range { default, min, max } => FloatConstraint {
-            default: convert(*default),
-            minimum: Some(convert(*min)),
-            maximum: Some(convert(*max)),
-            step: None,
-        },
-        ChoiceEnum::Step {
+        ChoiceEnum::Enum {
             default,
-            min,
-            max,
-            step,
-        } => FloatConstraint {
-            default: convert(*default),
-            minimum: Some(convert(*min)),
-            maximum: Some(convert(*max)),
-            step: Some(convert(*step)),
+            alternatives,
+        }
+        | ChoiceEnum::Flags {
+            default,
+            flags: alternatives,
+        } => NumericChoice {
+            alternatives: alternatives.iter().copied().map(&convert).collect(),
+            ..NumericChoice::fixed(convert(*default))
         },
-        ChoiceEnum::None(default)
-        | ChoiceEnum::Enum { default, .. }
-        | ChoiceEnum::Flags { default, .. } => unconstrained_float(convert(*default)),
     }
 }
 
@@ -555,6 +417,9 @@ mod tests {
         pod::Property,
         utils::{ChoiceFlags, Id},
     };
+    use pipewireao_gui::client::{
+        FloatConstraint, IntegerConstraint, PropertyRole, PropertyVisibility,
+    };
 
     fn object(type_: u32, id: u32, properties: Vec<Property>) -> Object {
         Object {
@@ -628,6 +493,172 @@ mod tests {
     }
 
     #[test]
+    fn native_and_portable_project_the_same_serialized_scalar_choices() {
+        use pipewireao_gui::{bridge_pod, bridge_properties as portable};
+
+        let check = |type_, readonly, params, expected_shape, case: &str| {
+            let name = "genicam-command.Test";
+            let property = |key, value| bridge_pod::Property {
+                key,
+                flags: 0,
+                value,
+            };
+            let pod = bridge_pod::Value::Object {
+                type_: spa::sys::SPA_TYPE_OBJECT_PropInfo,
+                id: spa::sys::SPA_PARAM_PropInfo,
+                properties: vec![
+                    property(
+                        spa::sys::SPA_PROP_INFO_name,
+                        bridge_pod::Value::String(name.into()),
+                    ),
+                    property(
+                        spa::sys::SPA_PROP_INFO_params,
+                        bridge_pod::Value::Bool(params),
+                    ),
+                    bridge_pod::Property {
+                        key: spa::sys::SPA_PROP_INFO_type,
+                        flags: if readonly {
+                            PropertyFlags::READONLY.bits()
+                        } else {
+                            0
+                        },
+                        value: type_,
+                    },
+                    property(
+                        spa::sys::SPA_PROP_INFO_group,
+                        bridge_pod::Value::String("/Camera//Controls/".into()),
+                    ),
+                    property(
+                        spa::sys::SPA_PROP_INFO_visibility,
+                        bridge_pod::Value::String("gURu".into()),
+                    ),
+                ],
+            };
+            let bytes = bridge_pod::encode(&pod).unwrap();
+            let native = parse_prop_info(&bytes);
+            let browser = portable::parse_prop_info(&bytes);
+            if let Some(shape) = expected_shape {
+                let expected = PropInfoSnapshot {
+                    key: PropertyKey::Name(name.into()),
+                    name: name.into(),
+                    display_name: Some("Test".into()),
+                    description: None,
+                    group: Some(vec!["Camera".into(), "Controls".into()]),
+                    visibility: Some(PropertyVisibility::Guru),
+                    shape,
+                    writable: !readonly && params,
+                    role: PropertyRole::MomentaryCommand,
+                };
+                assert_eq!(native, Ok(expected.clone()), "{case} (native)");
+                assert_eq!(browser, Ok(expected), "{case} (browser)");
+            } else {
+                assert!(native.is_err(), "{case} (native): {native:?}");
+                assert!(browser.is_err(), "{case} (browser): {browser:?}");
+            }
+        };
+
+        for storage in [IntegerStorage::Int, IntegerStorage::Long] {
+            let (child_type, child_size, default, minimum, maximum) = match storage {
+                IntegerStorage::Int => (4, 4, 1024, i64::from(i32::MIN), i64::from(i32::MAX)),
+                IntegerStorage::Long => (5, 8, 9_007_199_254_740_993, i64::MIN, i64::MAX),
+            };
+            check(
+                bridge_pod::Value::Choice {
+                    kind: 2,
+                    flags: 0,
+                    child_type,
+                    child_size,
+                    values: [default, minimum, maximum, 1_i64]
+                        .into_iter()
+                        .flat_map(|value| value.to_le_bytes().into_iter().take(child_size as usize))
+                        .collect(),
+                },
+                false,
+                true,
+                Some(PropertyShape::Integer {
+                    storage,
+                    constraint: IntegerConstraint {
+                        default,
+                        minimum: Some(minimum),
+                        maximum: Some(maximum),
+                        step: Some(1),
+                    },
+                }),
+                "integer step",
+            );
+        }
+
+        let default = 0.25;
+        let nan = f64::NAN;
+        let infinity = f64::INFINITY;
+        for storage in [FloatStorage::Float, FloatStorage::Double] {
+            for (readonly, params) in [(false, true), (true, true), (false, false)] {
+                let unavailable_default = readonly || !params;
+                let cases: &[(u32, &[f64], bool)] = &[
+                    (0, &[default], true),
+                    (0, &[nan], unavailable_default),
+                    (1, &[default, 0.0, 1.0], true),
+                    (1, &[default, 0.0, 1.0, nan], true), // Surplus values are ignored by SPA.
+                    (1, &[nan, 0.0, 1.0], unavailable_default),
+                    (1, &[default, nan, 1.0], false),
+                    (1, &[default, 0.0, nan], false),
+                    (1, &[default, 0.0, infinity], false),
+                    (1, &[default, -infinity, 1.0], false),
+                    (2, &[default, 0.0, 1.0, 0.125], true),
+                    (2, &[default, 0.0, 1.0, infinity], false),
+                    (3, &[default, 0.5], true),
+                    (3, &[default, nan], false),
+                    (4, &[default, -infinity], false),
+                ];
+                for &(kind, members, valid) in cases {
+                    let (child_type, child_size, values) = match storage {
+                        FloatStorage::Float => (
+                            6,
+                            4,
+                            members
+                                .iter()
+                                .flat_map(|&value| (value as f32).to_le_bytes())
+                                .collect(),
+                        ),
+                        FloatStorage::Double => (
+                            7,
+                            8,
+                            members
+                                .iter()
+                                .flat_map(|value| value.to_le_bytes())
+                                .collect(),
+                        ),
+                    };
+                    let expected_shape = valid.then(|| PropertyShape::Float {
+                        storage,
+                        constraint: FloatConstraint {
+                            default: members[0],
+                            minimum: matches!(kind, 1 | 2).then(|| members[1]),
+                            maximum: matches!(kind, 1 | 2).then(|| members[2]),
+                            step: (kind == 2).then(|| members[3]),
+                        },
+                    });
+                    check(
+                        bridge_pod::Value::Choice {
+                            kind,
+                            flags: 0,
+                            child_type,
+                            child_size,
+                            values,
+                        },
+                        readonly,
+                        params,
+                        expected_shape,
+                        &format!(
+                            "{storage:?} choice {kind} {members:?}, readonly {readonly}, params {params}"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unavailable_read_only_measurement_preserves_scalar_metadata_and_readback() {
         use pipewireao_gui::bridge_properties as portable;
         let mut status = named_info("fraction", Value::Double(f64::NAN));
@@ -640,7 +671,7 @@ mod tests {
         assert!(parse_prop_info(&bytes(named_info("gain", Value::Double(f64::NAN)))).is_err());
 
         let gain = parse_prop_info(&bytes(named_info("gain", Value::Double(0.5)))).unwrap();
-        let read = |fraction| {
+        let read = |fraction, gain| {
             bytes(object(
                 spa::sys::SPA_TYPE_OBJECT_Props,
                 spa::sys::SPA_PARAM_Props,
@@ -650,7 +681,7 @@ mod tests {
                         Value::String("fraction".into()),
                         Value::Double(fraction),
                         Value::String("gain".into()),
-                        Value::Double(0.5),
+                        gain,
                     ]),
                 )],
             ))
@@ -661,9 +692,14 @@ mod tests {
             if fraction.is_finite() {
                 expected.insert(native.key.clone(), PropertyValue::Float(fraction));
             }
-            let props = read(fraction);
+            let props = read(fraction, Value::Double(0.5));
             assert_eq!(parse_props(&props, &infos).unwrap(), expected);
             assert_eq!(portable::parse_props(&props, &infos).unwrap(), expected);
+        }
+        for bad_gain in [Value::Float(f32::NAN), Value::Double(f64::INFINITY)] {
+            let props = read(0.25, bad_gain);
+            assert!(parse_props(&props, &infos).is_err());
+            assert!(portable::parse_props(&props, &infos).is_err());
         }
     }
 
@@ -1124,7 +1160,12 @@ mod tests {
             visibility: None,
             shape: PropertyShape::Float {
                 storage: FloatStorage::Double,
-                constraint: unconstrained_float(1000.0),
+                constraint: FloatConstraint {
+                    default: 1000.0,
+                    minimum: None,
+                    maximum: None,
+                    step: None,
+                },
             },
             writable: true,
             role: PropertyRole::Value,
@@ -1158,7 +1199,12 @@ mod tests {
             visibility: None,
             shape: PropertyShape::Integer {
                 storage: IntegerStorage::Long,
-                constraint: unconstrained_integer(4),
+                constraint: IntegerConstraint {
+                    default: 4,
+                    minimum: None,
+                    maximum: None,
+                    step: None,
+                },
             },
             writable: true,
             role: PropertyRole::Value,

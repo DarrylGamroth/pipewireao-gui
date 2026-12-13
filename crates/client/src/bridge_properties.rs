@@ -7,10 +7,10 @@
 
 use crate::bridge_pod::{Property, Value, decode};
 use crate::client::{
-    EnumerationChoice, FloatConstraint, FloatStorage, IntegerConstraint, IntegerStorage,
-    ObservedPropertyValue, PropInfoSnapshot, PropertyKey, PropertyRole, PropertyShape,
-    PropertyValue, PropertyVisibility,
+    EnumerationChoice, FloatStorage, IntegerStorage, ObservedPropertyValue, PropInfoSnapshot,
+    PropertyKey, PropertyShape, PropertyValue,
 };
+use crate::property_projection::{NumericChoice, PropInfoMetadata, insert_observed};
 use std::collections::BTreeMap;
 
 // Public ABI IDs from SPA utils/type.h, param/param.h and param/props.h.
@@ -183,7 +183,7 @@ pub fn parse_props(
                     &mut values,
                     &by_key,
                     PropertyKey::Name(name.clone()),
-                    &pair[1],
+                    |shape| property_value(&pair[1], shape),
                 )?;
             }
         } else {
@@ -191,7 +191,7 @@ pub fn parse_props(
                 &mut values,
                 &by_key,
                 PropertyKey::Id(property.key),
-                &property.value,
+                |shape| property_value(&property.value, shape),
             )?;
         }
     }
@@ -202,100 +202,35 @@ fn parse_prop_info_object(object: &Object) -> Result<PropInfoSnapshot, String> {
     if object.type_ != SPA_TYPE_OBJECT_PropInfo || object.id != SPA_PARAM_PropInfo {
         return Err("parameter is not SPA_PARAM_PropInfo".into());
     }
-    let advertised_name = string_property(object, SPA_PROP_INFO_name);
-    let description = string_property(object, SPA_PROP_INFO_description);
-    let group = string_property(object, SPA_PROP_INFO_group)
-        .map(|group| {
-            group
-                .split('/')
-                .filter(|category| !category.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter(|group| !group.is_empty());
-    let visibility =
-        string_property(object, SPA_PROP_INFO_visibility).map(|value| parse_visibility(&value));
-    let id = object
-        .properties
-        .iter()
-        .find_map(|property| (property.key == SPA_PROP_INFO_id).then_some(&property.value));
-    let params = object
-        .properties
-        .iter()
-        .find_map(|property| (property.key == SPA_PROP_INFO_params).then_some(&property.value));
-    let key = match (id, params) {
-        (Some(Value::Id(id)), _) => PropertyKey::Id(*id),
-        (None, Some(Value::Bool(_))) => PropertyKey::Name(
-            advertised_name
-                .clone()
-                .ok_or_else(|| "PropInfo has no property name".to_owned())?,
-        ),
-        (Some(_), _) => return Err("PropInfo id is not an Id".into()),
-        _ => return Err("PropInfo has neither numeric id nor named params key".into()),
+    let find_property = |key| {
+        object
+            .properties
+            .iter()
+            .find(|property| property.key == key)
     };
-    let unnamed_numeric = advertised_name.is_none();
-    let name = advertised_name.unwrap_or_else(|| match &key {
-        PropertyKey::Id(id) => format!("0x{id:08x}"),
-        PropertyKey::Name(name) => name.clone(),
+    let id = match find_property(SPA_PROP_INFO_id).map(|property| &property.value) {
+        Some(Value::Id(id)) => Some(*id),
+        None => None,
+        Some(_) => return Err("PropInfo id is not an Id".into()),
+    };
+    let params = find_property(SPA_PROP_INFO_params).and_then(|property| match &property.value {
+        Value::Bool(value) => Some(*value),
+        _ => None,
     });
-    let type_property = object
-        .properties
-        .iter()
-        .find(|property| property.key == SPA_PROP_INFO_type)
-        .ok_or_else(|| "PropInfo has no type".to_owned())?;
-    // Public SPA_POD_PROP_FLAG_READONLY is bit zero in spa/pod/pod.h.
-    let writable = type_property.flags & 1 == 0 && !matches!(params, Some(Value::Bool(false)));
-    let shape = property_shape(&type_property.value, labels(object)?, writable)?;
-    let role = if name.starts_with("genicam-command.") {
-        PropertyRole::MomentaryCommand
-    } else {
-        PropertyRole::Value
-    };
-    // Compatibility prefixes become presentation metadata; native keys stay exact.
-    let display_name = string_property(object, SPA_PROP_INFO_displayName)
-        .filter(|label| !label.trim().is_empty())
-        .or_else(|| {
-            name.strip_prefix("genicam-command.")
-                .or_else(|| name.strip_prefix("genicam."))
-                .map(str::to_owned)
-                .or_else(|| {
-                    unnamed_numeric
-                        .then(|| description.clone())
-                        .flatten()
-                        .filter(|label| !label.trim().is_empty())
-                })
-        });
-    Ok(PropInfoSnapshot {
-        key,
-        name,
-        display_name,
-        description,
-        group,
-        visibility,
-        shape,
-        writable,
-        role,
-    })
-}
-
-fn insert_observed(
-    values: &mut BTreeMap<PropertyKey, PropertyValue>,
-    infos: &BTreeMap<&PropertyKey, &PropInfoSnapshot>,
-    key: PropertyKey,
-    value: &Value,
-) -> Result<(), String> {
-    let Some(info) = infos.get(&key) else {
-        return Ok(());
-    };
-    if !info.writable
-        && matches!(info.shape, PropertyShape::Float { .. })
-        && (matches!(value, Value::Float(value) if !value.is_finite())
-            || matches!(value, Value::Double(value) if !value.is_finite()))
-    {
-        return Ok(());
+    let type_property =
+        find_property(SPA_PROP_INFO_type).ok_or_else(|| "PropInfo has no type".to_owned())?;
+    PropInfoMetadata {
+        id,
+        params,
+        // SPA_POD_PROP_FLAG_READONLY is bit zero in spa/pod/pod.h.
+        read_only: type_property.flags & 1 != 0,
+        advertised_name: string_property(object, SPA_PROP_INFO_name),
+        display_name: string_property(object, SPA_PROP_INFO_displayName),
+        description: string_property(object, SPA_PROP_INFO_description),
+        group: string_property(object, SPA_PROP_INFO_group),
+        visibility: string_property(object, SPA_PROP_INFO_visibility),
     }
-    values.insert(key, property_value(value, &info.shape)?);
-    Ok(())
+    .project(|writable| property_shape(&type_property.value, labels(object)?, writable))
 }
 
 fn string_property(object: &Object, key: u32) -> Option<String> {
@@ -307,18 +242,6 @@ fn string_property(object: &Object, key: u32) -> Option<String> {
                 _ => None,
             })
     })
-}
-
-fn parse_visibility(value: &str) -> PropertyVisibility {
-    if value.eq_ignore_ascii_case("expert") {
-        PropertyVisibility::Expert
-    } else if value.eq_ignore_ascii_case("guru") {
-        PropertyVisibility::Guru
-    } else if value.eq_ignore_ascii_case("invisible") {
-        PropertyVisibility::Invisible
-    } else {
-        PropertyVisibility::Beginner
-    }
 }
 
 fn labels(object: &Object) -> Result<Vec<EnumerationChoice>, String> {
@@ -356,22 +279,17 @@ fn property_shape(
 ) -> Result<PropertyShape, String> {
     match value {
         Value::Bool(default) => Ok(PropertyShape::Boolean { default: *default }),
-        Value::Int(default) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Int,
-            constraint: integer_constraint(&[i64::from(*default)], 0),
-        }),
-        Value::Long(default) => Ok(PropertyShape::Integer {
-            storage: IntegerStorage::Long,
-            constraint: integer_constraint(&[*default], 0),
-        }),
-        Value::Float(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
-            storage: FloatStorage::Float,
-            constraint: float_constraint(&[f64::from(*default)], 0),
-        }),
-        Value::Double(default) if !writable || default.is_finite() => Ok(PropertyShape::Float {
-            storage: FloatStorage::Double,
-            constraint: float_constraint(&[*default], 0),
-        }),
+        Value::Int(default) => Ok(NumericChoice::fixed(i64::from(*default))
+            .integer_shape(IntegerStorage::Int, Vec::new())),
+        Value::Long(default) => {
+            Ok(NumericChoice::fixed(*default).integer_shape(IntegerStorage::Long, Vec::new()))
+        }
+        Value::Float(default) => {
+            NumericChoice::fixed(f64::from(*default)).float_shape(FloatStorage::Float, writable)
+        }
+        Value::Double(default) => {
+            NumericChoice::fixed(*default).float_shape(FloatStorage::Double, writable)
+        }
         Value::String(default) => Ok(PropertyShape::String {
             default: default.clone(),
         }),
@@ -383,60 +301,31 @@ fn property_shape(
             ..
         } => {
             // decode() has already checked element sizes and choice cardinality.
+            let elements = values.chunks_exact(*child_size as usize);
             match child_type {
                 2 if matches!(kind, 0 | 3) => Ok(PropertyShape::Boolean {
                     default: u32::from_le_bytes(values[..4].try_into().unwrap()) != 0,
                 }),
-                4 | 5 => {
-                    let values: Vec<i64> = values
-                        .chunks_exact(*child_size as usize)
-                        .map(|bytes| {
-                            if *child_type == 4 {
-                                i64::from(i32::from_le_bytes(bytes.try_into().unwrap()))
-                            } else {
-                                i64::from_le_bytes(bytes.try_into().unwrap())
-                            }
-                        })
-                        .collect();
-                    if *child_type == 4 && !labels.is_empty() {
-                        Ok(PropertyShape::Enumeration {
-                            default: values[0] as i32,
-                            choices: labels,
-                        })
-                    } else {
-                        Ok(PropertyShape::Integer {
-                            storage: if *child_type == 4 {
-                                IntegerStorage::Int
-                            } else {
-                                IntegerStorage::Long
-                            },
-                            constraint: integer_constraint(&values, *kind),
-                        })
-                    }
-                }
-                6 | 7 => {
-                    let values: Vec<f64> = values
-                        .chunks_exact(*child_size as usize)
-                        .map(|bytes| {
-                            if *child_type == 6 {
-                                f64::from(f32::from_le_bytes(bytes.try_into().unwrap()))
-                            } else {
-                                f64::from_le_bytes(bytes.try_into().unwrap())
-                            }
-                        })
-                        .collect();
-                    if values.iter().any(|value| !value.is_finite()) {
-                        return Err("PropInfo has a non-finite floating-point constraint".into());
-                    }
-                    Ok(PropertyShape::Float {
-                        storage: if *child_type == 6 {
-                            FloatStorage::Float
-                        } else {
-                            FloatStorage::Double
-                        },
-                        constraint: float_constraint(&values, *kind),
-                    })
-                }
+                4 => Ok(numeric_choice(
+                    *kind,
+                    elements.map(|bytes| i64::from(i32::from_le_bytes(bytes.try_into().unwrap()))),
+                )
+                .integer_shape(IntegerStorage::Int, labels)),
+                5 => Ok(numeric_choice(
+                    *kind,
+                    elements.map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap())),
+                )
+                .integer_shape(IntegerStorage::Long, labels)),
+                6 => numeric_choice(
+                    *kind,
+                    elements.map(|bytes| f64::from(f32::from_le_bytes(bytes.try_into().unwrap()))),
+                )
+                .float_shape(FloatStorage::Float, writable),
+                7 => numeric_choice(
+                    *kind,
+                    elements.map(|bytes| f64::from_le_bytes(bytes.try_into().unwrap())),
+                )
+                .float_shape(FloatStorage::Double, writable),
                 _ => Err("PropInfo type is not a supported scalar choice".into()),
             }
         }
@@ -444,22 +333,19 @@ fn property_shape(
     }
 }
 
-fn integer_constraint(values: &[i64], kind: u32) -> IntegerConstraint {
-    IntegerConstraint {
-        default: values[0],
-        minimum: matches!(kind, 1 | 2).then(|| values[1]),
-        maximum: matches!(kind, 1 | 2).then(|| values[2]),
-        step: (kind == 2).then(|| values[3]),
+fn numeric_choice<T>(kind: u32, mut values: impl Iterator<Item = T>) -> NumericChoice<T> {
+    let mut choice = NumericChoice::fixed(values.next().unwrap());
+    // SPA ignores surplus values for None, Range and Step.
+    if matches!(kind, 1 | 2) {
+        choice.bounds = Some((values.next().unwrap(), values.next().unwrap()));
     }
-}
-
-fn float_constraint(values: &[f64], kind: u32) -> FloatConstraint {
-    FloatConstraint {
-        default: values[0],
-        minimum: matches!(kind, 1 | 2).then(|| values[1]),
-        maximum: matches!(kind, 1 | 2).then(|| values[2]),
-        step: (kind == 2).then(|| values[3]),
+    if kind == 2 {
+        choice.step = Some(values.next().unwrap());
     }
+    if matches!(kind, 3 | 4) {
+        choice.alternatives = values.collect();
+    }
+    choice
 }
 
 fn property_value(value: &Value, shape: &PropertyShape) -> Result<PropertyValue, String> {
@@ -472,12 +358,10 @@ fn property_value(value: &Value, shape: &PropertyShape) -> Result<PropertyValue,
         (Value::Int(value), PropertyShape::Enumeration { .. }) => {
             Ok(PropertyValue::Enumeration(*value))
         }
-        (Value::Float(value), PropertyShape::Float { .. }) if value.is_finite() => {
+        (Value::Float(value), PropertyShape::Float { .. }) => {
             Ok(PropertyValue::Float(f64::from(*value)))
         }
-        (Value::Double(value), PropertyShape::Float { .. }) if value.is_finite() => {
-            Ok(PropertyValue::Float(*value))
-        }
+        (Value::Double(value), PropertyShape::Float { .. }) => Ok(PropertyValue::Float(*value)),
         (Value::String(value), PropertyShape::String { .. }) => {
             Ok(PropertyValue::String(value.clone()))
         }
