@@ -81,7 +81,7 @@ jobs:
           python -m playwright install --with-deps chromium
           scripts/test-native-coverage.sh "$RUNNER_TEMP/coverage-fixtures/sdk" "$RUNNER_TEMP/browser-review" lcov.info
       - name: Retain the LCOV report
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: native-coverage
           path: lcov.info
@@ -129,7 +129,7 @@ jobs:
       - name: Build the instrumented browser
         working-directory: browser
         run: trunk build --locked --release --features review
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: browser-review
           path: browser/dist
