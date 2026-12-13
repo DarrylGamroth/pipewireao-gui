@@ -19,7 +19,17 @@ def slots(page):
     ).json_value()
 
 
+def load_alignment(page, dialog):
+    # Loading can leave the slot order unchanged. Wait for the editor to reflect
+    # the selection before clicking Apply under the closing menu.
+    click(page, "Load named layout")
+    click(page, "Alignment", settled=True)
+    expect(dialog.get_by_role("textbox", name="Name", exact=True)).to_have_value("Alignment")
+    expect(dialog.get_by_role("button", name="Two columns", pressed=True)).to_have_count(1)
+
+
 def arranged_layout(page, url, attach, reconnect):
+    dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
     extra = "".join(
         f"  - {{kind: ndarray, id: panel-{i}, title: Panel {i}, "
         f"source: {{node_name: queue-{i}, media_name: pixels}}, egui: {{open_on_start: false}}}}\n"
@@ -59,10 +69,11 @@ def arranged_layout(page, url, attach, reconnect):
     after = slots(page)
     assert after == [before[1], before[0], *before[2:]], after
     click(page, "Three columns")
-    click(page, "Load named layout")
-    click(page, "Alignment")
+    expect(dialog.get_by_role("button", name="Three columns", pressed=True)).to_have_count(1)
+    load_alignment(page, dialog)
     assert slots(page) == after
     click(page, "Apply layout")
+    expect(dialog).to_have_count(0)
     restored = page.wait_for_function(
         "key => JSON.parse(localStorage.getItem(key))?.current", arg=STORAGE_KEY
     ).json_value()
@@ -71,9 +82,11 @@ def arranged_layout(page, url, attach, reconnect):
     click(page, "Observing")
     text_at(page, "1. Fixture pixels")
     click(page, "Cancel")
+    expect(dialog).to_have_count(0)
     assert page.evaluate("key => JSON.parse(localStorage.getItem(key)).current", STORAGE_KEY) == named
     click(page, "Arrange layout…", side="tree", settled=True)
     click(page, "Observing")
+    text_at(page, "1. Fixture pixels")
     click(page, "Apply layout")
     applied = page.wait_for_function(
         "key => { const v = JSON.parse(localStorage.getItem(key)).current; return v.panels.length === 1 && v; }",
@@ -83,10 +96,10 @@ def arranged_layout(page, url, attach, reconnect):
     attach(page, url)
     click(page, "Arrange layout…", side="tree", settled=True)
     text_at(page, "1. Fixture pixels")
-    click(page, "Load named layout")
-    click(page, "Alignment", settled=True)
+    load_alignment(page, dialog)
     text_at(page, f"1. {after[0]}")
     click(page, "Apply layout", settled=True)
+    expect(dialog).to_have_count(0)
     page.wait_for_function("key => {const v = JSON.parse(localStorage.getItem(key)); return JSON.stringify(v.current) === JSON.stringify(v.named.Alignment);}", arg=STORAGE_KEY)
     keyboard_arrange(page, after, restored)
     drag_wide_layout(page, restored)
@@ -95,7 +108,6 @@ def arranged_layout(page, url, attach, reconnect):
     fixture.config = fixture.config.replace("Full workspace", "Wide workspace")
     reconnect(page)
     click(page, "Arrange layout…", side="tree", settled=True)
-    dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
     expect(dialog.get_by_role("button", name="Wide workspace", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Full workspace", exact=True)).to_have_count(0)
     click(page, "Cancel", settled=True)
@@ -105,9 +117,22 @@ def arranged_layout(page, url, attach, reconnect):
     return {"panels": after, "template": restored["template"], "preset_reconnect": True}
 
 
+def resize_workspace(page, width, height):
+    # Playwright updates the viewport before eframe resizes the canvas. Until
+    # then the painted control positions can still belong to the old layout.
+    page.set_viewport_size({"width": width, "height": height})
+    page.wait_for_function(
+        """({width, height}) => {
+            const canvas = document.getElementById('gui');
+            return canvas.width === width && canvas.height === height;
+        }""",
+        arg=page.viewport_size,
+    )
+
+
 def drag_wide_layout(page, saved):
     dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
-    page.set_viewport_size({"width": 3840, "height": 2160})
+    resize_workspace(page, 3840, 2160)
     click(page, "Arrange layout…", side="tree", settled=True)
     click(page, "Full workspace", settled=True)
     first = text_at(page, "1. Panel 1")
@@ -117,16 +142,23 @@ def drag_wide_layout(page, saved):
     assert last["y"] - first["y"] > 450
     page.mouse.move(first["x"], first["y"])
     page.mouse.down()
-    page.mouse.move(last["x"], last["y"], steps=12)
+    # Wait for egui to paint the dragged title beside the target before
+    # releasing. Sending many intermediate moves can queue slow 4K frames.
+    page.mouse.move(last["x"], last["y"], steps=2)
+    page.wait_for_function(
+        """({x, y}) => JSON.parse(document.getElementById('paint-evidence').textContent)
+            .some(t => t.text === 'Panel 1' && t.left >= x && t.top >= y)""",
+        arg=last,
+    )
     page.mouse.up()
     text_at(page, "1. Panel 11")
     text_at(page, "11. Panel 1")
-    page.set_viewport_size({"width": 470, "height": 720})
+    resize_workspace(page, 470, 720)
     click(page, "Cancel", settled=True)
     expect(dialog).to_have_count(0)
     assert page.evaluate("k => JSON.parse(localStorage.getItem(k)).current", STORAGE_KEY) == saved
 
-    page.set_viewport_size({"width": 3840, "height": 2160})
+    resize_workspace(page, 3840, 2160)
     click(page, "Arrange layout…", side="tree", settled=True)
     expect(dialog).to_have_count(1)
     click(page, "Full workspace", settled=True)
