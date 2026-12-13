@@ -137,6 +137,14 @@ class Fixture:
     def graph_registry(self):
         return registry(control_revision=int(self.transport == 'tooltips'))
 
+    def observation_handshake(self, route, path, hello):
+        route.send(envelope(1, hello))
+        route.send(envelope(2, self.graph_registry()))
+
+    def subscribed(self, route, request, selection):
+        route.send(envelope(4, record(), request))
+        self.initial_sample(route, selection)
+
     def initial_sample(self, route, selection):
         if self.transport == 'selected':
             assert selection == dict(optical_classification='fringed', trigger_state='low'), selection
@@ -158,11 +166,10 @@ class Fixture:
             maximum = 128 * 1024 * 1024 if full else 8 * 1024 * 1024
             hello = record(text(protocol), pod(2, struct.pack('<I', 1)), integer(maximum),
                            integer(32768), pod(2, struct.pack('<I', 1)))
-            route.send(envelope(1, hello))
-            route.send(envelope(2, self.graph_registry()))
+            self.observation_handshake(route, path, hello)
             def observation(data):
                 assert isinstance(data, bytes)
-                kind = struct.unpack_from('<H', data, 6)[0]
+                kind, request = struct.unpack_from('<HQ', data, 6)
                 assert kind in (3, 4, 5, 6, 10), ('unexpected observation operation', kind)
                 if kind == 3 and self.transport == 'tooltips':
                     source, serial, parameter = fields(data[32:])
@@ -173,7 +180,7 @@ class Fixture:
                     )
                     reply = record(pod(*source), pod(*serial), long(1), long(0),
                                    pod(*parameter), records)
-                    route.send(envelope(3, reply, struct.unpack_from('<Q', data, 8)[0]))
+                    route.send(envelope(3, reply, request))
                 elif kind == 4:
                     values = fields(data[32:])
                     period = struct.unpack('<i', values[3][1])[0]
@@ -182,7 +189,7 @@ class Fixture:
                     selection = json.loads(values[selection_at][1][:-1]) if len(values) > selection_at else {}
                     self.selections.append(selection)
                     self.sample_routes.append(route)
-                    self.initial_sample(route, selection)
+                    self.subscribed(route, request, selection)
             route.on_message(observation)
         elif path in ('/management', '/sessions'):
             sessions = path == '/sessions'

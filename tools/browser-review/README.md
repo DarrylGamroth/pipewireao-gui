@@ -24,7 +24,9 @@ python3 tools/browser-review/browser_state_review.py \
   --case management-receipts --output /tmp/gui-browser-check
 ```
 
-CI also runs `rtc-deadline` and `batch-disconnect`. Use `--help` for the full
+CI also runs `rtc-deadline`, `sample-deadline` and `batch-disconnect`.
+The sample case uses a controlled clock to check stalled handshakes, read-only
+retries and idle subscriptions in both bridge profiles. Use `--help` for the full
 case list. The FITS tools `export_worker_review.py`, `export_profile.py`, and
 `large_inspection_review.py` use generated inputs.
 

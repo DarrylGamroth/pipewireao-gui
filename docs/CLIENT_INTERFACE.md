@@ -155,6 +155,12 @@ attempt for the same exact source identity and port route. Each attempt uses a
 new socket, native lease and assembler, with fresh Hello and Registry validation
 before Subscribe and unchanged frame validation before publication.
 
+Each attempt has one five-second deadline starting when the browser opens the
+socket. The browser processes queued replies before checking the deadline.
+If the Registry still lacks the source or the matching Subscribe acknowledgement
+is missing, the browser retires the socket and retries the same route. After
+acknowledgement, an idle source stays attached even before its first frame.
+
 Waiting attempts reserve the existing sixteen-source and 256-observation budgets.
 The adapter starts at most one due attempt per poll. Failed attempts back off from
 500 ms to a five-second cap; a completely validated owned frame resets the delay.

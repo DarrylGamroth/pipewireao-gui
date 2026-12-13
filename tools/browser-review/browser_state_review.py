@@ -55,7 +55,7 @@ def attach(page, url):
 
 
 def display_rate_settings(page):
-    open_menu(page, 'Settings')
+    open_menu(page, 'Preferences')
     text_at(page, 'Display rate')
 
 
@@ -186,8 +186,9 @@ def main():
     parser.add_argument('--chromium', required=True)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--case', choices=('all', 'rate', 'persistence', 'clock', 'deadlines',
-                                           'dm-deadline', 'selection', 'workspace', 'artifact-hdus', 'inspection-hdus',
-                                           'rtc-deadline', 'http-deadlines', 'management-receipts',
+                                           'dm-deadline', 'sample-deadline', 'selection', 'workspace',
+                                           'artifact-hdus', 'inspection-hdus', 'rtc-deadline',
+                                           'http-deadlines', 'management-receipts',
                                            'batch-disconnect', 'connection', 'arrange-layout'), default='all')
     args = parser.parse_args()
     if not args.url.startswith('http://127.0.0.1:'):
@@ -253,6 +254,12 @@ def main():
                 display_rate_settings(page)
                 text_at(page, '10 Hz')
                 report['full_rate' if full else 'restricted_rate'] = fixture.subscriptions
+                context.close()
+        if args.case in ('all', 'sample-deadline'):
+            from sample_deadline_case import sample_deadline
+            for full in (False, True):
+                context, page = new()
+                report['full_sample' if full else 'restricted_sample'] = sample_deadline(page, args.url, full)
                 context.close()
         if args.case in ('all', 'selection'):
             for full in (False, True):

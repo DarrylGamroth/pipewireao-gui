@@ -197,6 +197,34 @@ impl Drop for Socket {
     }
 }
 
+/// One verification budget spans socket opening, source discovery and Subscribe.
+#[derive(Clone, Copy)]
+enum Subscription {
+    AwaitingRegistry {
+        deadline: web_time::Instant,
+    },
+    AwaitingReply {
+        deadline: web_time::Instant,
+        request: u64,
+    },
+    Acknowledged,
+}
+
+impl Subscription {
+    fn deadline(self) -> Option<web_time::Instant> {
+        match self {
+            Self::AwaitingRegistry { deadline } | Self::AwaitingReply { deadline, .. } => {
+                Some(deadline)
+            }
+            Self::Acknowledged => None,
+        }
+    }
+
+    fn request_sent(self) -> bool {
+        !matches!(self, Self::AwaitingRegistry { .. })
+    }
+}
+
 struct Stream {
     socket: Socket,
     source: NodeIdentity,
@@ -204,11 +232,9 @@ struct Stream {
     observations: BTreeSet<ObservationId>,
     port: Option<PortObservation>,
     selection: NdArraySelection,
-    subscribed: bool,
-    subscribe_request: Option<u64>,
+    subscription: Subscription,
     rate_request: Option<u64>,
     assembler: Assembler,
-    started: web_time::Instant,
     retry_delay: std::time::Duration,
 }
 struct ControlCache {
@@ -268,8 +294,8 @@ impl BrowserAdapter {
             .chain(
                 self.streams
                     .iter()
-                    .filter(|stream| !stream.subscribed && stream.socket.registry.is_some())
-                    .map(|stream| SAMPLE_VERIFICATION_TIMEOUT.saturating_sub(now - stream.started)),
+                    .filter_map(|stream| stream.subscription.deadline())
+                    .map(|deadline| deadline.saturating_duration_since(now)),
             )
             .min()
     }
@@ -963,11 +989,11 @@ impl BrowserAdapter {
             observations,
             port,
             selection,
-            subscribed: false,
-            subscribe_request: None,
+            subscription: Subscription::AwaitingRegistry {
+                deadline: web_time::Instant::now() + SAMPLE_VERIFICATION_TIMEOUT,
+            },
             rate_request: None,
             assembler: Assembler::for_profile(self.full_profile),
-            started: web_time::Instant::now(),
             retry_delay,
         });
         self.configure_groups();
@@ -1057,7 +1083,7 @@ impl BrowserAdapter {
                     stream
                         .socket
                         .update_registry(&bridge_pod::decode(payload)?, self.generation)?;
-                    if stream.subscribed {
+                    if stream.subscription.request_sent() {
                         stream
                             .socket
                             .registry
@@ -1067,12 +1093,15 @@ impl BrowserAdapter {
                     }
                 }
                 Kind::Subscribe => {
-                    if stream.subscribe_request != Some(header.request_id)
+                    let Subscription::AwaitingReply { request, .. } = stream.subscription else {
+                        return Err("unsolicited Subscribe reply".into());
+                    };
+                    if request != header.request_id
                         || !projection::fields(&bridge_pod::decode(payload)?)?.is_empty()
                     {
                         return Err("unexpected Subscribe reply".into());
                     }
-                    stream.subscribe_request = None;
+                    stream.subscription = Subscription::Acknowledged;
                 }
                 Kind::UpdateRate => {
                     if stream.rate_request != Some(header.request_id)
@@ -1083,8 +1112,8 @@ impl BrowserAdapter {
                     stream.rate_request = None;
                 }
                 Kind::Sample => {
-                    if !stream.subscribed {
-                        return Err("sample arrived before subscription".into());
+                    if !matches!(stream.subscription, Subscription::Acknowledged) {
+                        return Err("sample arrived before Subscribe acknowledgement".into());
                     }
                     stream
                         .socket
@@ -1098,12 +1127,10 @@ impl BrowserAdapter {
                         source,
                         kind,
                     )? {
-                        if let SampleSnapshot::NdArray(frame) = &sample {
-                            if !stream.selection.matches_frame(frame) {
-                                return Err(
-                                    "Sample does not match the requested classification".into()
-                                );
-                            }
+                        if let SampleSnapshot::NdArray(frame) = &sample
+                            && !stream.selection.matches_frame(frame)
+                        {
+                            return Err("Sample does not match the requested classification".into());
                         }
                         let fresh = match &sample {
                             SampleSnapshot::NdArray(frame) => self.freshness.accept(
@@ -1117,15 +1144,15 @@ impl BrowserAdapter {
                         if fresh {
                             assembly::assign_revision(&mut sample, &mut self.sample_revision)?;
                             stream.retry_delay = super::recovery::INITIAL_DELAY;
-                            if let SampleSnapshot::NdArray(frame) = &sample {
-                                if stream.selection.is_raw() {
-                                    self.groups.receive(
-                                        frame,
-                                        web_time::Instant::now(),
-                                        self.generation,
-                                        &mut self.pending,
-                                    );
-                                }
+                            if let SampleSnapshot::NdArray(frame) = &sample
+                                && stream.selection.is_raw()
+                            {
+                                self.groups.receive(
+                                    frame,
+                                    web_time::Instant::now(),
+                                    self.generation,
+                                    &mut self.pending,
+                                );
                             }
                             match sample {
                                 SampleSnapshot::NdArray(frame) if !stream.selection.is_raw() => {
@@ -1167,7 +1194,20 @@ impl BrowserAdapter {
             }
         }
         let stream = &mut self.streams[index];
-        if !stream.subscribed
+        // Drain queued replies first so delayed painting cannot expire an acknowledged stream.
+        if stream
+            .subscription
+            .deadline()
+            .is_some_and(|deadline| web_time::Instant::now() >= deadline)
+        {
+            return Err(if stream.subscription.request_sent() {
+                "sample socket timed out waiting for Subscribe acknowledgement"
+            } else {
+                "sample socket did not freshly verify the selected source"
+            }
+            .into());
+        }
+        if let Subscription::AwaitingRegistry { deadline } = stream.subscription
             && let Some(registry) = &stream.socket.registry
         {
             if registry.graph.connection_status != ConnectionStatus::Connected
@@ -1175,9 +1215,6 @@ impl BrowserAdapter {
                     .verify_source_for(source, kind, self.full_profile)
                     .is_err()
             {
-                if stream.started.elapsed() >= SAMPLE_VERIFICATION_TIMEOUT {
-                    return Err("sample socket did not freshly verify the selected source".into());
-                }
                 return Ok(());
             }
             let serial = source.object_serial.ok_or("sample source serial missing")?;
@@ -1206,8 +1243,7 @@ impl BrowserAdapter {
             let request = stream
                 .socket
                 .send(Kind::Subscribe, Value::Struct(fields), None)?;
-            stream.subscribe_request = Some(request);
-            stream.subscribed = true;
+            stream.subscription = Subscription::AwaitingReply { deadline, request };
         }
         Ok(())
     }
@@ -1282,7 +1318,7 @@ impl ClientAdapter for BrowserAdapter {
             return Err("Observation rate update is pending".into());
         }
         if self.streams.iter().any(|stream| {
-            stream.subscribed
+            stream.subscription.request_sent()
                 && (stream.socket.ws.ready_state() != WebSocket::OPEN
                     || stream.socket.ws.buffered_amount() > OUTBOX_BYTES
                     || stream.socket.request_id == u64::MAX)
@@ -1290,7 +1326,7 @@ impl ClientAdapter for BrowserAdapter {
             return Err("Observation rate update could not be admitted on every stream".into());
         }
         for index in 0..self.streams.len() {
-            if self.streams[index].subscribed {
+            if self.streams[index].subscription.request_sent() {
                 match self.streams[index].socket.send(
                     Kind::UpdateRate,
                     Value::Struct(vec![Value::Int(millis as i32)]),
