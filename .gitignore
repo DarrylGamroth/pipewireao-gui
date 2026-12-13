@@ -1,7 +1,7 @@
 /target/
 /tools/browser-review/target/
 /tools/browser-review/dist/
-/tools/module-review/fixture/Manifest.toml
+Manifest.toml
 __pycache__/
 *.swp
 core
