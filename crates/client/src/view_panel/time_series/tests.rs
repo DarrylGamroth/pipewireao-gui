@@ -1953,3 +1953,335 @@ fn review_poll_batch_keeps_intermediate_chart_revisions() {
     assert_eq!(per_event.history.len(), 3);
     assert_eq!(final_only.history.len(), 1);
 }
+fn spectrum_spec() -> TimeSeriesView {
+    let mut view = spec();
+    view.expected_schema = crate::schemas::WELCH_PSD_F64_V1.into();
+    view.units = "m OPD".into();
+    view
+}
+
+fn spectrum_frame(words: &[f64], revision: u64) -> NdArrayFrameSnapshot {
+    let mut input = frame(revision, revision, revision as i64);
+    input.schema = crate::schemas::WELCH_PSD_F64_V1.into();
+    input.native_rank = 1;
+    input.native_shape = vec![words.len() as u32];
+    input.columns = words.len() as u32;
+    input.element_type = NdArrayElementType::F64Le;
+    input.bytes = Arc::new(SampleBytes::new(
+        words.iter().copied().flat_map(f64::to_le_bytes).collect(),
+    ));
+    input
+}
+
+// Eight samples at 16 Hz give five one-sided bins at 0, 2, 4, 6 and 8 Hz.
+const PACKET: [f64; 18] = [
+    16., 8., 4., 8., 2., 8., 3., 2., 0., 2e-18, 6e-18, 0., 0., 0., 0., 0., 0., 8e-18,
+];
+
+#[test]
+fn spectrum_uses_physical_bins_and_integrates_linear_power_before_display_transforms() {
+    let view = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&view);
+    panel.update(&snapshot(spectrum_frame(&PACKET, 1)), &view);
+    let data = panel.spectrum_plot(&view).unwrap();
+    assert!(data.caption.contains("2/8 averages"));
+    assert!(data.caption.contains("3 gaps"));
+    assert_eq!(data.traces[0].peak.unwrap().0, 4.);
+    assert_eq!(data.traces[1].peak.unwrap().0, 8.);
+    for trace in data.traces {
+        assert!(
+            trace.summary.contains("4.000 nm OPD RMS"),
+            "{}",
+            trace.summary
+        );
+    }
+    let options = panel.presentation.spectrum.as_mut().unwrap();
+    assert!(options.set_limit(0, 4.));
+    assert!(!options.set_limit(1, 2.));
+    assert!(options.set_limit(1, 7.9));
+    options.log_frequency = true;
+    options.log_density = false;
+    options.amplitude = true;
+    let saved = panel.presentation();
+    let plot = panel.spectrum_plot(&view).unwrap();
+    let trace = &plot.traces[0];
+    assert_eq!(trace.points.len(), 2);
+    assert!((trace.points[0].1 - 6f64.sqrt()).abs() < 1e-12);
+    assert!((trace.peak.unwrap().0 - 4f64.log10()).abs() < 1e-12);
+    assert!(trace.summary.contains("3.464 nm OPD RMS"));
+    assert!(plot.traces[1].peak.is_none());
+    let csv = ChartSettings {
+        spec: &view,
+        panel: &mut panel,
+    }
+    .spectrum_csv()
+    .unwrap();
+    assert!(csv.starts_with("frequency_hz,\"Input PSD (m OPD)²/Hz\""));
+    assert_eq!(csv.lines().count(), 6);
+    assert_eq!(
+        csv.lines()
+            .nth(3)
+            .unwrap()
+            .split(',')
+            .nth(1)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap(),
+        6e-18
+    );
+    let mut restored = TimeSeriesPanel::new(&view);
+    let saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert!(restored.restore(&saved, &view));
+    assert_eq!(restored.presentation(), saved);
+    assert!(restored.spectrum_plot(&view).is_none());
+    assert!(!TimeSeriesPanel::new(&spec()).restore(&saved, &spec()));
+}
+
+#[test]
+fn spectrum_expires_once_without_source_progress_and_accepts_a_restarted_clock() {
+    let spec = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    let mut packet = spectrum_frame(&PACKET, 41);
+    packet.header.as_mut().unwrap().timestamp_nanoseconds = None;
+    let before = Instant::now();
+    panel.update(&snapshot(packet.clone()), &spec);
+    let deadline = panel.spectrum_deadline().unwrap();
+    assert!(deadline >= before + Duration::from_secs(3));
+    assert!(deadline <= Instant::now() + Duration::from_secs(3));
+    assert!(!panel.expire_spectrum(deadline - Duration::from_nanos(1)));
+
+    // Polling a retained snapshot and receiving a new adapter copy of it
+    // must both leave the *original* deadline intact.
+    panel.update(&snapshot(packet.clone()), &spec);
+    packet.sample_revision += 1;
+    panel.update(&snapshot(packet.clone()), &spec);
+    assert_eq!(panel.spectrum_deadline(), Some(deadline));
+    assert!(panel.expire_spectrum(deadline));
+    assert!(!panel.expire_spectrum(deadline));
+    packet.sample_revision += 1;
+    panel.update(&snapshot(packet.clone()), &spec);
+    assert_eq!(panel.status(), DATA_STALE);
+    assert!(panel.spectrum_plot(&spec).is_none());
+    let mut chart = ChartSettings {
+        spec: &spec,
+        panel: &mut panel,
+    };
+    assert!(chart.spectrum_csv().is_none());
+    chart.activate(ChartSetting::Pause);
+    assert_eq!(chart.toggle_state(ChartSetting::Pause), Some(false));
+
+    // An untimed source resets its sequence on restart. Identical bins
+    // are normal between FFT hops, including after another silent period.
+    for sequence in [0, 1] {
+        packet.sample_revision += 1;
+        packet.header.as_mut().unwrap().sequence = sequence;
+        panel.update(&snapshot(packet.clone()), &spec);
+        assert_eq!(panel.status(), "Observed measurements");
+        assert_eq!(panel.spectrum_plot(&spec).unwrap().traces.len(), 2);
+        assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
+    }
+    panel.update(&ClientSnapshot::default(), &spec);
+    assert_eq!(panel.status(), DATA_UNAVAILABLE);
+}
+
+#[test]
+fn spectrum_uses_acquisition_progress_even_when_transport_headers_change() {
+    let spec = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    let mut packet = spectrum_frame(&PACKET, 1);
+    packet.acquisition = Some(crate::client::SampleAcquisition {
+        domain: [3; 16],
+        generation: 7,
+        sequence: 1,
+    });
+    panel.update(&snapshot(packet.clone()), &spec);
+    assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
+    packet.sample_revision += 1;
+    packet.header.as_mut().unwrap().sequence += 1;
+    panel.update(&snapshot(packet.clone()), &spec);
+    assert_eq!(panel.status(), DATA_STALE);
+    packet.sample_revision += 1;
+    packet.acquisition.as_mut().unwrap().generation += 1;
+    panel.update(&snapshot(packet), &spec);
+    assert!(panel.spectrum_plot(&spec).is_some());
+}
+
+#[test]
+fn frozen_spectrum_remains_exportable_but_resume_does_not_rejuvenate_a_stopped_source() {
+    let spec = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(spectrum_frame(&PACKET, 1)), &spec);
+    panel.toggle_spectrum_freeze();
+    let mut changed = PACKET;
+    changed[10] = 0.;
+    let latest = snapshot(spectrum_frame(&changed, 2));
+    panel.update(&latest, &spec);
+    assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
+    let frozen = panel.spectrum_plot(&spec).unwrap();
+    assert!(frozen.caption.starts_with("Frozen · Data stale"));
+    assert_eq!(frozen.traces[0].peak.unwrap().0, 4.);
+    let mut chart = ChartSettings {
+        spec: &spec,
+        panel: &mut panel,
+    };
+    assert!(chart.spectrum_csv().is_some());
+    chart.activate(ChartSetting::Pause);
+    panel.update(&latest, &spec);
+    assert_eq!(panel.status(), DATA_STALE);
+    assert!(panel.spectrum_plot(&spec).is_none());
+    panel.update(&snapshot(spectrum_frame(&changed, 3)), &spec);
+    assert_eq!(
+        panel.spectrum_plot(&spec).unwrap().traces[0]
+            .peak
+            .unwrap()
+            .0,
+        2.
+    );
+}
+
+#[test]
+fn spectrum_warmup_gaps_and_reconnect_never_show_phantom_power() {
+    let view = spectrum_spec();
+    let mut panel = TimeSeriesPanel::new(&view);
+    panel.update(&snapshot(spectrum_frame(&PACKET, 1)), &view);
+    let mut warm = PACKET;
+    warm[4] = 0.;
+    warm[5] = 2.;
+    warm[8..].fill(0.);
+    let next = snapshot(spectrum_frame(&warm, 2));
+    ChartSettings {
+        spec: &view,
+        panel: &mut panel,
+    }
+    .activate(ChartSetting::Pause);
+    panel.update(&next, &view);
+    assert!(
+        panel
+            .spectrum_plot(&view)
+            .unwrap()
+            .caption
+            .starts_with("Frozen")
+    );
+    ChartSettings {
+        spec: &view,
+        panel: &mut panel,
+    }
+    .activate(ChartSetting::Pause);
+    panel.update(&next, &view);
+    let plot = panel.spectrum_plot(&view).unwrap();
+    assert!(plot.caption.starts_with("Collecting 2/8 samples"));
+    assert!(plot.traces.is_empty());
+    assert!(
+        ChartSettings {
+            spec: &view,
+            panel: &mut panel
+        }
+        .spectrum_csv()
+        .is_none()
+    );
+    panel.update(&ClientSnapshot::default(), &view);
+    assert!(panel.spectrum_plot(&view).is_none());
+}
+
+#[test]
+fn spectrum_rejects_bad_metadata_density_and_configuration() {
+    let view = spectrum_spec();
+    for (index, value) in [
+        (0, 0.),
+        (0, f64::NAN),
+        (1, 7.),
+        (1, 1e18),
+        (2, 2.),
+        (3, 0.),
+        (4, 9.),
+        (5, 3.),
+        (6, -1.),
+        (7, 1.),
+        (9, -1e-16),
+        (16, f64::INFINITY),
+    ] {
+        let mut words = PACKET;
+        words[index] = value;
+        let mut panel = TimeSeriesPanel::new(&view);
+        panel.update(&snapshot(spectrum_frame(&words, 1)), &view);
+        assert!(panel.spectrum_plot(&view).is_none(), "field {index}");
+        assert_eq!(panel.status(), DATA_UNAVAILABLE);
+    }
+    let config = CONFIG.replace("test-measurements/1", crate::schemas::WELCH_PSD_F64_V1);
+    assert!(parse_and_validate(&config, limits()).is_ok());
+    assert!(
+        parse_and_validate(
+            &config.replace("history_capacity: 3", "sample_period_seconds: 0.001"),
+            limits()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn spectrum_saturated_counter_and_zero_bins_preserve_the_band() {
+    let view = spectrum_spec();
+    let mut packet = PACKET;
+    packet[6] = 9_007_199_254_740_992.;
+    let mut panel = TimeSeriesPanel::new(&view);
+    let mut untimed = spectrum_frame(&packet, 1);
+    untimed.header.as_mut().unwrap().timestamp_nanoseconds = None;
+    panel.update(&snapshot(untimed), &view);
+    let plot = panel.spectrum_plot(&view).unwrap();
+    assert!(plot.caption.contains("9007199254740992 gaps"));
+    assert!(plot.scatter);
+    assert_eq!(plot.frequency_bounds, [0., 8.]);
+    packet[8..].fill(0.);
+    panel.update(&snapshot(spectrum_frame(&packet, 2)), &view);
+    let plot = panel.spectrum_plot(&view).unwrap();
+    assert_eq!(plot.caption, "No positive power on log scale");
+    assert!(
+        plot.traces
+            .iter()
+            .all(|t| t.peak.is_none() && t.summary.contains("0.000 nm OPD RMS"))
+    );
+    panel.presentation.spectrum.as_mut().unwrap().log_density = false;
+    let plot = panel.spectrum_plot(&view).unwrap();
+    assert!(!plot.scatter);
+    assert!(plot.traces.iter().all(|t| t.points.len() == 5));
+    let mut malformed = spectrum_frame(&packet, 3);
+    malformed.native_shape = vec![2];
+    panel.update(&snapshot(malformed), &view);
+    assert_eq!(panel.status(), DATA_UNAVAILABLE);
+    assert!(panel.spectrum_plot(&view).is_none());
+}
+
+#[test]
+fn spectrum_egui_draws_graph_status_and_channel_peaks() {
+    let spec = spectrum_spec();
+    let details = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone())).details();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(spectrum_frame(&PACKET, 1)), &spec);
+    let context = egui::Context::default();
+    let id = egui::Id::unique("spectrum");
+    let output = interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    let labels = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        labels.contains("4.00 Hz") && labels.contains("8.00 Hz"),
+        "{labels}"
+    );
+    assert!(labels.contains("2/8 averages"));
+    context.run_test_ui(egui::RawInput::default(), |ui| {
+        panel.show(
+            ui,
+            &spec,
+            &ClientSnapshot::default(),
+            &details,
+            PanelContent::Settings,
+            id,
+        );
+    });
+}

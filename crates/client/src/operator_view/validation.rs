@@ -291,6 +291,16 @@ pub fn validate(document: &OperatorViewDocument, limits: ConfigLimits) -> Result
         if let OperatorViewSpec::TimeSeries(series) = view {
             let invalid =
                 |message: &str| ConfigError::InvalidTimeSeries(format!("{}: {message}", series.id));
+            if series.is_spectrum()
+                && (series.is_xy()
+                    || series.indicator().is_some()
+                    || series.named_channels().is_some()
+                    || series.sample_period_seconds.is_some())
+            {
+                return Err(invalid(
+                    "Spectra use numeric channel indices and the producer's frequency grid",
+                ));
+            }
             if !(1..=65536).contains(&series.history_capacity) {
                 return Err(invalid("history_capacity must be 1 to 65536"));
             }

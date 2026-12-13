@@ -34,8 +34,8 @@ pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessio
 pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
-    ChartSetting, ChartSettings, MeasurementAxes, MeasurementPlot, TimeSeriesPresentation,
-    measurement_grid, measurement_tick_label,
+    ChartSetting, ChartSettings, MeasurementAxes, MeasurementPlot, SpectrumPlot, SpectrumSettings,
+    TimeSeriesPresentation, measurement_grid, measurement_tick_label, spectrum_tick,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{
@@ -744,6 +744,23 @@ impl ViewPanel {
             return None;
         };
         panel.measurement_plot(spec)
+    }
+
+    /// Tick the shared source deadline even when the adapter has no events.
+    /// Returns true once when a spectrum display needs repainting.
+    pub fn expire_spectrum(&mut self, now: web_time::Instant) -> bool {
+        match &mut self.state {
+            ViewState::TimeSeries { panel, .. } => panel.expire_spectrum(now),
+            _ => false,
+        }
+    }
+
+    /// Current spectrum or warm-up status for a compatible measurement view.
+    pub fn spectrum_plot(&self) -> Option<SpectrumPlot> {
+        let ViewState::TimeSeries { spec, panel } = &self.state else {
+            return None;
+        };
+        panel.spectrum_plot(spec)
     }
 
     /// Describe the current chart observation using the same labels as egui.

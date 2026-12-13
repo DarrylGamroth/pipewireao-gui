@@ -212,6 +212,7 @@ pub const PUPIL_OPD_RMS_NM_V1: &str = "pipewireao/pupil-opd-rms-nm-f32/1";
 pub const APPLIED_DM_COMMAND_OPD_UM_V1: &str = "pipewireao/applied-dm-command-opd-um-f32/1";
 pub const CONTROLLER_TO_TIP_TILT_V1: &str = "pipewireao/controller-to-tip-tilt-f32/1";
 pub const TIP_TILT_TO_ACTUATORS_V1: &str = "pipewireao/tip-tilt-to-actuators-f32/1";
+pub const WELCH_PSD_F64_V1: &str = "pipewireao/welch-psd-f64/1";
 
 /// Return the SPA ndarray element type for a known schema, or None for an external schema.
 pub fn schema_element_type(schema: &str) -> Option<&'static str> {
@@ -382,6 +383,7 @@ pub fn schema_element_type(schema: &str) -> Option<&'static str> {
         APPLIED_DM_COMMAND_OPD_UM_V1 => Some("F32_LE"),
         CONTROLLER_TO_TIP_TILT_V1 => Some("F32_LE"),
         TIP_TILT_TO_ACTUATORS_V1 => Some("F32_LE"),
+        WELCH_PSD_F64_V1 => Some("F64_LE"),
         _ => None,
     }
 }

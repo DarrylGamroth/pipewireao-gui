@@ -558,7 +558,7 @@ fn axis_ticks_use_egui_decimals_and_fit_the_terminal() {
         ([39.4, 592.], 32, 10, false, vec![" 100", " 300", " 500"]),
         ([0., 1.62], 42, 42, true, vec![" 0", " 1"]),
     ] {
-        let mut ticks = ticks(bounds, extent, width, horizontal);
+        let mut ticks = axis_ticks(bounds, extent, width, horizontal, false);
         ticks.sort_by_key(|tick| tick.start);
         for label in expected {
             assert!(
@@ -715,4 +715,156 @@ view:
             index + 1
         );
     }
+}
+fn spectrum_chart() -> (Measurements, ClientModel, NodeIdentity) {
+    let document = parse_and_validate(
+        r#"
+schema_version: 11
+view:
+  - id: vibration
+    kind: time_series
+    title: Residual tip/tilt PSD
+    expected_schema: pipewireao/welch-psd-f64/1
+    source: { node_name: residual, media_name: spectrum }
+    channels: [{ index: 0, title: X }]
+    units: m OPD
+"#,
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    let mut charts = Measurements::new(Some(&document));
+    let (mut model, [source]) = model_with_sources([("residual", "spectrum")]);
+    observe(&mut charts, &mut model);
+    (charts, model, source)
+}
+
+fn publish_spectrum(
+    model: &mut ClientModel,
+    source: NodeIdentity,
+    revision: u64,
+    sequence: u64,
+    words: [f64; 11],
+) {
+    publish_array(
+        model,
+        source,
+        pipewireao_gui::schemas::WELCH_PSD_F64_V1,
+        revision,
+        Some(SampleHeader {
+            sequence,
+            timestamp_nanoseconds: Some(sequence as i64),
+            flags: 0,
+            offset: 0,
+            discontinuity: false,
+            corrupted: false,
+        }),
+        NdArrayElementType::F64Le,
+        words.into_iter().flat_map(f64::to_le_bytes).collect(),
+    );
+}
+
+#[test]
+fn spectrum_redraws_on_idle_and_recovers_on_the_same_subscription() {
+    use std::time::{Duration, Instant};
+
+    let (mut charts, mut model, source) = spectrum_chart();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut render = |charts: &Measurements| -> String {
+        terminal
+            .draw(|f| charts.draw_panel(f, f.area(), 0, Default::default()))
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    };
+    let mut send = |charts: &mut Measurements, revision, sequence, values| {
+        publish_spectrum(&mut model, source, revision, sequence, values);
+        charts.ingest(model.snapshot(), &[0]);
+    };
+
+    send(
+        &mut charts,
+        1,
+        99,
+        [1000., 4., 2., 8., 1., 4., 0., 1., 0., 4e-18, 1e-18],
+    );
+    assert!(render(&charts).contains("Peak 250.00 Hz"));
+    let idle = Instant::now() + Duration::from_secs(4);
+    assert!(charts.expire_spectra(idle));
+    assert!(!charts.expire_spectra(idle));
+    let stale = render(&charts);
+    assert!(stale.contains("Data stale"));
+    assert!(!stale.contains("Peak") && !stale.contains("RMS"));
+
+    send(
+        &mut charts,
+        2,
+        0,
+        [1000., 4., 2., 8., 0., 1., 0., 1., 0., 0., 0.],
+    );
+    let warm = render(&charts);
+    assert!(warm.contains("Collecting 1/4 samples"));
+    assert!(!warm.contains("Data stale") && !warm.contains("Peak"));
+    assert!(charts.expire_spectra(Instant::now() + Duration::from_secs(4)));
+    assert!(render(&charts).contains("Data stale"));
+    send(
+        &mut charts,
+        3,
+        1,
+        [1000., 4., 2., 8., 1., 4., 0., 1., 0., 1e-18, 4e-18],
+    );
+    let resumed = render(&charts);
+    assert!(resumed.contains("Peak 500.00 Hz"));
+    assert!(!resumed.contains("Data stale") && !resumed.contains("Peak 250.00 Hz"));
+}
+
+#[test]
+fn spectrum_panel_uses_source_bins_and_keyboard_settings() {
+    let (mut charts, mut model, source) = spectrum_chart();
+    publish_spectrum(
+        &mut model,
+        source,
+        1,
+        1,
+        [1000., 4., 2., 8., 1., 4., 0., 1., 0., 4e-18, 1e-18],
+    );
+    charts.ingest(model.snapshot(), &[0]);
+    choose_setting(&mut charts, model.snapshot(), "Amplitude density");
+    choose_setting(&mut charts, model.snapshot(), "Maximum (Hz");
+    type_setting(&mut charts, model.snapshot(), "300");
+    let data = charts.views[0].spectrum_plot().unwrap();
+    assert!(data.y_title.starts_with("ASD"));
+    assert_eq!(data.traces[0].points.len(), 1);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let rendered = terminal
+        .draw(|f| charts.draw_panel(f, f.area(), 0, Default::default()))
+        .unwrap();
+    let text: String = rendered
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    for label in ["Frequency (Hz)", "ASD", "250.00 Hz", "31.623 nm OPD RMS"] {
+        assert!(text.contains(label), "{label} missing in {text}");
+    }
+    choose_setting(&mut charts, model.snapshot(), "Reset display");
+    assert!(
+        charts.views[0]
+            .spectrum_plot()
+            .unwrap()
+            .y_title
+            .starts_with("PSD")
+    );
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("test.csv");
+    choose_setting(&mut charts, model.snapshot(), "CSV path");
+    type_setting(&mut charts, model.snapshot(), path.to_str().unwrap());
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .starts_with("frequency_hz,")
+    );
 }

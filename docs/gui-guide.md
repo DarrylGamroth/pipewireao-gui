@@ -186,6 +186,42 @@ cargo run --locked -p pipewireao-tui -- --view-config views.yaml --edit GRAPH NO
 If the connection drops before the reply, reconnect and read the value
 before deciding whether to submit another change.
 
+## Live vibration spectra
+
+With the optional GPI2 vibration analysis running, open **Workspace → Correction**.
+Choose **Residual tip/tilt PSD**, **Commanded tip/tilt PSD** or **Applied tip/tilt PSD**.
+Each panel reads a spectrum computed from consecutive source samples. The browser,
+desktop and terminal can refresh independently without changing the frequency axis.
+
+In **Settings → Spectrum** choose a band in Hz. A maximum of zero follows
+Nyquist. **Channels** selects X and Y. **Show peaks** marks each channel’s
+strongest nonzero-frequency bin in the band. The reported frequency is the
+bin centre. Band RMS is √(Σ PSD × Δf) over all bins whose centres lie in the
+band, including DC when selected. Log axes omit zero coordinates. Switching
+to amplitude spectral density (ASD) takes the square root for display only.
+For input in m OPD the display uses nm OPD, with PSD in (nm OPD)²/Hz and
+ASD in nm OPD/√Hz.
+
+**Data stale** means the client has seen no new source sample for three
+wall-clock seconds. Live curves, peaks, band RMS and CSV export return when
+a complete spectrum arrives. During a restart, **Collecting** shows progress
+toward the first complete window. Repeated FFT bins between hops are normal
+while the source is still sending new samples.
+
+**Freeze spectrum** holds the current display and its export. The caption
+still reports **Data stale** if the live source stops. **Reset display**
+resumes with the default panel settings. **Export** saves the full one-sided PSD
+in the configured source units for every configured channel, including hidden
+channels. In the terminal, enter a new file path under **Export → CSV path**.
+
+**Estimator** shows the shared graph settings. The GPI2 example uses 2,048
+samples at 2 kHz, a Hann window, 50% overlap and up to eight averages.
+The first spectrum takes 1.024 seconds of source time and a full average takes
+4.608 seconds. At 10 simulated frames per wall-clock second, allow about
+3 min 25 s and 15 min 22 s respectively. A gap restarts collection on that
+stream. Change the FFT length and averaging count in the analysis graph
+configuration. The sample rate must match the source clock.
+
 ## Arrange and save layouts
 
 Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
@@ -228,6 +264,12 @@ window is saving, the editor keeps your changes for a retry. Saving different
 names in two windows preserves both. Saving the same name replaces that layout.
 
 ## Operator-view configuration
+
+A `time_series` view with `expected_schema: pipewireao/welch-psd-f64/1`
+displays a spectrum. Give each channel its zero-based input index and set
+`units` to the input quantity. The panel uses the frequency grid and averaging
+progress supplied by the analysis graph. Time history, X–Y axes, indicators,
+named channels and sample-period overrides do not apply.
 
 An optional `layout_preset` list defines instrument layouts. Each entry has a
 unique `name`, a `template` (`auto`, `two_columns`, `three_columns`,

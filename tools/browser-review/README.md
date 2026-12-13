@@ -27,7 +27,10 @@ python3 tools/browser-review/browser_state_review.py \
 CI also runs `rtc-deadline`, `sample-deadline` and `batch-disconnect`.
 The sample case uses a controlled clock to check stalled handshakes, read-only
 retries and idle subscriptions in both bridge profiles. Use `--help` for the full
-case list. The FITS tools `export_worker_review.py`, `export_profile.py`, and
+case list. The `spectrum` case feeds Float64 Welch packets through the
+mock bridge, switches from PSD to ASD, checks expiry and recovery on the
+same subscription, freezes the view and verifies the
+downloaded CSV against the original power values. The FITS tools `export_worker_review.py`, `export_profile.py`, and
 `large_inspection_review.py` use generated inputs.
 
 Run the accessibility regression against the same server. It checks Chromium's

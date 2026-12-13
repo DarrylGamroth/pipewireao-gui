@@ -2,7 +2,7 @@ use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::ClientSnapshot,
     operator_view::TimeSeriesChannel,
-    view_panel::{ChartSetting, ChartSettings},
+    view_panel::{ChartSetting, ChartSettings, SpectrumSettings},
 };
 use ratatui::{
     Frame,
@@ -13,6 +13,10 @@ use crate::settings::{Action, Section};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
+    SpectrumToggle(usize),
+    SpectrumLimit(usize),
+    ResetDisplay,
+    ExportSpectrum,
     Source,
     Reload,
     AxisChannel(usize),
@@ -40,6 +44,69 @@ fn read_only(label: &'static str, value: impl Into<String>) -> Row {
 fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     let presentation = settings.presentation();
     let source = settings.configured_source();
+    if let Some(mut options) = presentation.spectrum {
+        let mut rows = SpectrumSettings::LIMITS
+            .into_iter()
+            .zip([options.minimum_hz, options.maximum_hz])
+            .enumerate()
+            .map(|(i, (label, value))| Row::new(Field::SpectrumLimit(i), label, value.to_string()))
+            .collect::<Vec<_>>();
+        rows.extend(SpectrumSettings::TOGGLES.into_iter().enumerate().map(
+            |(i, (label, toggle))| {
+                Row::toggle(Field::SpectrumToggle(i), label, *toggle(&mut options))
+            },
+        ));
+        rows.push(Row::toggle(
+            Field::Chart(ChartSetting::Pause),
+            "Freeze spectrum",
+            settings.toggle_state(ChartSetting::Pause).unwrap_or(false),
+        ));
+        rows.push(Row::new(Field::ResetDisplay, "Reset display", ""));
+        let channels = settings
+            .channels()
+            .iter()
+            .zip(&presentation.selected_channels)
+            .enumerate()
+            .map(|(i, (channel, &show))| {
+                Row::toggle(
+                    Field::ChannelVisible(i),
+                    format!("Show {}", channel.title),
+                    show,
+                )
+            })
+            .collect();
+        return vec![
+            Section::new("Spectrum", "Spectrum", rows),
+            Section::new("Channels", "Channels", channels),
+            Section::new(
+                "Estimator",
+                "Estimator",
+                vec![
+                    read_only("Window", "Hann · 50% overlap"),
+                    read_only(
+                        "Graph",
+                        settings
+                            .spectrum_estimator()
+                            .unwrap_or_else(|| "Unavailable".into()),
+                    ),
+                ],
+            ),
+            Section::new(
+                "Export",
+                "Export",
+                vec![Row::new(Field::ExportSpectrum, "CSV path", "")],
+            ),
+            Section::new(
+                "Details",
+                "Details",
+                vec![
+                    read_only("View ID", view_id),
+                    read_only("Node name", &source.node_name),
+                    read_only("Media name", &source.media_name),
+                ],
+            ),
+        ];
+    }
     let mut input = vec![Row::new(
         Field::Source,
         "Ndarray source",
@@ -252,15 +319,23 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
     rows
 }
 
-pub struct Settings(crate::settings::Settings<&'static str, Field, f64>);
+pub struct Settings(crate::settings::Settings<&'static str, Field, f64>, String);
 
 impl Default for Settings {
     fn default() -> Self {
         let mut renderer = crate::settings::Settings::default();
-        for section in ["Source", "X/Y axes", "Plot range", "Channels", "History"] {
+        for section in [
+            "Source",
+            "X/Y axes",
+            "Plot range",
+            "Channels",
+            "History",
+            "Spectrum",
+            "Estimator",
+        ] {
             renderer.open([section]);
         }
-        Self(renderer)
+        Self(renderer, String::new())
     }
 }
 
@@ -307,6 +382,14 @@ impl Settings {
                     }
                 }
                 _ if key != KeyCode::Enter => {}
+                Field::SpectrumToggle(index) => {
+                    if let Some(options) = settings.spectrum_settings() {
+                        let value = SpectrumSettings::TOGGLES[index].1(options);
+                        *value = !*value;
+                    }
+                }
+                Field::ResetDisplay => settings.reset_spectrum_display(),
+                Field::ExportSpectrum => self.0.begin_text_edit(row, 1., 4096),
                 Field::Reload => settings.reload_source(snapshot),
                 Field::Chart(field)
                     if settings.toggle_state(field).is_some()
@@ -331,6 +414,14 @@ impl Settings {
                 }
             },
             Some(Action::Apply(edit)) => {
+                if edit.field == Field::ExportSpectrum {
+                    let path = edit.text.text().trim();
+                    match save_spectrum(settings, path) {
+                        Ok(()) => self.1 = format!("Saved {path}"),
+                        Err(error) => self.0.reject(edit, error),
+                    }
+                    return;
+                }
                 if let Err(error) = apply(settings, edit.field, edit.text.text().trim(), edit.token)
                 {
                     self.0.reject(edit, error);
@@ -349,7 +440,7 @@ impl Settings {
         settings: &ChartSettings<'_>,
     ) -> Rect {
         self.0
-            .draw(frame, area, title, sections(settings, view_id), "")
+            .draw(frame, area, title, sections(settings, view_id), &self.1)
     }
 }
 
@@ -500,6 +591,16 @@ fn resize_channels(settings: &mut ChartSettings<'_>, field: Field) -> Result<(),
     Ok(())
 }
 
+fn save_spectrum(settings: &ChartSettings<'_>, path: &str) -> Result<(), String> {
+    use std::io::Write;
+    let csv = settings
+        .spectrum_csv()
+        .ok_or("No complete spectrum to export")?;
+    std::fs::File::create_new(path)
+        .and_then(|mut file| file.write_all(csv.as_bytes()))
+        .map_err(|error| error.to_string())
+}
+
 fn apply(
     settings: &mut ChartSettings<'_>,
     field: Field,
@@ -515,6 +616,17 @@ fn apply(
             .ok_or("Enter a source index between 0 and 65535")
     };
     match field {
+        Field::SpectrumLimit(index) => {
+            if !settings
+                .spectrum_settings()
+                .ok_or("Spectrum unavailable")?
+                .set_limit(index, number()?)
+            {
+                return Err(
+                    "Enter an ordered, nonnegative Hz range or use 0 for automatic maximum".into(),
+                );
+            }
+        }
         Field::Chart(ChartSetting::TimeWindow) => settings.set_time_window(number()?)?,
         Field::Chart(ChartSetting::Bound { axis, upper }) => {
             let mut range = settings.range().ok_or("Turn off Autoscale to set bounds")?;

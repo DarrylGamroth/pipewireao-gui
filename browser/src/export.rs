@@ -1,7 +1,7 @@
 //! Browser downloads for the shared workstation exports.
 
 use js_sys::{Function, Promise, Uint8Array};
-use pipewireao_gui::export::{self, EVENT_LOG_FILENAME};
+use pipewireao_gui::export;
 use pipewireao_gui_browser::export_request;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -15,10 +15,10 @@ extern "C" {
 }
 
 pub(super) fn process(context: &egui::Context, snapshot: &pipewireao_gui::client::ClientSnapshot) {
-    if let Some(text) = export::take_event_log(context) {
-        let download = download_text(&text, EVENT_LOG_FILENAME);
+    if let Some((filename, text)) = export::take_text(context) {
+        let download = download_text(&text, filename);
         let context = context.clone();
-        spawn_local(async move { finish(&context, EVENT_LOG_FILENAME, download).await });
+        spawn_local(async move { finish(&context, filename, download).await });
         return;
     }
     let Some(mut export) = export::take(context) else {

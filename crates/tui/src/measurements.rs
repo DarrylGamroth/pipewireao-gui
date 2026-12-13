@@ -166,6 +166,14 @@ impl Measurements {
         self.observing.clear();
     }
 
+    pub fn expire_spectra(&mut self, now: std::time::Instant) -> bool {
+        let mut changed = false;
+        for &index in &self.observing {
+            changed |= self.views[index].expire_spectrum(now);
+        }
+        changed
+    }
+
     pub fn is_streaming(&self) -> bool {
         !self.observing.is_empty()
     }
@@ -194,7 +202,9 @@ impl Measurements {
         let block = style.block(view.title());
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        if let Some(plot) = view.measurement_plot() {
+        if let Some(spectrum) = view.spectrum_plot() {
+            draw_spectrum(frame, inner, spectrum);
+        } else if let Some(plot) = view.measurement_plot() {
             draw_plot(frame, inner, &plot);
         } else {
             frame.render_widget(Line::raw(view.measurement_status()), inner);
@@ -202,6 +212,14 @@ impl Measurements {
     }
 }
 
+const COLOURS: [Color; 6] = [
+    Color::Cyan,
+    Color::Yellow,
+    Color::Green,
+    Color::Magenta,
+    Color::LightBlue,
+    Color::LightRed,
+];
 fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     let [summary, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
@@ -215,14 +233,6 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     if content.height < 5 || content.width < 16 {
         return;
     }
-    const COLOURS: [Color; 6] = [
-        Color::Cyan,
-        Color::Yellow,
-        Color::Green,
-        Color::Magenta,
-        Color::LightBlue,
-        Color::LightRed,
-    ];
     let (x_title, y_title, display_units, series, fixed, equal_axes_aspect) = match &plot.axes {
         MeasurementAxes::Time {
             x_title,
@@ -289,7 +299,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             .iter()
             .flat_map(|(_, _, points)| points.iter().copied())
     };
-    let mut range = fixed.unwrap_or_else(|| {
+    let range = fixed.unwrap_or_else(|| {
         [
             if matches!(plot.axes, MeasurementAxes::Time { .. }) {
                 plot.time_bounds
@@ -307,6 +317,105 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     } else {
         Vec::new()
     };
+    let latest = matches!(plot.axes, MeasurementAxes::Xy { .. })
+        .then(|| series[0].2.last().copied())
+        .flatten();
+    let factors = display_units.map(|unit| unit.factor());
+    draw_chart(
+        frame,
+        content,
+        ChartData {
+            titles: [x_title, y_title],
+            series,
+            range,
+            factors,
+            equal_axes_aspect,
+            legend,
+            markers: latest.into_iter().map(|p| (p, Color::LightRed)).collect(),
+            log: [false; 2],
+            scatter: false,
+        },
+    );
+}
+
+type Trace<'a> = (&'a str, Color, Vec<(f64, f64)>);
+struct ChartData<'a> {
+    titles: [String; 2],
+    series: Vec<Trace<'a>>,
+    range: [[f64; 2]; 2],
+    factors: [f64; 2],
+    equal_axes_aspect: Option<f64>,
+    legend: Vec<Line<'a>>,
+    markers: Vec<((f64, f64), Color)>,
+    log: [bool; 2],
+    scatter: bool,
+}
+
+fn draw_spectrum(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    mut data: pipewireao_gui::view_panel::SpectrumPlot,
+) {
+    let [summary, content] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Line::raw(data.caption), summary);
+    if content.height < 5 || content.width < 16 || data.traces.is_empty() {
+        return;
+    }
+    let mut markers = Vec::new();
+    let series = data
+        .traces
+        .iter_mut()
+        .map(|trace| {
+            let colour = COLOURS[trace.index % COLOURS.len()];
+            if let Some(peak) = trace.peak {
+                markers.push((peak, colour));
+            }
+            (&*trace.summary, colour, std::mem::take(&mut trace.points))
+        })
+        .collect::<Vec<_>>();
+    let points = || series.iter().flat_map(|(_, _, points)| points.iter());
+    let range = [
+        bounds(data.frequency_bounds.into_iter()),
+        bounds(points().map(|p| p.1)),
+    ];
+    let legend = legend_lines(
+        series.iter().map(|&(name, colour, _)| (name, colour)),
+        content.width,
+    );
+    if series.iter().all(|(_, _, points)| points.is_empty()) {
+        frame.render_widget(Paragraph::new(legend), content);
+        return;
+    }
+    draw_chart(
+        frame,
+        content,
+        ChartData {
+            titles: ["Frequency (Hz)".into(), data.y_title],
+            series,
+            range,
+            factors: [1.; 2],
+            equal_axes_aspect: None,
+            legend,
+            markers,
+            log: data.logarithmic,
+            scatter: data.scatter,
+        },
+    );
+}
+
+fn draw_chart(frame: &mut Frame<'_>, content: Rect, data: ChartData<'_>) {
+    let ChartData {
+        titles: [x_title, y_title],
+        series,
+        mut range,
+        factors,
+        equal_axes_aspect,
+        legend,
+        markers,
+        log,
+        scatter,
+    } = data;
     let legend_height = (legend.len() as u16).min(content.height.saturating_sub(8));
     let [legend_area, y_caption, axes, x_labels, x_caption] = Layout::vertical([
         Constraint::Length(legend_height),
@@ -334,22 +443,21 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         .map(|(_, colour, points)| {
             Dataset::default()
                 .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
+                .graph_type(if scatter {
+                    GraphType::Scatter
+                } else {
+                    GraphType::Line
+                })
                 .style(Style::new().fg(*colour))
                 .data(points)
         })
         .collect();
-    let latest = if matches!(plot.axes, MeasurementAxes::Xy { .. }) {
-        series[0].2.last().copied()
-    } else {
-        None
-    };
-    if let Some(latest) = &latest {
+    for (point, colour) in &markers {
         datasets.push(
             Dataset::default()
                 .marker(Marker::Dot)
-                .style(Style::new().fg(Color::LightRed))
-                .data(std::slice::from_ref(latest)),
+                .style(Style::new().fg(*colour))
+                .data(std::slice::from_ref(point)),
         );
     }
     frame.render_widget(
@@ -364,7 +472,8 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         canvas,
         y_labels,
         x_labels,
-        std::array::from_fn(|axis| range[axis].map(|value| display_units[axis].to_display(value))),
+        std::array::from_fn(|axis| range[axis].map(|v| v * factors[axis])),
+        log,
     );
     let caption = |area: Rect| Rect::new(canvas.x, area.y, canvas.width, area.height);
     frame.render_widget(Line::raw(y_title), caption(y_caption));
@@ -393,15 +502,16 @@ fn draw_ticks(
     y_labels: Rect,
     x_labels: Rect,
     ranges: [[f64; 2]; 2],
+    log: [bool; 2],
 ) {
-    for tick in ticks(ranges[0], canvas.width, canvas.width, true) {
+    for tick in axis_ticks(ranges[0], canvas.width, canvas.width, true, log[0]) {
         frame.buffer_mut()[(canvas.x + tick.position, canvas.bottom())].set_symbol("┬");
         frame.render_widget(
             Line::raw(tick.label),
             Rect::new(canvas.x + tick.start, x_labels.y, tick.end - tick.start, 1),
         );
     }
-    for tick in ticks(ranges[1], canvas.height, y_labels.width, false) {
+    for tick in axis_ticks(ranges[1], canvas.height, y_labels.width, false, log[1]) {
         let y = canvas.bottom() - 1 - tick.position;
         frame.buffer_mut()[(canvas.x - 1, y)].set_symbol("├");
         frame.render_widget(
@@ -418,7 +528,7 @@ struct Tick {
     label: String,
 }
 
-fn ticks(bounds: [f64; 2], extent: u16, width: u16, horizontal: bool) -> Vec<Tick> {
+fn axis_ticks(bounds: [f64; 2], extent: u16, width: u16, horizontal: bool, log: bool) -> Vec<Tick> {
     let mut marks = measurement_grid(bounds, extent);
     // Keep egui's major ticks first, then use the space left for minor ticks.
     marks.sort_by(|a, b| b.step_size.total_cmp(&a.step_size));
@@ -426,7 +536,11 @@ fn ticks(bounds: [f64; 2], extent: u16, width: u16, horizontal: bool) -> Vec<Tic
     let mut ticks: Vec<Tick> = Vec::new();
     let [low, high] = bounds;
     for mark in marks {
-        let label = pad_sign(measurement_tick_label(mark));
+        let label = pad_sign(if log {
+            pipewireao_gui::view_panel::spectrum_tick(mark.value, true)
+        } else {
+            measurement_tick_label(mark)
+        });
         let size = label.len() as u16;
         if size > width {
             continue;

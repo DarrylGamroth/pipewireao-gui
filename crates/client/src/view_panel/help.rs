@@ -21,7 +21,32 @@ impl ViewPanel {
     pub fn show_help(&self, ui: &mut egui::Ui) {
         if let super::ViewState::TimeSeries { spec, panel } = &self.state {
             const NAVIGATION: &str = "Drag to pan, scroll to zoom, or double-click to reset";
-            if spec.indicator().is_some() {
+            if spec.is_spectrum() {
+                ui.label("Each spectrum uses consecutive source samples. A gap restarts averaging. Frequencies follow the source clock.");
+                show_controls(
+                    ui,
+                    &[
+                        (
+                            "Band RMS",
+                            "Settings → Spectrum → Minimum and Maximum in Hz. Zero maximum follows Nyquist.",
+                        ),
+                        ("Peak", "Strongest non-DC bin in the selected band"),
+                        (
+                            "Data stale",
+                            "No new source sample for 3 seconds. Live display resumes automatically.",
+                        ),
+                        (
+                            "Freeze spectrum",
+                            "Hold this view while the analysis graph continues",
+                        ),
+                        (
+                            "FFT and averages",
+                            "Settings → Estimator shows the shared graph configuration",
+                        ),
+                        ("Export", "Save the full spectrum in source units as CSV"),
+                    ],
+                );
+            } else if spec.indicator().is_some() {
                 ui.label("Shows the current state published by the source.");
                 show_controls(ui, &[("Source details", "Settings → Details")]);
             } else if spec.is_xy() {

@@ -90,7 +90,7 @@ impl ExportJob {
 
 impl super::PipeWireAoApp {
     pub(super) fn process_exports(&mut self, context: &egui::Context) {
-        use pipewireao_gui::export::{self, EVENT_LOG_FILENAME};
+        use pipewireao_gui::export;
         if let Some(result) = self
             .export_job
             .as_ref()
@@ -111,10 +111,14 @@ impl super::PipeWireAoApp {
         if self.export_job.is_some() {
             return;
         }
-        if let Some(text) = export::take_event_log(context) {
+        if let Some((filename, text)) = export::take_text(context) {
             self.export_job = Some(ExportJob::start(
-                EVENT_LOG_FILENAME.into(),
-                ("Text", &["txt"]),
+                filename.into(),
+                if filename == export::SPECTRUM_FILENAME {
+                    ("CSV", &["csv"])
+                } else {
+                    ("Text", &["txt"])
+                },
                 move |file| file.write_all(text.as_bytes()),
                 context.clone(),
             ));

@@ -2,6 +2,8 @@
 
 use crate::fits_export::FitsExportRequest;
 
+pub const SPECTRUM_FILENAME: &str = "spectrum.csv";
+
 pub const EVENT_LOG_FILENAME: &str = "event-log.txt";
 
 #[derive(Clone)]
@@ -136,9 +138,17 @@ pub fn take(context: &egui::Context) -> Option<PendingExport> {
 }
 
 pub(crate) fn queue_event_log(context: &egui::Context, text: String) {
+    queue_text(context, EVENT_LOG_FILENAME, text);
+}
+
+pub(crate) fn queue_spectrum(context: &egui::Context, text: String) {
+    queue_text(context, SPECTRUM_FILENAME, text);
+}
+
+fn queue_text(context: &egui::Context, filename: &'static str, text: String) {
     context.data_mut(|data| {
         if !data.get_temp::<bool>(key().with("busy")).unwrap_or(false) {
-            data.insert_temp(key().with("event-log"), text);
+            data.insert_temp(key().with(filename), text);
             data.insert_temp(key().with("busy"), true);
             data.remove::<String>(key().with("status"));
         }
@@ -146,7 +156,17 @@ pub(crate) fn queue_event_log(context: &egui::Context, text: String) {
 }
 
 pub fn take_event_log(context: &egui::Context) -> Option<String> {
-    context.data_mut(|data| data.remove_temp(key().with("event-log")))
+    context.data_mut(|data| data.remove_temp(key().with(EVENT_LOG_FILENAME)))
+}
+
+pub fn take_text(context: &egui::Context) -> Option<(&'static str, String)> {
+    [EVENT_LOG_FILENAME, SPECTRUM_FILENAME]
+        .into_iter()
+        .find_map(|filename| {
+            context
+                .data_mut(|data| data.remove_temp(key().with(filename)))
+                .map(|text| (filename, text))
+        })
 }
 
 pub fn finish(context: &egui::Context, status: String) {

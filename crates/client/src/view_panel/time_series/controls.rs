@@ -75,6 +75,9 @@ impl ChartSettings<'_> {
     }
 
     pub fn select_source(&mut self, node: Option<&NodeSnapshot>, snapshot: &ClientSnapshot) {
+        if self.spec.is_spectrum() {
+            return;
+        }
         self.panel.select_source(
             node.map(SourceMatchCriteria::from_node),
             self.spec,
@@ -190,6 +193,9 @@ impl ChartSettings<'_> {
         channels: Vec<TimeSeriesChannel>,
         visible: Vec<bool>,
     ) -> Result<(), &'static str> {
+        if self.spec.is_spectrum() {
+            return Err("Spectrum channels are defined by the configured source");
+        }
         if channels.len() != visible.len() || !input::valid_channels(&channels) {
             return Err("Enter distinct channel indices and nonempty labels");
         }
@@ -211,6 +217,9 @@ impl ChartSettings<'_> {
     }
 
     pub fn set_units(&mut self, units: &str) -> Result<(), &'static str> {
+        if self.spec.is_spectrum() {
+            return Err("Spectrum units are defined by the configured source");
+        }
         if !input::valid_text(units, 160) {
             return Err("Enter units up to 160 bytes");
         }
@@ -232,17 +241,22 @@ impl ChartSettings<'_> {
             ChartSetting::Autoscale => self.range().is_none(),
             ChartSetting::EqualAxes => self.equal_axes(),
             ChartSetting::Background => self.presentation().background_history,
+            ChartSetting::Pause if self.spec.is_spectrum() => self.panel.frozen_spectrum.is_some(),
             ChartSetting::Pause => self.panel.paused,
             _ => return None,
         })
     }
 
     pub fn activate(&mut self, field: ChartSetting) {
+        if self.spec.is_spectrum() && field != ChartSetting::Pause {
+            return;
+        }
         match field {
             ChartSetting::Autoscale => self.set_autoscale(self.range().is_some()),
             ChartSetting::CenterOnZero => self.panel.center_xy_on_zero(self.spec),
             ChartSetting::EqualAxes => self.set_equal_axes(!self.equal_axes()),
             ChartSetting::Background => self.panel.presentation.background_history ^= true,
+            ChartSetting::Pause if self.spec.is_spectrum() => self.panel.toggle_spectrum_freeze(),
             ChartSetting::Pause => self.panel.paused ^= true,
             ChartSetting::Clear => self.panel.clear_history(),
             _ => {}

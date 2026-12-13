@@ -615,6 +615,7 @@ impl App {
             self.disconnect();
             return true;
         }
+        changed |= self.measurements.expire_spectra(Instant::now());
         changed |= self.finish_check() | self.finish_write();
         changed |= self.advance_transaction_batch();
         changed |= self.poll_session_settings();

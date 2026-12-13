@@ -9,7 +9,9 @@ mod controls;
 pub use controls::{ChartSetting, ChartSettings};
 mod input;
 mod plot;
+mod spectrum;
 use input::InputContract;
+pub use spectrum::{SpectrumPlot, SpectrumSettings, spectrum_tick};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,8 +42,9 @@ use super::{
     finite_panel_extent,
     header::PanelDetails,
     layout::{
-        AWAITING_DATA, DATA_UNAVAILABLE, PanelArea, PanelContent, paint_data_status,
-        settings_checkbox, settings_value, show_panel_content, show_settings_grid,
+        AWAITING_DATA, DATA_STALE, DATA_UNAVAILABLE, PanelArea, PanelContent, paint_data_status,
+        settings_checkbox, settings_checkbox_enabled, settings_value, show_panel_content,
+        show_settings_grid,
     },
 };
 
@@ -49,6 +52,9 @@ use super::{
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeSeriesPresentation {
+    /// Local display preferences for an owner-published frequency spectrum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<SpectrumSettings>,
     /// Visibility of each declared channel, in declaration order.
     pub selected_channels: Vec<bool>,
     /// Maximum width of the trailing visible interval in source seconds.
@@ -176,6 +182,8 @@ pub(super) enum IndicatorState<'a> {
 }
 
 pub(super) struct TimeSeriesPanel {
+    spectrum: Option<spectrum::Spectrum>,
+    frozen_spectrum: Option<spectrum::Spectrum>,
     pub(super) source: Option<NodeIdentity>,
     history: VecDeque<Measurement>,
     last_revision: Option<u64>,
@@ -402,6 +410,8 @@ impl TimeSeriesPanel {
         Self {
             source: None,
             history: VecDeque::new(),
+            spectrum: None,
+            frozen_spectrum: None,
             last_revision: None,
             last_header: None,
             last_values: None,
@@ -409,6 +419,7 @@ impl TimeSeriesPanel {
             origin: None,
             error: None,
             presentation: TimeSeriesPresentation {
+                spectrum: spec.is_spectrum().then(SpectrumSettings::default),
                 selected_channels: vec![true; spec.channel_count()],
                 time_window_seconds: 10.0,
                 background_history: false,
@@ -441,6 +452,10 @@ impl TimeSeriesPanel {
     fn clear_history(&mut self) {
         self.awaiting_resume = false;
         self.reset_plot = true;
+        if self.presentation.spectrum.is_some() {
+            self.spectrum = None;
+            self.frozen_spectrum = None;
+        }
         self.history.clear();
         self.origin = None;
         self.last_header = None;
@@ -509,6 +524,7 @@ impl TimeSeriesPanel {
             return;
         };
         if spec.indicator().is_none()
+            && !spec.is_spectrum()
             && let Err(error) = self.reconcile_channels(snapshot, frame, spec)
         {
             self.clear_history();
@@ -530,7 +546,12 @@ impl TimeSeriesPanel {
     }
 
     fn admit(&mut self, frame: &NdArrayFrameSnapshot, spec: &TimeSeriesView) -> Result<(), String> {
-        if self.presentation.selected_source.is_none() && frame.schema != spec.expected_schema {
+        if frame.schema == crate::schemas::WELCH_PSD_F64_V1 && !spec.is_spectrum() {
+            return Err("Use a spectrum panel to display a Welch spectrum".into());
+        }
+        if (spec.is_spectrum() || self.presentation.selected_source.is_none())
+            && frame.schema != spec.expected_schema
+        {
             return Err(format!(
                 "Schema unavailable: expected {}, observed {}",
                 spec.expected_schema, frame.schema
@@ -565,6 +586,19 @@ impl TimeSeriesPanel {
         let header = frame.header.ok_or("Measurement SPA Header unavailable")?;
         if header.corrupted {
             return Err("Measurement SPA Header marks a corrupted frame".into());
+        }
+        if spec.is_spectrum() {
+            // The queue can re-deliver the last source packet with a new
+            // adapter revision. Only source progress renews the deadline.
+            if let Some(previous) = self.spectrum.as_ref()
+                && previous.same_sample(frame)
+            {
+                return Ok(());
+            }
+            self.spectrum = Some(spectrum::Spectrum::decode(frame, count, spec)?);
+            self.awaiting_resume = false;
+            self.error = None;
+            return Ok(());
         }
         let timestamp = header
             .timestamp_nanoseconds
@@ -684,8 +718,10 @@ impl TimeSeriesPanel {
     pub(super) fn status(&self) -> &'static str {
         if self.error.is_some() || self.source.is_none() {
             DATA_UNAVAILABLE
-        } else if self.awaiting_resume || self.history.is_empty() {
+        } else if self.awaiting_resume || (self.history.is_empty() && self.spectrum.is_none()) {
             AWAITING_DATA
+        } else if self.spectrum_stale() {
+            DATA_STALE
         } else {
             "Observed measurements"
         }
@@ -711,6 +747,19 @@ impl TimeSeriesPanel {
         saved: &TimeSeriesPresentation,
         spec: &TimeSeriesView,
     ) -> bool {
+        if saved.spectrum.is_some() != spec.is_spectrum()
+            || saved.spectrum.is_some_and(|s| {
+                !s.valid()
+                    || saved.selected_source.is_some()
+                    || saved.channel_names.is_some()
+                    || saved.channels.is_some()
+                    || saved.units.is_some()
+                    || saved.background_history
+                    || saved.xy_equal_axes.is_some()
+            })
+        {
+            return false;
+        }
         if spec.indicator().is_some() {
             return *saved == self.presentation;
         }
@@ -850,6 +899,13 @@ impl TimeSeriesPanel {
         content: PanelContent,
         panel_id: egui::Id,
     ) {
+        if spec.is_spectrum() {
+            let now = Instant::now();
+            self.expire_spectrum(now);
+            if let Some(deadline) = self.spectrum_deadline() {
+                ui.ctx().request_repaint_after(deadline - now);
+            }
+        }
         show_panel_content(
             ui,
             egui::vec2(640.0, 360.0),
@@ -857,7 +913,9 @@ impl TimeSeriesPanel {
             panel_id,
             |area, ui| match area {
                 PanelArea::Display => {
-                    if spec.indicator().is_some() || self.history.is_empty() {
+                    if spec.is_spectrum() {
+                        self.draw_spectrum(ui, spec, panel_id);
+                    } else if spec.indicator().is_some() || self.history.is_empty() {
                         let available = ui.available_size_before_wrap();
                         let size = egui::vec2(
                             finite_panel_extent(available.x, 640.0),
@@ -910,6 +968,14 @@ impl TimeSeriesPanel {
                     egui::ScrollArea::vertical()
                         .id_salt(("series-settings", &spec.id))
                         .show(ui, |ui| {
+                            if spec.is_spectrum() {
+                                if let Some(error) = &self.error {
+                                    ui.colored_label(ui.visuals().warn_fg_color, error);
+                                }
+                                self.spectrum_settings(ui, spec);
+                                details.show(ui);
+                                return;
+                            }
                             if spec.indicator().is_none() {
                                 self.source_settings(ui, spec, snapshot);
                             }

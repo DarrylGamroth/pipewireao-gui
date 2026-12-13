@@ -211,7 +211,9 @@ impl ViewPanel {
                 | "PipeWire disconnected"
                 | "PipeWire connecting"
                 | "native observation unavailable in preview"
-        ) {
+        ) || (status == DATA_STALE
+            && matches!(self.state, ViewState::TimeSeries { .. }))
+        {
             ""
         } else if self.panel_preview && status == self.fixture_status() {
             "Preview"

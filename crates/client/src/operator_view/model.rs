@@ -962,6 +962,10 @@ pub struct TimeSeriesView {
 }
 
 impl TimeSeriesView {
+    pub(crate) fn is_spectrum(&self) -> bool {
+        self.expected_schema == crate::schemas::WELCH_PSD_F64_V1
+    }
+
     pub(crate) fn indicator(&self) -> Option<&BinaryIndicator> {
         self.egui.as_ref()?.indicator.as_deref()
     }
