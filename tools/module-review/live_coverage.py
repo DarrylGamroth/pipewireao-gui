@@ -196,17 +196,13 @@ def native_test(env, name):
 
 
 def exercise(args, directory, stack):
-    # The checked-in lock supplies transitive versions. Resolve the exact RTC
-    # and SDK pins in a private copy so local fixture edits stay untouched.
+    # Resolve the fixture pins in isolation from any local Julia manifest.
     project = directory / "fixture"
     project.mkdir()
-    for name in ("Project.toml", "Manifest.toml"):
-        shutil.copyfile(PROJECT / name, project / name)
+    shutil.copyfile(PROJECT / "Project.toml", project / "Project.toml")
     julia = ["julia", "--startup-file=no", "--threads=1", f"--project={project}"]
     subprocess.run(julia + ["-e", """
         using Pkg
-        Pkg.update(["PipeWireAORTC", "PipeWireAO_jll"];
-                   preserve=Pkg.PRESERVE_ALL, update_registry=false)
         Pkg.instantiate(; update_registry=false)
     """], check=True)
 

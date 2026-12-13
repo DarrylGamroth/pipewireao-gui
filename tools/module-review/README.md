@@ -23,11 +23,10 @@ Status, two browser clients switching sessions, and bridge unload. The FITS
 plugin, queue module, and fixture SDK are pinned by the installer. The fixture
 uses loopback ports and creates its own discovery directory.
 
-The live test copies the Julia fixture project and manifest to its temporary
-directory. It resolves the exact PipeWireAORTC and PipeWireAO_jll versions
-from the project and preserves the other registry package versions. Bundled
-libraries follow the Julia installation. Keep the installer’s SDK download
-and checksum aligned with the PipeWireAO_jll pin.
+The live test copies only the fixture’s `Project.toml` to a temporary directory.
+Julia resolves the pinned dependencies and their transitive dependencies there.
+The test leaves any local `Manifest.toml` untouched. Keep the installer’s SDK
+download and checksum aligned with the PipeWireAO_jll pin.
 The Status fixture does not require AdaptiveOpticsSim.
 
 From the repository root, keep the usual native build SDK environment active.
