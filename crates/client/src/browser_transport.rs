@@ -17,15 +17,23 @@ pub struct Inbox {
     messages: VecDeque<Receipt>,
     bytes: usize,
     maximum: usize,
-    failure: Option<String>,
+    message_limit: usize,
+    byte_limit: usize,
+    pub(crate) failure: Option<String>,
 }
 
 impl Inbox {
     pub fn new(maximum: usize) -> Self {
+        Self::with_limits(maximum, 4, maximum.saturating_mul(2))
+    }
+
+    pub(crate) fn with_limits(maximum: usize, message_limit: usize, byte_limit: usize) -> Self {
         Self {
             messages: VecDeque::new(),
             bytes: 0,
             maximum,
+            message_limit,
+            byte_limit,
             failure: None,
         }
     }
@@ -40,11 +48,11 @@ impl Inbox {
             return Err(error.clone());
         }
         if size > self.maximum
-            || self.messages.len() >= 4
+            || self.messages.len() >= self.message_limit
             || self
                 .bytes
                 .checked_add(size)
-                .is_none_or(|total| total > self.maximum.saturating_mul(2))
+                .is_none_or(|total| total > self.byte_limit)
         {
             let error = "Browser receive limit exceeded".to_owned();
             self.fail(error.clone());

@@ -433,6 +433,11 @@ impl PipeWireAoApp {
         self.retire_resource_loads();
         if let Some(mut adapter) = self.adapter.take() {
             adapter.disconnect();
+            for event in adapter.poll() {
+                if !matches!(event, AdapterEvent::Disconnected { .. }) {
+                    self.client_model.reduce_event(event);
+                }
+            }
         }
         self.client_model.reduce_event(AdapterEvent::Disconnected {
             generation: ConnectionGeneration(self.generation),
@@ -656,6 +661,12 @@ impl PipeWireAoApp {
             {
                 self.engineering_requested = false;
                 self.diagnostic = Some(error);
+            }
+            if !self.engineering_requested {
+                self.client_model
+                    .reduce_event(AdapterEvent::EngineeringAccessRevoked {
+                        generation: ConnectionGeneration(self.generation),
+                    });
             }
             // Enable acknowledgement is consumed by poll; a request alone never arms edits.
             self.direct_engineering_access = self.engineering_requested

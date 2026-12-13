@@ -10,10 +10,7 @@ use pipewireao_gui::{
     client::{AdapterRequest, ConnectionGeneration, LocalRequestId, NodeIdentity, RequestStage},
     engineering::{Event, Request},
 };
-use std::{
-    sync::{Arc, Weak},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
 struct Pending {
     id: u64,
@@ -28,7 +25,9 @@ struct Pending {
     )>,
     submitted: bool,
     deadline: Instant,
-    admission: Weak<crate::rtc_adapter::OperationPermit>,
+    // The worker holds the other owner through its readback or barrier.
+    // Drop the final owner here before returning a successful completion.
+    admission: Arc<crate::rtc_adapter::OperationPermit>,
 }
 /// One events connection, disabled until its own explicit Enable acknowledgement.
 pub struct EngineeringSession {
@@ -175,7 +174,7 @@ impl EngineeringSession {
             )),
             _ => None,
         };
-        let admission = Arc::downgrade(&permit);
+        let admission = Arc::clone(&permit);
         native_adapter::submit_engineering(worker, native, Some(permit))?;
         self.pending = Some(Pending {
             id,
@@ -271,8 +270,10 @@ impl EngineeringSession {
                 }
             }
         }
-        if self.pending.as_ref().is_some_and(|pending| {
-            pending.submitted && pending.property.is_none() && pending.admission.upgrade().is_none()
+        if self.pending.as_mut().is_some_and(|pending| {
+            pending.submitted
+                && pending.property.is_none()
+                && Arc::get_mut(&mut pending.admission).is_some()
         }) {
             let pending = self.pending.take().unwrap();
             events.push((
@@ -283,7 +284,7 @@ impl EngineeringSession {
                 },
             ));
         }
-        if let Some(pending) = &self.pending
+        if let Some(pending) = &mut self.pending
             && pending.submitted
             && let Some((base, error_revision, info_revision, info, expected)) = &pending.property
         {
@@ -317,12 +318,13 @@ impl EngineeringSession {
                         }
                         Ok::<(), String>(())
                     });
-                    Some(match parsed {
-                        Ok(()) => RequestStage::ObservedAfterSubmission {
+                    match parsed {
+                        Ok(()) if Arc::get_mut(&mut pending.admission).is_none() => None,
+                        Ok(()) => Some(RequestStage::ObservedAfterSubmission {
                             matches_requested: values.get(&info.key) == Some(expected),
-                        },
-                        Err(reason) => RequestStage::Indeterminate { reason },
-                    })
+                        }),
+                        Err(reason) => Some(RequestStage::Indeterminate { reason }),
+                    }
                 }
                 _ => None,
             };
@@ -442,7 +444,10 @@ mod lifetime_tests {
             )),
             submitted: true,
             deadline: Instant::now() + Duration::from_secs(30),
-            admission: Weak::new(),
+            admission: Arc::new(
+                crate::rtc_adapter::OperationPermit::reserve(Arc::new(AtomicBool::new(false)))
+                    .unwrap(),
+            ),
         }
     }
     fn session(pending: Pending) -> EngineeringSession {
@@ -490,7 +495,7 @@ mod lifetime_tests {
         let native =
             Arc::new(crate::rtc_adapter::OperationPermit::reserve(Arc::clone(&busy)).unwrap());
         let mut pending = pending_property();
-        pending.admission = Arc::downgrade(&native);
+        pending.admission = Arc::clone(&native);
         let mut session = session(pending);
         assert!(session.poll(&worker).is_empty());
         assert!(!session.needs_teardown());
@@ -516,6 +521,37 @@ mod lifetime_tests {
         assert!(!busy.load(Ordering::Acquire));
     }
     #[test]
+    fn property_readback_waits_for_native_admission_before_releasing_the_next_edit() {
+        let worker = worker(vec![NodeSnapshot {
+            props_revision: 6,
+            ..node()
+        }]);
+        let busy = Arc::new(AtomicBool::new(false));
+        let native =
+            Arc::new(crate::rtc_adapter::OperationPermit::reserve(Arc::clone(&busy)).unwrap());
+        let mut pending = pending_property();
+        pending.admission = Arc::clone(&native);
+        let mut session = session(pending);
+
+        // Registry publication can precede the worker's permit retirement timer.
+        assert!(session.poll(&worker).is_empty());
+        assert!(session.has_pending_request());
+        drop(native);
+        assert!(matches!(
+            session.poll(&worker).as_slice(),
+            [(
+                _,
+                Event::Stage {
+                    stage: RequestStage::ObservedAfterSubmission { .. },
+                    ..
+                }
+            )]
+        ));
+        assert!(!session.has_pending_request());
+        let _next = crate::rtc_adapter::OperationPermit::reserve(busy).unwrap();
+    }
+
+    #[test]
     fn source_command_submission_waits_for_native_barrier_retention_to_end() {
         let worker = worker(vec![node()]);
         let busy = Arc::new(AtomicBool::new(false));
@@ -523,7 +559,7 @@ mod lifetime_tests {
             Arc::new(crate::rtc_adapter::OperationPermit::reserve(Arc::clone(&busy)).unwrap());
         let mut pending = pending_property();
         pending.property = None;
-        pending.admission = Arc::downgrade(&native);
+        pending.admission = Arc::clone(&native);
         let mut session = session(pending);
         assert!(session.poll(&worker).is_empty());
         assert!(session.pending.is_some());

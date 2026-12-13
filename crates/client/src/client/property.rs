@@ -193,9 +193,18 @@ pub struct LocalRequestId(pub u64);
 pub enum RequestStage {
     Requested,
     Submitted,
-    ObservedAfterSubmission { matches_requested: bool },
-    Rejected { reason: String },
-    Indeterminate { reason: String },
+    /// Submitted through an adapter that also owes an explicit terminal result.
+    /// A local Props observation alone cannot settle this request.
+    AwaitingReceipt,
+    ObservedAfterSubmission {
+        matches_requested: bool,
+    },
+    Rejected {
+        reason: String,
+    },
+    Indeterminate {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

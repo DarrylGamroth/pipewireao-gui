@@ -49,7 +49,7 @@ pub use sample::{
 pub use snapshot::ClientSnapshot;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use crate::operator_view::{OpticalClassification, TriggerClassification, TriggerState};
 

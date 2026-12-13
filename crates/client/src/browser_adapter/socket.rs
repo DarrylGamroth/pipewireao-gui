@@ -1,44 +1,29 @@
 use super::{
     assembly::{self, Assembler},
-    projection::{self, MAX_REPLY, Registry, SampleChunk},
+    events,
+    projection::{self, Registry, SampleChunk},
 };
 use crate::{
     bridge_pod::{self, Value},
     bridge_properties,
     bridge_protocol::{self, Header, Kind},
+    browser_transport::Inbox,
     client::*,
 };
 use js_sys::{Array, ArrayBuffer, Uint8Array};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
-// Server credit bounds one sample. The callback inbox additionally caps copied
-// bytes/messages while the GUI is hidden; overflow retires that socket.
-const INBOX_BYTES: usize = 12 * 1024 * 1024;
-const INBOX_MESSAGES: usize = 300;
 const OUTBOX_BYTES: u32 = 64 * 1024;
 const SAMPLE_VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const SOCKET_FAILED: &str = "Bridge WebSocket failed";
 
-#[derive(Default)]
-struct Inbox {
-    frames: VecDeque<Vec<u8>>,
-    bytes: usize,
-    failure: Option<String>,
-}
-impl Inbox {
-    fn fail(&mut self, diagnostic: String) {
-        self.failure.get_or_insert(diagnostic);
-        self.frames.clear();
-        self.bytes = 0;
-    }
-}
 struct Socket {
     ws: WebSocket,
     inbox: Rc<RefCell<Inbox>>,
@@ -71,7 +56,7 @@ impl Socket {
         let ws = WebSocket::new_with_str_sequence(url, &protocols)
             .map_err(|_| "could not open bridge WebSocket")?;
         ws.set_binary_type(BinaryType::Arraybuffer);
-        let inbox = Rc::new(RefCell::new(Inbox::default()));
+        let inbox = Rc::new(RefCell::new(events::inbox(full_profile)));
         let message_inbox = Rc::clone(&inbox);
         let message_ws = ws.clone();
         let message_notify = Rc::clone(&notifier);
@@ -84,32 +69,13 @@ impl Socket {
                 let data = event
                     .data()
                     .dyn_into::<ArrayBuffer>()
-                    .map_err(|_| "bridge sent non-binary data")?;
+                    .map_err(|_| "bridge sent non-binary data".to_owned())?;
                 let bytes = Uint8Array::new(&data);
                 let len = bytes.length() as usize;
-                if len > MAX_REPLY + bridge_protocol::HEADER_LEN
-                    || inbox.frames.len()
-                        >= if full_profile {
-                            2 * projection::MAX_FULL_SAMPLE / projection::CHUNK_BYTES + 64
-                        } else {
-                            INBOX_MESSAGES
-                        }
-                    || inbox.bytes.checked_add(len).is_none_or(|n| {
-                        n > if full_profile {
-                            2 * projection::MAX_FULL_SAMPLE + 2 * MAX_REPLY
-                        } else {
-                            INBOX_BYTES
-                        }
-                    })
-                {
-                    return Err("bridge callback inbox limit exceeded");
-                }
-                inbox.bytes += len;
-                inbox.frames.push_back(bytes.to_vec());
-                Ok(())
+                inbox.push(event.time_stamp() / 1000.0, len, || bytes.to_vec())
             })();
             if let Err(error) = result {
-                inbox.fail(error.into());
+                inbox.fail(error);
                 let _ = message_ws.close();
             }
             drop(inbox);
@@ -160,14 +126,6 @@ impl Socket {
             registry: None,
             request_id: 0,
         })
-    }
-    fn drain(&mut self) -> Result<Vec<Vec<u8>>, String> {
-        let mut inbox = self.inbox.borrow_mut();
-        if let Some(error) = inbox.failure.take() {
-            return Err(error);
-        }
-        inbox.bytes = 0;
-        Ok(inbox.frames.drain(..).collect())
     }
     fn send(&mut self, kind: Kind, value: Value, request: Option<u64>) -> Result<u64, String> {
         let generation = self
@@ -236,9 +194,6 @@ impl Drop for Socket {
         self.ws.set_onclose(None);
         self.ws.set_onerror(None);
         let _ = self.ws.close();
-        let mut inbox = self.inbox.borrow_mut();
-        inbox.frames.clear();
-        inbox.bytes = 0;
     }
 }
 
@@ -298,9 +253,7 @@ pub struct BrowserAdapter {
     pending: Vec<AdapterEvent>,
     full_profile: bool,
     engineering_available: bool,
-    engineering_enabled: bool,
-    engineering_pending: Option<(u64, crate::engineering::Request)>,
-    engineering_diagnostic: Option<String>,
+    engineering: events::Engineering,
 }
 impl BrowserAdapter {
     /// Sample sockets wake the GUI on arrival. Only verification and retry need a timer.
@@ -409,9 +362,7 @@ impl BrowserAdapter {
             pending: Vec::new(),
             full_profile,
             engineering_available: full_profile,
-            engineering_enabled: false,
-            engineering_pending: None,
-            engineering_diagnostic: None,
+            engineering: events::Engineering::default(),
         })
     }
     /// Apply host-advertised engineering availability to this new connection.
@@ -425,19 +376,20 @@ impl BrowserAdapter {
         self.submit_engineering(crate::engineering::Request::Enable(enabled))
     }
     pub fn engineering_enabled(&self) -> bool {
-        self.engineering_enabled
+        self.engineering.enabled
     }
     /// A pending Enable(true) remains requested until acknowledgement or rejection.
     pub fn engineering_access_requested(&self) -> bool {
         super::engineering_access_requested(
-            self.engineering_enabled,
-            self.engineering_pending
+            self.engineering.enabled,
+            self.engineering
+                .pending
                 .as_ref()
                 .map(|(_, request)| request),
         )
     }
     fn submit_engineering(&mut self, request: crate::engineering::Request) -> Result<(), String> {
-        if !self.engineering_available || self.engineering_pending.is_some() {
+        if !self.engineering_available || self.engineering.pending.is_some() {
             return Err("Engineering profile is unavailable or busy".into());
         }
         let value = bridge_pod::decode(&crate::engineering::encode_request(&request)?)?;
@@ -446,73 +398,7 @@ impl BrowserAdapter {
             value,
             None,
         )?;
-        self.engineering_pending = Some((id, request));
-        Ok(())
-    }
-    fn receive_engineering(&mut self, id: u64, value: &Value) -> Result<(), String> {
-        let (expected, request) = self
-            .engineering_pending
-            .take()
-            .ok_or("Unsolicited engineering response")?;
-        if expected != id {
-            return Err("Engineering response correlation mismatch".into());
-        }
-        let event = crate::engineering::decode_event(&bridge_pod::encode(value)?)?;
-        match event {
-            crate::engineering::Event::Enabled(enabled) => {
-                if !matches!(request,crate::engineering::Request::Enable(expected) if expected==enabled)
-                {
-                    return Err("Unexpected engineering enable acknowledgement".into());
-                }
-                self.engineering_enabled = enabled;
-                self.engineering_diagnostic = None;
-                self.reconcile_controls()?;
-                self.publish_graph()?;
-            }
-            crate::engineering::Event::Stage {
-                request: local,
-                stage,
-            } => {
-                if request.request_id() != Some(local) {
-                    return Err("Engineering request identity mismatch".into());
-                }
-                if matches!(stage, RequestStage::Indeterminate { .. }) {
-                    self.engineering_enabled = false;
-                    self.reconcile_controls()?;
-                    self.publish_graph()?;
-                }
-                if matches!(stage, RequestStage::Submitted)
-                    && matches!(request, crate::engineering::Request::SetProperty { .. })
-                {
-                    self.engineering_pending = Some((id, request));
-                }
-                self.pending.push(AdapterEvent::RequestStage {
-                    generation: self.generation,
-                    request: local,
-                    stage,
-                });
-            }
-            crate::engineering::Event::Rejected {
-                request: local,
-                reason,
-            } => {
-                if local.is_some() && local != request.request_id() {
-                    return Err("Engineering rejection identity mismatch".into());
-                }
-                if let Some(request) = request.request_id() {
-                    self.pending.push(AdapterEvent::RequestStage {
-                        generation: self.generation,
-                        request,
-                        stage: RequestStage::Rejected { reason },
-                    });
-                } else {
-                    self.engineering_enabled = false;
-                    self.engineering_diagnostic = Some(reason);
-                }
-                self.reconcile_controls()?;
-                self.publish_graph()?;
-            }
-        }
+        self.engineering.pending = Some((id, request));
         Ok(())
     }
     fn reconcile_controls(&mut self) -> Result<(), String> {
@@ -556,16 +442,19 @@ impl BrowserAdapter {
                 projection: super::controls::Controls::default(),
             });
             cache.projection.set_enabled(
-                self.engineering_enabled
+                self.engineering.enabled
                     || (self.rtc_controls_enabled && sources.rtc.contains(&source)),
             )?;
         }
         Ok(())
     }
 
-    /// Explicit detach discards all queued samples and closes every socket.
+    /// Retain already received results for the final poll, discarding samples.
     pub fn disconnect(&mut self) {
-        self.fail_primary("bridge disconnected by operator".into())
+        if self.events.is_some() {
+            let _ = self.receive_events();
+            self.fail_primary("bridge disconnected by operator".into());
+        }
     }
     fn current(&self, source: NodeIdentity) -> Result<&Registry, String> {
         if source.connection_generation != self.generation {
@@ -585,8 +474,8 @@ impl BrowserAdapter {
         if self.events.take().is_none() {
             return;
         }
-        self.engineering_enabled = false;
-        self.engineering_pending = None;
+        self.engineering.enabled = false;
+        self.engineering.pending = None;
         self.streams.clear();
         self.recoveries.clear();
         self.groups = super::groups::ObservationGroups::default();
@@ -595,11 +484,7 @@ impl BrowserAdapter {
         self.selected = None;
         self.parameter_requests.clear();
         self.parameter_attempts.clear();
-        self.pending.clear();
-        self.pending.push(AdapterEvent::Disconnected {
-            generation: self.generation,
-            diagnostic: Some(diagnostic),
-        });
+        events::retire(&mut self.pending, self.generation, diagnostic);
     }
     fn configure_groups(&mut self) {
         self.freshness.retain(
@@ -663,7 +548,7 @@ impl BrowserAdapter {
             return Ok(());
         };
         let mut graph = registry.graph.clone();
-        if let Some(diagnostic) = &self.engineering_diagnostic {
+        if let Some(diagnostic) = &self.engineering.diagnostic {
             graph.diagnostic = Some(diagnostic.clone());
         }
         for cache in self.controls.values() {
@@ -737,13 +622,11 @@ impl BrowserAdapter {
         });
         Ok(())
     }
-    fn poll_events(&mut self) -> Result<(), String> {
-        let frames = self
-            .events
-            .as_mut()
-            .ok_or("bridge is disconnected")?
-            .drain()?;
+    fn receive_events(&mut self) -> Result<(), String> {
+        let socket = self.events.as_ref().ok_or("bridge is disconnected")?;
+        let frames = events::frames(&mut socket.inbox.borrow_mut());
         for bytes in frames {
+            let bytes = bytes?;
             let message = self
                 .events
                 .as_mut()
@@ -752,6 +635,18 @@ impl BrowserAdapter {
                 .receive(&bytes)?;
             let header = message.header;
             if header.kind == Kind::Hello {
+                continue;
+            }
+            if header.kind == Kind::Engineering {
+                if self.engineering.receive(
+                    self.generation,
+                    header.request_id,
+                    message.payload,
+                    &mut self.pending,
+                )? {
+                    self.reconcile_controls()?;
+                    self.publish_graph()?;
+                }
                 continue;
             }
             let value = bridge_pod::decode(message.payload)?;
@@ -773,7 +668,6 @@ impl BrowserAdapter {
                         self.publish_graph()?;
                     }
                 }
-                Kind::Engineering => self.receive_engineering(header.request_id, &value)?,
                 Kind::Parameters => self.receive_parameters(header.request_id, &value)?,
                 Kind::Error => {
                     let reason = error_text(&value)?;
@@ -789,7 +683,6 @@ impl BrowserAdapter {
                 _ => return Err("unexpected message on events socket".into()),
             }
         }
-        self.refresh_parameters()?;
         Ok(())
     }
     fn refresh_parameters(&mut self) -> Result<(), String> {
@@ -1148,8 +1041,12 @@ impl BrowserAdapter {
         let kind = self.streams[index].kind;
         self.current(source)?
             .verify_source_for(source, kind, self.full_profile)?;
-        let frames = self.streams[index].socket.drain()?;
-        for bytes in frames {
+        let (frames, failure) = self.streams[index].socket.inbox.borrow_mut().take();
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        for frame in frames {
+            let bytes = frame.bytes;
             let stream = &mut self.streams[index];
             let message = stream.socket.session.receive(&bytes)?;
             let header = message.header;
@@ -1415,7 +1312,10 @@ impl ClientAdapter for BrowserAdapter {
 
     fn poll(&mut self) -> Vec<AdapterEvent> {
         if self.events.is_some() {
-            if let Err(error) = self.poll_events() {
+            if let Err(error) = self
+                .receive_events()
+                .and_then(|()| self.refresh_parameters())
+            {
                 self.fail_primary(error)
             }
             let mut index = 0;
@@ -1529,7 +1429,7 @@ impl ClientAdapter for BrowserAdapter {
                 info,
                 value,
             } => {
-                if !self.engineering_enabled {
+                if !self.engineering.enabled {
                     return Err("Direct engineering access is disabled".into());
                 }
                 self.current(source)?;
@@ -1565,7 +1465,7 @@ impl ClientAdapter for BrowserAdapter {
                 source,
                 command,
             } => {
-                if !self.engineering_enabled {
+                if !self.engineering.enabled {
                     return Err("Direct engineering access is disabled".into());
                 }
                 self.current(source)?;

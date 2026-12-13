@@ -103,6 +103,26 @@ file inspection and simulator management reuse their shared owner-authored DTOs
 through separate host services, with availability negotiated independently of RTC
 operation support. Unknown outcomes are not replayed.
 
+### Direct engineering write completion
+
+The client keeps one outstanding write and the newest draft for each property.
+After a successful write, the next draft needs a newer local Props observation
+of that key on the same source and PropInfo revision. A sparse update for another
+key cannot release the draft. A complete snapshot can also report that a value
+is unavailable.
+
+For native writes, a matching observation can settle a submitted property.
+For bridge writes, the browser also waits for the correlated terminal receipt,
+including for momentary properties. Either the readback or the receipt can
+arrive first. The bridge releases the previous operation permit before reporting
+successful completion. This sequencing requires no retry or wire format change.
+
+On disconnect, the browser processes admitted frames in order up to the first
+invalid frame. It discards samples and graphs from the retired connection,
+suspends queued edits, then records verified outcomes. Only unresolved requests
+receive a generic unknown result. The snapshot keeps bounded histories for
+retired property and source command results. Reconnecting never replays a write.
+
 ### Owned independent metadata
 
 Video and ndarray snapshots carry bounded owned independent metadata record
