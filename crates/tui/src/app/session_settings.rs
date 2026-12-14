@@ -35,8 +35,14 @@ enum Field {
     Status,
 }
 
+enum Choice {
+    Graph(String),
+    Visibility(usize),
+    Scalar(std::rc::Rc<RtcScalarProposal>, String),
+}
+
 pub(super) struct SessionSettings {
-    tree: Settings<Group, Field, RtcScalarProposal>,
+    tree: Settings<Group, Field, RtcScalarProposal, Choice>,
     graph: usize,
     visibility: usize,
     reload: bool,
@@ -160,7 +166,7 @@ impl SessionSettings {
         let visibility = PropertyVisibility::SELECTABLE[self.visibility];
         let mut scalars = if let Some(graph) = self.graph_name(app) {
             let selection = if app.declared_graphs().len() > 1 {
-                Row::new
+                Row::choice
             } else {
                 Row::read_only
             };
@@ -171,7 +177,7 @@ impl SessionSettings {
                 "Scalar properties",
                 vec![
                     selection(Field::Graph, "Graph", graph),
-                    Row::new(Field::Visibility, "Visibility", visibility.label()),
+                    Row::choice(Field::Visibility, "Visibility", visibility.label()),
                     reload(Field::Reload, "Reload values", ""),
                 ],
             );
@@ -224,22 +230,28 @@ impl SessionSettings {
             .find(|property| &property.info.key == key)
             .map(|property| &property.info)
             .expect("proposal has advertised metadata");
-        match &info.shape {
-            PropertyShape::Boolean { .. } => self.tree.begin_choices(
-                row,
-                proposal,
-                vec![("false".into(), "Off".into()), ("true".into(), "On".into())],
-            ),
-            PropertyShape::Enumeration { choices, .. } => self.tree.begin_choices(
-                row,
-                proposal,
-                choices
-                    .iter()
-                    .map(|choice| (choice.value.to_string(), choice.label.clone()))
-                    .collect(),
-            ),
-            _ => self.tree.begin_text_edit(row, proposal, usize::MAX),
-        }
+        let choices: Vec<(String, String)> = match &info.shape {
+            PropertyShape::Boolean { .. } => {
+                vec![("false".into(), "Off".into()), ("true".into(), "On".into())]
+            }
+            PropertyShape::Enumeration { choices, .. } => choices
+                .iter()
+                .map(|choice| (choice.value.to_string(), choice.label.clone()))
+                .collect(),
+            _ => {
+                self.tree.begin_text_edit(row, proposal, usize::MAX);
+                return Ok(());
+            }
+        };
+        let observed = row.value.clone();
+        let proposal = std::rc::Rc::new(proposal);
+        self.tree.begin_choices(
+            row,
+            choices.into_iter().map(|(value, label)| {
+                let selected = value == observed;
+                (Choice::Scalar(proposal.clone(), value), label, selected)
+            }),
+        );
         Ok(())
     }
 
@@ -269,15 +281,28 @@ impl SessionSettings {
         Ok(())
     }
 
-    fn activate(&mut self, row: Row<Field>, key: KeyCode, app: &App) {
+    fn activate(&mut self, row: Row<Field>, app: &App) {
         match row.field.clone() {
-            Field::Graph => {
-                self.graph = cycle(self.graph, app.declared_graphs().len(), key);
-                self.reload = true;
-            }
-            Field::Visibility => {
-                self.visibility = cycle(self.visibility, PropertyVisibility::SELECTABLE.len(), key);
-            }
+            Field::Graph => self.tree.begin_choices(
+                row,
+                app.declared_graphs()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (Choice::Graph(name.clone()), name.clone(), i == self.graph)),
+            ),
+            Field::Visibility => self.tree.begin_choices(
+                row,
+                PropertyVisibility::SELECTABLE
+                    .iter()
+                    .enumerate()
+                    .map(|(i, value)| {
+                        (
+                            Choice::Visibility(i),
+                            value.label().into(),
+                            i == self.visibility,
+                        )
+                    }),
+            ),
             Field::Reload => self.reload = true,
             Field::Property(property) => {
                 if let Err(error) = self.begin_property(row, &property, app) {
@@ -316,14 +341,6 @@ impl SessionSettings {
             }
         }
         changed
-    }
-}
-
-fn cycle(index: usize, len: usize, key: KeyCode) -> usize {
-    if key == KeyCode::Left {
-        (index + len - 1) % len
-    } else {
-        (index + 1) % len
     }
 }
 
@@ -371,7 +388,13 @@ fn property_groups(
                     };
                     let field = Field::Property(info.key.clone());
                     let label = property_display_name(info);
-                    let row = if info.writable {
+                    let row = if info.writable
+                        && matches!(
+                            info.shape,
+                            PropertyShape::Boolean { .. } | PropertyShape::Enumeration { .. }
+                        ) {
+                        Row::choice(field, label, value)
+                    } else if info.writable {
                         Row::new(field, label, value)
                     } else {
                         Row::read_only(field, label, value)
@@ -412,12 +435,25 @@ impl App {
         let handled = settings.tree.handles(key);
         if handled {
             let sections = settings.sections(self);
-            match settings.tree.key(
-                key,
-                || sections,
-                |field| matches!(field, Field::Graph | Field::Visibility),
-            ) {
-                Some(Action::Activate(row, key)) => settings.activate(row, key, self),
+            match settings.tree.key(key, || sections) {
+                Some(Action::Activate(row)) => settings.activate(row, self),
+                Some(Action::Choose(_, choice)) => match choice {
+                    Choice::Graph(name) => {
+                        if let Some(index) = self.declared_graphs().iter().position(|g| g == &name)
+                        {
+                            settings.graph = index;
+                            settings.reload = true;
+                        } else {
+                            settings.tree.show_error("Graph unavailable");
+                        }
+                    }
+                    Choice::Visibility(index) => settings.visibility = index,
+                    Choice::Scalar(proposal, value) => {
+                        if let Err(error) = settings.stage(&proposal, &value, self) {
+                            settings.tree.show_error(error);
+                        }
+                    }
+                },
                 Some(Action::Apply(edit)) => {
                     if let Err(error) = settings.stage(&edit.token, edit.text.text(), self) {
                         settings.tree.reject(edit, error);
@@ -523,11 +559,7 @@ mod tests {
             settings.catalog.page.items[0].scope_label(),
             "fixture / matrix"
         );
-        settings.activate(
-            Row::new(Field::CatalogNext, "Next artifacts", ""),
-            KeyCode::Enter,
-            &app,
-        );
+        settings.activate(Row::new(Field::CatalogNext, "Next artifacts", ""), &app);
         poll_catalog(&mut settings, &mut app);
         assert!(settings.catalog.page.items.is_empty());
         assert_eq!(settings.catalog.page.next_after_sequence, None);

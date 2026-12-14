@@ -80,7 +80,7 @@ a section. Press `/` to search the tree and `[` or `]` to change panels.
 Under **Display**, Enter toggles **Remove piston**, **Remove tip/tilt**, or
 **Correction roles** for the focused map. **Map scale** uses whole-number
 magnification in **Fit** or keeps a compact map at **1×**. Under **Colour
-scale**, Enter on **Range** cycles through **Auto**, **Mirror limits** when
+scale**, Enter on **Range** lists **Auto**, **Mirror limits** when
 available, and **Custom**. Select **Display limit** to enter a custom limit. These settings
 affect only the display and are kept separately for each DM panel.
 
@@ -105,7 +105,16 @@ measurements. Classic opens **Wavefront RMS** and **WFS mean slopes · X–Y**
 by default. Choose plots in Workspace or use the arrow keys in Measurements
 to select a plot and Enter to show or hide it.
 Press `s` to open **Settings** for the selected chart. Use `/` to search,
-Enter to edit or apply a setting, and the left or right arrow to cycle choices.
+then Enter to edit or apply a setting.
+
+A `▾` marks a list of choices. Click the setting or press Enter or Right
+to open it. For **Ndarray source**, the list includes the configured source
+and available node and media names. A check mark identifies the current
+choice. Type to filter, use Up and Down or the wheel to highlight a row,
+and press Enter or click the row to apply. Page Up and Page Down move by
+a page. Home and End jump to the first and last match. Esc or a click
+outside the list cancels the selection.
+
 Keep history in background continues collecting for open charts off screen.
 The time window sets the maximum span. Time-series axes fit the samples
 still retained within it.
@@ -118,7 +127,7 @@ subscription, and revealing it or reconnecting starts a fresh history.
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For a Shack–Hartmann sensor with native products, start on **Detector** and
 press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
-(`s`), change **Display** with the left or right arrow. You can also choose
+(`s`), open **Display** to choose a mode. You can also choose
 **Add view** here.
 **Detector** shows peak-binned pixels in greyscale. **Flux** colours the
 subapertures by flux. **Slopes** shows the direction of each slope with an
@@ -159,12 +168,13 @@ determines which actions are available. `F1` lists the available actions.
 Press `s` in **RTC > Session** to open **Settings**. Under **Scalar
 properties**, choose a graph and expand its property groups, or press `/`
 to search. Enter opens the editor with the current value. For a Boolean or an
-enumeration, use the left and right arrows or Space to change the choice.
+enumeration, choose a value from the list.
 Enter applies the edit after the client rechecks the current RTC value. Expand
 **Artifacts** to browse registrations and their graph and parameter.
 
-Open **RTC > Transaction** to stage scalar values and artifacts. Use the
-left and right arrows to select a graph. In the last row, choose **Select target**
+Open **RTC > Transaction** to stage scalar values and artifacts. When several
+graphs are available, click **Graph** or press Left or Right to open the
+list. In the last row, choose **Select target**
 or press `t`. Select a property or artifact target, then edit **Proposed** with
 Enter. For an artifact, select a compatible catalog entry to prepare it. To
 import a local FITS file, choose **Import FITS** or press `i` in the catalog.
@@ -287,9 +297,10 @@ control** stay on their original panel.
 ## Arrange and save layouts
 
 Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
-`F2` and press Shift+A. Choose **Auto grid**, **Two columns**, **Three
-columns**, or **Four columns**. The terminal fits the arrangement to the available
-rows and columns.
+`F2` and press Shift+A. Use `t` to choose a template, `+` to add a panel,
+and `l` to load a layout. Type in each list to filter it. Choose **Auto grid**,
+**Two columns**, **Three columns**, or **Four columns**. The terminal fits the
+arrangement to the available rows and columns.
 
 Use the arrow keys to select a slot and Space to pick up its panel. Move to
 another slot and press Space again to swap them. Press Esc to cancel a pick or

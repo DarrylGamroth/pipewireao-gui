@@ -109,25 +109,34 @@ impl App {
             .map(String::as_str)
     }
 
-    pub fn can_switch_transaction_graph(&self, forward: bool) -> bool {
-        !self.transaction_has_drafts()
+    pub fn can_switch_transaction_graph(&self) -> bool {
+        self.declared_graphs().len() > 1
+            && !self.transaction_has_drafts()
             && self.transaction_batch.is_none()
             && self.edit.is_none()
             && self.write.is_none()
-            && if forward {
-                self.transaction.graph + 1 < self.declared_graphs().len()
-            } else {
-                self.transaction.graph > 0
-            }
     }
 
-    pub fn switch_transaction_graph(&mut self, forward: bool) {
-        if self.can_switch_transaction_graph(forward) {
-            if forward {
-                self.transaction.graph += 1;
-            } else {
-                self.transaction.graph -= 1;
-            }
+    pub fn choose_transaction_graph(&mut self) {
+        if self.can_switch_transaction_graph() {
+            let choices = self
+                .declared_graphs()
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name.clone(), name.clone(), i == self.transaction.graph));
+            let picker = crate::settings::Picker::new("Graph".into(), choices);
+            self.edit = Some(Edit::TransactionGraph(Box::new(picker)));
+        }
+    }
+
+    pub(super) fn select_transaction_graph(&mut self, name: &str) {
+        if self.can_switch_transaction_graph()
+            && let Some(index) = self
+                .declared_graphs()
+                .iter()
+                .position(|graph| graph == name)
+        {
+            self.transaction.graph = index;
             self.transaction.row = 0;
             self.transaction.proposal = None;
             self.transaction.reload = true;
@@ -811,7 +820,7 @@ impl App {
 
     pub(super) fn transaction_key(&mut self, key: KeyCode, plain_press: bool) -> bool {
         match key {
-            KeyCode::Left | KeyCode::Right => self.switch_transaction_graph(key == KeyCode::Right),
+            KeyCode::Left | KeyCode::Right => self.choose_transaction_graph(),
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
                 let row = self.transaction.row;
                 self.transaction.row =

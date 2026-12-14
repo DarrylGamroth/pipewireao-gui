@@ -124,7 +124,8 @@ impl SourceMatchCriteria {
         ndarray_source_class(&self.media_class)
     }
 
-    pub(crate) fn from_node(node: &NodeSnapshot) -> Self {
+    /// Capture the source labels used to resolve a chart binding.
+    pub fn from_node(node: &NodeSnapshot) -> Self {
         Self {
             name: node.name.clone(),
             media_class: node.media_class.clone(),
@@ -132,7 +133,8 @@ impl SourceMatchCriteria {
         }
     }
 
-    pub(crate) fn matches(&self, node: &NodeSnapshot) -> bool {
+    /// Compare a live source with the persisted binding, independent of its runtime identity.
+    pub fn matches(&self, node: &NodeSnapshot) -> bool {
         node.name == self.name
             && node.media_class == self.media_class
             && node.media_name == self.media_name

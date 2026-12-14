@@ -704,7 +704,7 @@ fn transaction_reload_and_graph_navigation_keep_drafts_on_their_original_graph()
     app.poll();
     assert_properties(&peer, 2);
     app.poll();
-    click_transaction_text(&mut app, "Reload values");
+    click_screen_text(&mut app, "Reload values");
     app.poll();
     assert_properties(&peer, 4);
     app.poll();
@@ -716,9 +716,14 @@ fn transaction_reload_and_graph_navigation_keep_drafts_on_their_original_graph()
     app.key(KeyCode::Right);
     assert_eq!(app.transaction_graph(), Some(GRAPH));
     assert!(app.transaction_has_drafts());
-    click_transaction_text(&mut app, "Discard transaction");
+    click_screen_text(&mut app, "Discard transaction");
     assert!(!app.transaction_has_drafts());
     app.key(KeyCode::Right);
+    app.key(KeyCode::Down);
+    assert_eq!(app.transaction_graph(), Some(GRAPH));
+    app.key(KeyCode::Esc);
+    click_screen_text(&mut app, "Graph ▾");
+    click_screen_text(&mut app, "other");
     assert_eq!(app.transaction_graph(), Some("other"));
     app.poll();
     let read = peer.take_request().unwrap();
@@ -738,6 +743,8 @@ fn transaction_reload_and_graph_navigation_keep_drafts_on_their_original_graph()
     );
     app.poll();
     app.key(KeyCode::Left);
+    app.key(KeyCode::Home);
+    app.key(KeyCode::Enter);
     assert_eq!(app.transaction_graph(), Some(GRAPH));
     assert!(!app.transaction_has_drafts());
     assert!(peer.take_request().is_none());
@@ -776,7 +783,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
         .unwrap();
     assert!(mouse.handle(&mut app, click(*target)));
     assert!(matches!(app.edit, Some(Edit::TransactionTarget(0))));
-    click_transaction_text(&mut app, "Scalar");
+    click_screen_text(&mut app, "Scalar");
     app.key(KeyCode::Enter);
     assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text.text() == "2"));
     app.key(KeyCode::Enter);
@@ -841,7 +848,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     app.key(KeyCode::Char('u'));
     assert!(app.edit.is_none());
     expect_screen_text(&mut app, "Observed values changed");
-    click_transaction_text(&mut app, "Keep proposed values");
+    click_screen_text(&mut app, "Keep proposed values");
     assert!(!app.transaction_conflicts());
     app.key(KeyCode::Up);
     app.key(KeyCode::Enter);
@@ -2011,6 +2018,9 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
         assert!(targets.handle(&mut app, event(MouseEventKind::ScrollUp, x, row)));
         let (targets, _) = render(&mut app);
         assert!(targets.handle(&mut app, click(x, row)));
+        if app.settings_input() == Some(crate::settings::InputMode::Choices) {
+            app.key(KeyCode::Down);
+        }
         app.key(KeyCode::Enter);
 
         let (targets, rows) = render(&mut app);
@@ -2023,6 +2033,42 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
         assert!(!app.settings_open());
     }
     assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn template_picker_click_changes_the_preview_before_applying_the_layout() {
+    let mut app = App::new(None, None);
+    crate::arrange::begin(&mut app);
+    app.key(KeyCode::Char('t'));
+    click_screen_text(&mut app, "Three columns");
+    expect_screen_text(&mut app, "Template ▾  Three columns");
+    assert!(app.workspace.arrangement.current.is_none());
+    app.key(KeyCode::Enter);
+    assert_eq!(
+        app.workspace.arrangement.current.unwrap().template,
+        pipewireao_gui::workspace::arrange::Template::ThreeColumns
+    );
+}
+
+#[test]
+fn clicking_a_source_applies_it_and_clicking_outside_only_cancels() {
+    use crate::measurements::tests::measurements;
+    use crate::mirrors::tests::model_with_sources;
+    let mut app = App::new(None, None);
+    app.measurements = measurements();
+    app.graph = model_with_sources([("rms", "measurements"), ("slopes", "raw")]).0;
+    app.show_page(Page::Measurements);
+    app.key(KeyCode::Char('s'));
+    click_screen_text(&mut app, "Ndarray source");
+    expect_screen_text(&mut app, "✓ rms (configured)");
+    click_screen_text(&mut app, "[Settings]");
+    assert!(app.settings_focused());
+    assert!(!app.editing_settings());
+    click_screen_text(&mut app, "Ndarray source");
+    click_screen_text(&mut app, "slopes · raw");
+    assert!(!app.editing_settings());
+    click_screen_text(&mut app, "Ndarray source");
+    expect_screen_text(&mut app, "✓ slopes · raw");
 }
 
 fn render_screen(app: &mut App) -> (Vec<String>, crate::mouse::MouseTargets) {
@@ -2040,7 +2086,7 @@ fn render_screen(app: &mut App) -> (Vec<String>, crate::mouse::MouseTargets) {
     (lines, mouse)
 }
 
-fn click_transaction_text(app: &mut App, label: &str) {
+fn click_screen_text(app: &mut App, label: &str) {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let (lines, mouse) = render_screen(app);
     let (row, column) = lines
@@ -2313,7 +2359,7 @@ fn catalog_transaction(scenario: CatalogScenario) {
     }
     app.key(KeyCode::Char('t'));
     expect_screen_text(&mut app, "Calibration");
-    click_transaction_text(&mut app, "Artifact");
+    click_screen_text(&mut app, "Artifact");
     expect_screen_text(&mut app, "Select artifact");
     assert!(!app.can_add_transaction_proposal());
     app.key(KeyCode::Enter);
@@ -2347,13 +2393,13 @@ fn catalog_transaction(scenario: CatalogScenario) {
         return;
     }
     if import {
-        click_transaction_text(&mut app, "Import FITS");
-        click_transaction_text(&mut app, "Catalog");
+        click_screen_text(&mut app, "Import FITS");
+        click_screen_text(&mut app, "Catalog");
         assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
         app.key(KeyCode::Char('i'));
-        click_transaction_text(&mut app, "Enter path");
+        click_screen_text(&mut app, "Enter path");
         expect_screen_text(&mut app, "FITS file or directory");
-        click_transaction_text(&mut app, "Back");
+        click_screen_text(&mut app, "Back");
         app.key(KeyCode::Char('p'));
         for ch in "missing.fits".chars() {
             app.key(KeyCode::Char(ch));
@@ -2394,7 +2440,7 @@ fn catalog_transaction(scenario: CatalogScenario) {
         app.key(KeyCode::Enter);
         expect_screen_text(&mut app, "Registering FITS artifact");
     } else {
-        click_transaction_text(&mut app, "fixture-artifact");
+        click_screen_text(&mut app, "fixture-artifact");
         expect_screen_text(&mut app, "Preparing artifact");
     }
     poll_until(&mut app, |app| app.edit.is_none());
@@ -2796,8 +2842,8 @@ fn session_settings_toggle_boolean_after_background_read() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(help.contains("[←→ / Space]  Choose"));
-    assert!(!help.contains("Erase text"));
+    assert!(help.contains("[↑↓]  Choose"));
+    assert!(help.contains("Filter"));
     app.key(KeyCode::Char(' '));
     app.key(KeyCode::Esc);
     // Legacy terminals send held Enter as repeated presses. Enter alone
@@ -2808,7 +2854,7 @@ fn session_settings_toggle_boolean_after_background_read() {
         app.settings_input(),
         Some(crate::settings::InputMode::Choices)
     );
-    app.key(KeyCode::Char(' '));
+    app.key(KeyCode::Down);
     app.key(KeyCode::Enter);
     assert!(!app.editing_settings());
     assert!(app.edit.is_none());
@@ -2908,7 +2954,9 @@ fn session_settings_edit_enum_labels_and_long_strings() {
             enumeration
         );
         if enumeration {
-            app.key(KeyCode::Right);
+            for character in "prec".chars() {
+                app.key(KeyCode::Char(character));
+            }
             let mut terminal = Terminal::new(TestBackend::new(150, 32)).unwrap();
             let frame = terminal
                 .draw(|frame| {
@@ -2921,7 +2969,7 @@ fn session_settings_edit_enum_labels_and_long_strings() {
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>();
-            assert!(screen.contains("Example setting  Precise"));
+            assert!(screen.contains("Filter  prec") && screen.contains("Precise"));
         } else {
             for character in proposed.value_text().chars() {
                 app.key(KeyCode::Char(character));
@@ -2979,7 +3027,10 @@ fn session_settings_switch_and_reload_declared_graphs() {
     assert_properties(&peer, 2);
     app.poll();
     search(&mut app, "Graph");
-    app.key(KeyCode::Right);
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Down);
+    assert!(peer.take_request().is_none());
+    app.key(KeyCode::Enter);
     let request = peer.take_request().unwrap();
     assert_eq!(
         request.command,
@@ -2997,7 +3048,9 @@ fn session_settings_switch_and_reload_declared_graphs() {
     );
     app.poll();
     assert!(render(&mut app).contains("second-graph"));
-    app.key(KeyCode::Left);
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Home);
+    app.key(KeyCode::Enter);
     assert_properties(&peer, 2);
     app.poll();
     search(&mut app, "Reload values");

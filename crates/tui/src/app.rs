@@ -57,6 +57,7 @@ pub enum Edit {
     ExportLog(TextInput),
     Input(TextInput),
     Property(TransactionInput),
+    TransactionGraph(Box<crate::settings::Picker<String>>),
     TransactionTarget(usize),
     Artifact(Box<ArtifactPicker>),
     Confirm(Submission),
@@ -1555,6 +1556,21 @@ impl App {
                     key => {
                         text.key(key, 256);
                         self.edit = Some(Edit::Input(text));
+                    }
+                }
+                return false;
+            }
+            Some(Edit::TransactionGraph(mut picker)) => {
+                match key {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter if !picker.empty() => {
+                        if let Some(graph) = picker.finish() {
+                            self.select_transaction_graph(&graph);
+                        }
+                    }
+                    key => {
+                        picker.key(key);
+                        self.edit = Some(Edit::TransactionGraph(picker));
                     }
                 }
                 return false;

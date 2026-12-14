@@ -52,6 +52,12 @@ enum Field {
     ReadOnly(&'static str),
 }
 
+enum Choice {
+    Display(WfsDisplay),
+    Table(bool),
+    Scale(MapScale),
+}
+
 #[derive(Default)]
 pub struct Wfs {
     added: Option<usize>,
@@ -60,7 +66,7 @@ pub struct Wfs {
     selected: usize,
     observing: Vec<usize>,
     detectors: Vec<usize>,
-    settings: Option<Settings<&'static str, Field>>,
+    settings: Option<Settings<&'static str, Field, (), Choice>>,
 }
 
 impl Wfs {
@@ -288,30 +294,48 @@ impl Wfs {
         }
         let handled = settings.handles(key);
         if handled {
-            match settings.key(
-                key,
-                || self.setting_sections(),
-                |field| matches!(field, Field::View | Field::Scale | Field::Display),
-            ) {
-                Some(Action::Activate(row, key)) => match row.field {
-                    Field::Display => {
-                        let sensor = &mut self.sensors[self.selected];
-                        sensor.display = sensor.display.cycle(key == KeyCode::Left);
-                        self.changed = true;
+            match settings.key(key, || self.setting_sections()) {
+                Some(Action::Choose(_, choice)) => {
+                    let sensor = &mut self.sensors[self.selected];
+                    match choice {
+                        Choice::Display(mode) => sensor.display = mode,
+                        Choice::Table(table) => sensor.show_table = table,
+                        Choice::Scale(scale) => sensor.scale = scale,
                     }
-                    Field::AddView if key == KeyCode::Enter => {
+                    self.changed = true;
+                }
+                Some(Action::Activate(row)) => match row.field {
+                    Field::Display => {
+                        let current = self.sensors[self.selected].display;
+                        settings.begin_choices(
+                            row,
+                            WfsDisplay::ALL.map(|mode| {
+                                (Choice::Display(mode), mode.label().into(), mode == current)
+                            }),
+                        );
+                    }
+                    Field::AddView => {
                         self.added = self.add_view();
                         self.changed = self.added.is_some();
                     }
                     Field::View => {
-                        self.toggle_view();
-                        self.changed = true;
+                        let map = self.showing_map();
+                        settings.begin_choices(
+                            row,
+                            [
+                                (Choice::Table(false), "Map".into(), map),
+                                (Choice::Table(true), "Table".into(), !map),
+                            ],
+                        );
                     }
-                    Field::Scale => {
-                        self.sensors[self.selected].scale.toggle();
-                        self.changed = true;
-                    }
-                    Field::Selection if key == KeyCode::Enter => settings.begin_edit(row, ()),
+                    Field::Scale => settings.begin_choices(
+                        row,
+                        self.sensors[self.selected]
+                            .scale
+                            .choices()
+                            .map(|(scale, label, current)| (Choice::Scale(scale), label, current)),
+                    ),
+                    Field::Selection => settings.begin_edit(row, ()),
                     _ => {}
                 },
                 Some(Action::Apply(edit)) => {
@@ -351,7 +375,7 @@ impl Wfs {
         let mut display = Vec::new();
         if self.has_map() {
             if sensor.shwfs {
-                display.push(Setting::new(
+                display.push(Setting::choice(
                     Field::Display,
                     "Display",
                     sensor.display.label(),
@@ -359,12 +383,12 @@ impl Wfs {
                 display.push(Setting::new(Field::AddView, "Add view", "Enter"));
             }
             display.extend([
-                Setting::new(
+                Setting::choice(
                     Field::View,
                     "View",
                     if self.showing_map() { "Map" } else { "Table" },
                 ),
-                Setting::new(Field::Scale, "Map scale", sensor.scale.label()),
+                Setting::choice(Field::Scale, "Map scale", sensor.scale.label()),
             ]);
         }
         display.push(Setting::new(

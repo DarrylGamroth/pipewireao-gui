@@ -213,6 +213,7 @@ fn chart_settings_change_channels_and_return_to_the_configured_source() {
         2
     );
     choose_setting(&mut measurements, snapshot, "Ndarray source");
+    type_setting(&mut measurements, snapshot, "slopes");
     assert_eq!(
         measurements.views[0]
             .chart_settings()
@@ -226,6 +227,7 @@ fn chart_settings_change_channels_and_return_to_the_configured_source() {
     );
     choose_setting(&mut measurements, snapshot, "Reload source");
     choose_setting(&mut measurements, snapshot, "Ndarray source");
+    type_setting(&mut measurements, snapshot, "configured");
     assert!(
         measurements.views[0]
             .chart_settings()
@@ -237,6 +239,181 @@ fn chart_settings_change_channels_and_return_to_the_configured_source() {
 }
 
 #[test]
+fn source_picker_keeps_the_binding_until_a_live_choice_is_confirmed() {
+    let mut charts = measurements();
+    let (model, _) = model_with_sources([
+        ("rms", "measurements"),
+        ("slopes", "calibrated"),
+        ("slopes", "raw"),
+    ]);
+    let snapshot = model.snapshot();
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    let mut screen = |charts: &mut Measurements| -> String {
+        terminal
+            .draw(|frame| {
+                charts.draw_settings(frame, frame.area());
+            })
+            .unwrap()
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    let list = screen(&mut charts);
+    assert_eq!(list.matches("rms").count(), 1);
+    assert!(list.contains("✓ rms (configured)"));
+    assert!(list.contains("slopes · calibrated") && list.contains("slopes · raw"));
+    for key in [KeyCode::Down, KeyCode::Char('q'), KeyCode::Enter] {
+        assert!(charts.settings_key(key, snapshot));
+    }
+    assert!(screen(&mut charts).contains("No matching choices"));
+    charts.settings_key(KeyCode::Esc, snapshot);
+    assert!(charts.settings.as_ref().unwrap().input_mode().is_none());
+    assert!(
+        charts.views[0]
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .selected_source
+            .is_none()
+    );
+
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    charts.settings_key(KeyCode::End, snapshot);
+    charts.settings_key(KeyCode::Enter, &ClientSnapshot::default());
+    assert!(screen(&mut charts).contains("Source unavailable"));
+    assert!(
+        charts.views[0]
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .selected_source
+            .is_none()
+    );
+
+    // A replacement can reuse the same object ID on a registry without serials.
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    charts.settings_key(KeyCode::End, snapshot);
+    let mut reused = snapshot.clone();
+    reused.nodes[2].media_name = "unrelated".into();
+    charts.settings_key(KeyCode::Enter, &reused);
+    assert!(screen(&mut charts).contains("Source unavailable"));
+
+    choose_setting(&mut charts, snapshot, "Ndarray source");
+    type_setting(&mut charts, snapshot, "raw slopes");
+    let settings = charts.views[0].chart_settings().unwrap();
+    let selected = settings.presentation().selected_source.as_ref().unwrap();
+    assert_eq!((&*selected.name, &*selected.media_name), ("slopes", "raw"));
+}
+
+#[test]
+fn published_channels_can_be_selected_by_title_for_histories_and_axes() {
+    use pipewireao_gui::client::{
+        AdapterEvent, GraphSnapshot, NDARRAY_CHANNELS_PROPERTY, PortDirection, PortSnapshot,
+    };
+    let mut charts = measurements();
+    let (mut model, ids) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    let mut snapshot = GraphSnapshot {
+        connection_status: model.snapshot().connection_status,
+        nodes: model.snapshot().nodes.clone(),
+        ..GraphSnapshot::default()
+    };
+    let sources = ids.map(|id| {
+        NodeIdentity::with_object_serial(
+            id.connection_generation,
+            id.object_id,
+            Some(100 + id.object_id),
+        )
+    });
+    for (node, id) in snapshot.nodes.iter_mut().zip(sources) {
+        node.identity = Some(id);
+        snapshot.ports.push(PortSnapshot {
+            id: 100 + id.object_id,
+            object_serial: Some(200 + id.object_id),
+            node_id: id.object_id,
+            name: "values".into(),
+            direction: PortDirection::Output,
+        });
+        std::sync::Arc::make_mut(&mut node.info_properties).insert(
+            NDARRAY_CHANNELS_PROPERTY.into(),
+            serde_json::json!({"version":1,"outputs":[{
+            "port":"values","schema":SCHEMA,"element_type":18,"layout":1,"shape":[3],
+            "channels":[
+                {"name":"first","index":0,"title":"First","units":"nm"},
+                {"name":"second","index":1,"title":"Second","units":"nm"},
+                {"name":"third","index":2,"title":"Third","units":"nm"}
+            ]}]})
+            .to_string(),
+        );
+    }
+    model.reduce_event(AdapterEvent::Graph {
+        generation: ids[0].connection_generation,
+        revision: 2,
+        snapshot,
+    });
+    observe(&mut charts, &mut model);
+    for source in sources {
+        sample(&mut model, source, 1, &[2., 5., 7.]);
+    }
+    let snapshot = model.snapshot();
+    charts.ingest(snapshot, &[0, 1]);
+    for (panel, label) in [(0, "Channel 1"), (1, "X channel")] {
+        charts.select(panel);
+        choose_setting(&mut charts, snapshot, label);
+        assert_eq!(
+            charts.settings.as_ref().unwrap().input_mode(),
+            Some(crate::settings::InputMode::Choices),
+            "{label}"
+        );
+        type_setting(&mut charts, snapshot, "Third");
+        let settings = charts.views[panel].chart_settings().unwrap();
+        assert_eq!(settings.channels()[0].title, "Third");
+        assert_eq!(settings.channels()[1].title, "Second");
+        if panel == 1 {
+            let axes = settings.axes().unwrap();
+            assert_eq!((axes.x_index, axes.y_index), (2, 1));
+        }
+    }
+}
+
+#[test]
+fn configured_axes_offer_only_distinct_channel_indices() {
+    let document = parse_and_validate(
+        r#"
+schema_version: 11
+view:
+  - id: slopes
+    kind: time_series
+    title: Slopes
+    expected_schema: test-measurements/1
+    source: { node_name: slopes, media_name: measurements }
+    channels: [{index: 0, title: Tip}, {index: 1, title: Tilt}, {index: 2, title: Focus}]
+    units: nm
+    xy_axes: {x_index: 0, y_index: 1, x_axis_title: X, y_axis_title: Y, x_units: nm, y_units: nm}
+"#,
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    let mut charts = Measurements::new(Some(&document));
+    let snapshot = ClientSnapshot::default();
+    choose_setting(&mut charts, &snapshot, "X channel");
+    type_setting(&mut charts, &snapshot, "Tilt");
+    assert!(charts.settings.as_ref().unwrap().entering_text());
+    charts.settings_key(KeyCode::Esc, &snapshot);
+    for (label, value) in [("X channel", "Focus"), ("Y channel", "Tip")] {
+        choose_setting(&mut charts, &snapshot, label);
+        type_setting(&mut charts, &snapshot, value);
+    }
+    let settings = charts.views[0].chart_settings().unwrap();
+    let axes = settings.axes().unwrap();
+    assert_eq!((axes.x_index, axes.y_index), (2, 0));
+    assert_eq!((&*axes.x_axis_title, &*axes.y_axis_title), ("Focus", "Tip"));
+}
+
+#[test]
 fn xy_settings_rebind_raw_axes_and_restore_the_configured_source() {
     let mut charts = measurements();
     charts.select(1);
@@ -244,6 +421,7 @@ fn xy_settings_rebind_raw_axes_and_restore_the_configured_source() {
     let snapshot = model.snapshot();
 
     choose_setting(&mut charts, snapshot, "Ndarray source");
+    type_setting(&mut charts, snapshot, "rms");
     choose_setting(&mut charts, snapshot, "Y source index");
     type_setting(&mut charts, snapshot, "2");
     choose_setting(&mut charts, snapshot, "X source index");
@@ -261,6 +439,7 @@ fn xy_settings_rebind_raw_axes_and_restore_the_configured_source() {
     );
 
     choose_setting(&mut charts, snapshot, "Ndarray source");
+    type_setting(&mut charts, snapshot, "configured");
     let settings = charts.views[1].chart_settings().unwrap();
     let axes = settings.axes().unwrap();
     assert_eq!((axes.x_index, axes.y_index), (0, 1));
@@ -918,6 +1097,7 @@ fn chart_copies_observe_once_retain_distinct_windows_and_rebind_together() {
     assert!(plots.chart(0).measurement_plot().is_none());
     assert!(plots.chart(copy).measurement_plot().is_some());
     choose_setting(&mut plots, model.snapshot(), "Ndarray source");
+    type_setting(&mut plots, model.snapshot(), "slopes");
     for index in [0, copy] {
         assert!(plots.chart(index).measurement_plot().is_none());
         assert_eq!(

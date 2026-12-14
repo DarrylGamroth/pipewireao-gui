@@ -16,13 +16,17 @@ use crate::{
 pub(super) fn draw(
     frame: &mut Frame<'_>,
     area: Rect,
-    app: &App,
+    app: &mut App,
     mouse: &mut MouseTargets,
     block: Block<'_>,
 ) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {
+        return;
+    }
+    if let Some(Edit::TransactionGraph(picker)) = &mut app.edit {
+        picker.draw(frame, inner);
         return;
     }
     if let Some(Edit::Artifact(picker)) = &app.edit {
@@ -45,26 +49,16 @@ pub(super) fn draw(
         Constraint::Length(1),
     ])
     .areas(inner);
-    let [choices, name] =
-        Layout::horizontal([Constraint::Length(9), Constraint::Fill(1)]).areas(graph_row);
-    draw_actions(
-        frame,
-        choices,
-        mouse,
-        [
-            (
-                "<",
-                Button::TransactionGraph(false),
-                app.can_switch_transaction_graph(false),
-            ),
-            (
-                ">",
-                Button::TransactionGraph(true),
-                app.can_switch_transaction_graph(true),
-            ),
-        ],
+    let label = if app.can_switch_transaction_graph() {
+        mouse.buttons.push((graph_row, Button::TransactionGraph));
+        "Graph ▾".cyan()
+    } else {
+        "Graph".dim()
+    };
+    frame.render_widget(
+        Line::from(vec![label, format!("  {graph}").into()]),
+        graph_row,
     );
-    frame.render_widget(Line::raw(format!("Graph  {graph}")), name);
 
     let rows = app.transaction_rows();
     draw_transaction_table(frame, table, app, &rows, mouse);

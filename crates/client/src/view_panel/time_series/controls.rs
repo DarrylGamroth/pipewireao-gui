@@ -74,6 +74,25 @@ impl ChartSettings<'_> {
         &self.spec.source
     }
 
+    /// The authored binding is always available, including while disconnected.
+    pub fn source_choices<'a>(
+        configured: &'a SourceBinding,
+        snapshot: &'a ClientSnapshot,
+    ) -> impl Iterator<Item = (Option<&'a NodeSnapshot>, String)> {
+        std::iter::once((None, format!("{} (configured)", configured.node_name))).chain(
+            snapshot
+                .nodes
+                .iter()
+                .filter(move |node| {
+                    node.is_ndarray_source()
+                        && node.identity.is_some()
+                        && (node.name != configured.node_name
+                            || node.media_name != configured.media_name)
+                })
+                .map(|node| (Some(node), format!("{} · {}", node.name, node.media_name))),
+        )
+    }
+
     pub fn select_source(&mut self, node: Option<&NodeSnapshot>, snapshot: &ClientSnapshot) {
         if self.spec.is_spectrum() {
             return;

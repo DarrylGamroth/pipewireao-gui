@@ -18,7 +18,7 @@ pub enum Button {
     Disconnect,
     Loop(usize, LoopIntent),
     Session(SessionControl),
-    TransactionGraph(bool),
+    TransactionGraph,
     EditTransactionRow(usize),
     ChooseTransactionTarget,
     ArtifactKey(KeyCode),
@@ -113,9 +113,6 @@ impl MouseTargets {
     }
 
     pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
-        if app.workspace.arrangement.editing() {
-            return false;
-        }
         let position = Position::new(event.column, event.row);
         let step = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
@@ -131,10 +128,32 @@ impl MouseTargets {
         if app.shortcut_help.is_some() {
             return false;
         }
+        if app.workspace.arrangement.editing() {
+            let Some(picker) = &mut app.workspace.arrangement.picker else {
+                return false;
+            };
+            if let Some(key) = picker.mouse(position, step) {
+                app.key(key);
+            }
+            return true;
+        }
+        if let Some(Edit::TransactionGraph(picker)) = &mut app.edit {
+            if let Some(key) = picker.mouse(position, step) {
+                app.key(key);
+            }
+            return true;
+        }
         if app.edit.is_some() {
             return self.handle_transaction_picker(app, position, step);
         }
-        if app.editing_settings() {
+        let choosing = app.settings_input() == Some(crate::settings::InputMode::Choices);
+        if choosing && !self.settings.contains(position) {
+            if step.is_none() {
+                app.key(KeyCode::Esc);
+            }
+            return true;
+        }
+        if app.editing_settings() && !choosing {
             return false;
         }
         if step.is_none() && self.workspace_arrange.contains(position) {
@@ -179,7 +198,7 @@ impl MouseTargets {
                 Button::Disconnect => app.disconnect(),
                 Button::Loop(row, intent) => app.act_on_loop(*row, intent),
                 Button::Session(control) => app.session_control(*control),
-                Button::TransactionGraph(forward) => app.switch_transaction_graph(*forward),
+                Button::TransactionGraph => app.choose_transaction_graph(),
                 Button::EditTransactionRow(index) => {
                     app.transaction.row = *index;
                     app.begin_transaction_edit();
@@ -224,7 +243,7 @@ impl MouseTargets {
                 app.key(if forward { KeyCode::Down } else { KeyCode::Up });
                 return true;
             }
-            return match app.page {
+            let activate = match app.page {
                 Page::Sessions => app.click_session_settings(position),
                 Page::Mirrors => app
                     .mirrors
@@ -239,6 +258,10 @@ impl MouseTargets {
                 Page::Wfs => app.wfs.click_settings(position),
                 _ => false,
             };
+            if activate {
+                app.key(KeyCode::Enter);
+            }
+            return true;
         }
         if let Some(&area) = self.wfs_maps.iter().find(|area| area.contains(position)) {
             if let Some(forward) = step {

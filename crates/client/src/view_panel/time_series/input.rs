@@ -182,15 +182,17 @@ impl TimeSeriesPanel {
         let mut restore_configured = false;
         Section::new("Source").keywords("Ndarray source Observation Reload source").default_open(true).show(ui, |ui| {
             show_settings_grid(ui, ("series-source-grid", &spec.id), |ui| {
-                ui.label("Ndarray source");
+                let source_label = ui.label("Ndarray source");
                 egui::ComboBox::from_id_salt(("series-source", &spec.id))
                     .selected_text(selection.as_ref().map_or(spec.source.node_name.as_str(), |source| &source.name))
                     .truncate().show_ui(ui, |ui| {
-                        restore_configured = ui.selectable_value(&mut selection, None, format!("{} (configured)", spec.source.node_name)).clicked();
-                        for node in snapshot.nodes.iter().filter(|node| node.is_ndarray_source() && node.identity.is_some() && (node.name != spec.source.node_name || node.media_name != spec.source.media_name)) {
-                            ui.selectable_value(&mut selection, Some(SourceMatchCriteria::from_node(node)), format!("{} · {}", node.name, node.media_name));
+                        for (node, label) in ChartSettings::source_choices(&spec.source, snapshot) {
+                            let value = node.map(SourceMatchCriteria::from_node);
+                            if ui.selectable_value(&mut selection, value, label).clicked() {
+                                restore_configured = node.is_none();
+                            }
                         }
-                    });
+                    }).response.labelled_by(source_label.id);
                 ui.end_row();
                 if self.presentation.selected_source.is_some() || self.channels_changed {
                     ui.label("Observation");

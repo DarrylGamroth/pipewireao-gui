@@ -521,7 +521,7 @@ fn terminal_displays_metre_opd_mirror_in_metric_units_and_edits_in_native_metres
             assert!(rendered.contains(&label), "missing {label}");
         }
         mirrors.toggle_settings();
-        use_setting(&mut mirrors, "Range");
+        choose_option(&mut mirrors, "Range", "Custom");
         use_setting(&mut mirrors, &format!("Display limit ({units})"));
         setting_keys(
             &mut mirrors,
@@ -561,7 +561,7 @@ fn terminal_editable_mirror_limit_preserves_native_value() {
     );
     apply_intents(&mut mirrors, &mut model, true);
     mirrors.toggle_settings();
-    use_setting(&mut mirrors, "Range");
+    choose_option(&mut mirrors, "Range", "Custom");
     assert_eq!(
         mirrors.display(0).presentation.symmetric_limit,
         Some(native_limit)
@@ -586,6 +586,15 @@ fn setting_keys(mirrors: &mut Mirrors, keys: impl IntoIterator<Item = crossterm:
     for key in keys {
         settings.key(key, view, &rtc, false, display);
     }
+}
+
+fn choose_option(mirrors: &mut Mirrors, label: &str, value: &str) {
+    use crossterm::event::KeyCode;
+    use_setting(mirrors, label);
+    setting_keys(
+        mirrors,
+        value.chars().map(KeyCode::Char).chain([KeyCode::Enter]),
+    );
 }
 
 fn use_setting(mirrors: &mut Mirrors, label: &str) {
@@ -702,7 +711,7 @@ fn display_filters_affect_only_the_focused_map() {
 }
 
 #[test]
-fn colour_range_cycles_and_keeps_the_custom_display_limit() {
+fn choosing_a_colour_range_preserves_the_custom_display_limit() {
     use crossterm::event::KeyCode;
     use pipewireao_gui::{
         schemas::PDM_ENGINEERING_OFFSET_V1, view_panel::DeformableMirrorColourRange as Range,
@@ -723,7 +732,7 @@ fn colour_range_cycles_and_keeps_the_custom_display_limit() {
     };
     assert_eq!(range(&mirrors), Range::MirrorLimits);
     assert_eq!(limit(&mirrors), 1.0);
-    use_setting(&mut mirrors, "Range");
+    choose_option(&mut mirrors, "Range", "Custom");
     assert_eq!(range(&mirrors), Range::Custom);
     let seeded = limit(&mirrors);
     use_setting(&mut mirrors, "Display limit");
@@ -735,11 +744,11 @@ fn colour_range_cycles_and_keeps_the_custom_display_limit() {
         [KeyCode::Backspace, KeyCode::Char('3'), KeyCode::Enter],
     );
     assert_eq!(limit(&mirrors), 3.0);
-    use_setting(&mut mirrors, "Range");
+    choose_option(&mut mirrors, "Range", "Auto");
     assert_eq!(range(&mirrors), Range::Auto);
-    use_setting(&mut mirrors, "Range");
+    choose_option(&mut mirrors, "Range", "Mirror limits");
     assert_eq!(range(&mirrors), Range::MirrorLimits);
-    use_setting(&mut mirrors, "Range");
+    choose_option(&mut mirrors, "Range", "Custom");
     assert_eq!(limit(&mirrors), 3.0);
     assert!(!mirrors.views[0].dm_control_needs_update());
 }
@@ -840,7 +849,7 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
     assert_eq!(app.mirrors.actuator(app.mirrors.selected()), 2);
 
     app.mirrors.toggle_settings();
-    use_setting(&mut app.mirrors, "Map scale");
+    choose_option(&mut app.mirrors, "Map scale", "Fit");
     app.mirrors.close_settings();
     terminal
         .draw(|frame| mouse = crate::view::draw(frame, &mut app))

@@ -291,6 +291,8 @@ fn settings_search_edits_selection_and_switches_the_map_scale() {
     wfs.settings_key(KeyCode::Enter);
     assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(1));
     edit(&mut wfs, "Map scale");
+    wfs.settings_key(KeyCode::Down);
+    wfs.settings_key(KeyCode::Enter);
     assert_eq!(wfs.sensors[0].scale.label(), "1×");
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
     let mut mouse = MouseTargets::default();
@@ -572,12 +574,18 @@ fn added_shwfs_views_keep_their_identity_and_settings_on_reload() {
     assert_eq!(wfs.sensors[added].display, WfsDisplay::Flux);
     wfs.select_sensor(added);
     find(&mut wfs, "Display");
-    assert!(wfs.settings_key(KeyCode::Left));
+    for key in [KeyCode::Enter, KeyCode::Home, KeyCode::Enter] {
+        assert!(wfs.settings_key(key));
+    }
     assert_eq!(wfs.sensors[added].display, WfsDisplay::Detector);
-    assert!(wfs.settings_key(KeyCode::Left));
+    for key in [KeyCode::Enter, KeyCode::End, KeyCode::Enter] {
+        assert!(wfs.settings_key(key));
+    }
     assert_eq!(wfs.sensors[added].display, WfsDisplay::Slopes);
     assert_eq!(wfs.sensors[0].display, WfsDisplay::Detector);
-    assert!(wfs.settings_key(KeyCode::Right));
+    for key in [KeyCode::Enter, KeyCode::Home, KeyCode::Enter] {
+        assert!(wfs.settings_key(key));
+    }
     assert_eq!(wfs.sensors[added].display, WfsDisplay::Detector);
     wfs.sensors[added].scale = MapScale::Compact;
     wfs.select_row(1);

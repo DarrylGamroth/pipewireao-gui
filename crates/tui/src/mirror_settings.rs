@@ -105,15 +105,7 @@ impl MapSettings {
         Ok(())
     }
 
-    fn cycle_range(&mut self, view: &ViewPanel, shape_control: bool, forward: bool) {
-        let mirror_limit = view.dm_mirror_limit(self.presentation.values);
-        let range = match (self.range(mirror_limit), forward) {
-            (ColourRange::Auto, true) | (ColourRange::Custom, false) if mirror_limit.is_some() => {
-                ColourRange::MirrorLimits
-            }
-            (ColourRange::Auto, _) | (ColourRange::MirrorLimits, true) => ColourRange::Custom,
-            _ => ColourRange::Auto,
-        };
+    fn set_range(&mut self, view: &ViewPanel, shape_control: bool, range: ColourRange) {
         self.presentation.use_mirror_limits = range == ColourRange::MirrorLimits;
         self.presentation.symmetric_limit = if range == ColourRange::Custom {
             let limit = self.custom_limit.unwrap_or_else(|| {
@@ -141,8 +133,13 @@ enum EditToken {
     },
 }
 
+enum Choice {
+    Scale(MapScale),
+    Range(ColourRange),
+}
+
 pub struct Settings {
-    renderer: crate::settings::Settings<Group, Field, EditToken>,
+    renderer: crate::settings::Settings<Group, Field, EditToken, Choice>,
     shape_control: bool,
     initialized_bases: bool,
 }
@@ -225,12 +222,12 @@ impl Settings {
                     "Correction roles",
                     map.presentation.show_correction_roles,
                 ),
-                Row::new(Field::MapScale, "Map scale", map.scale.label()),
+                Row::choice(Field::MapScale, "Map scale", map.scale.label()),
             ],
         ));
         let mirror_limit = view.dm_mirror_limit(map.presentation.values);
         let range = map.range(mirror_limit);
-        let mut scale = vec![Row::new(Field::Range, "Range", range.label())];
+        let mut scale = vec![Row::choice(Field::Range, "Range", range.label())];
         if let Some(limit) = match range {
             ColourRange::Auto => None,
             ColourRange::MirrorLimits => mirror_limit,
@@ -300,16 +297,39 @@ impl Settings {
         map: &mut MapSettings,
     ) {
         let shape_control = self.shape_control;
-        match self.renderer.key(
-            key,
-            || Self::sections(shape_control, view, map),
-            |field| matches!(field, Field::MapScale | Field::Range),
-        ) {
-            Some(Action::Activate(row, _)) if row.field == Field::MapScale => map.scale.toggle(),
-            Some(Action::Activate(row, key)) if row.field == Field::Range => {
-                map.cycle_range(view, shape_control, key != KeyCode::Left);
+        match self
+            .renderer
+            .key(key, || Self::sections(shape_control, view, map))
+        {
+            Some(Action::Choose(_, Choice::Scale(scale))) => map.scale = scale,
+            Some(Action::Choose(_, Choice::Range(range))) => {
+                map.set_range(view, shape_control, range)
             }
-            Some(Action::Activate(mut row, KeyCode::Enter)) => {
+            Some(Action::Activate(row)) if row.field == Field::MapScale => {
+                self.renderer.begin_choices(
+                    row,
+                    map.scale
+                        .choices()
+                        .map(|(scale, label, current)| (Choice::Scale(scale), label, current)),
+                );
+            }
+            Some(Action::Activate(row)) if row.field == Field::Range => {
+                let limit = view.dm_mirror_limit(map.presentation.values);
+                let current = map.range(limit);
+                let ranges = [
+                    ColourRange::Auto,
+                    ColourRange::MirrorLimits,
+                    ColourRange::Custom,
+                ];
+                self.renderer.begin_choices(
+                    row,
+                    ranges
+                        .into_iter()
+                        .filter(|r| *r != ColourRange::MirrorLimits || limit.is_some())
+                        .map(|r| (Choice::Range(r), r.label().into(), r == current)),
+                );
+            }
+            Some(Action::Activate(mut row)) => {
                 let token = match row.field {
                     Field::Roles => {
                         map.presentation.show_correction_roles ^= true;

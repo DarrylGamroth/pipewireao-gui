@@ -395,6 +395,47 @@ fn view_ingests_without_paint_requests_ordinary_observation_and_renders_all_cont
 }
 
 #[test]
+fn chart_source_combobox_switches_and_restores_the_configured_binding() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let spec = spec();
+    let mut current = snapshot(frame(1, 1, 1));
+    current.nodes.push(NodeSnapshot {
+        identity: Some(NodeIdentity::new(ConnectionGeneration(1), 2)),
+        name: "slopes".into(),
+        media_name: "calibrated".into(),
+        media_class: "Data/Source".into(),
+        ..Default::default()
+    });
+    let panel = TimeSeriesPanel::new(&spec);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(720., 360.))
+        .build_ui_state(
+            |ui, panel: &mut TimeSeriesPanel| panel.source_settings(ui, &spec, &current),
+            panel,
+        );
+    for (option, expected) in [
+        ("slopes · calibrated", Some("slopes")),
+        ("measurement-owner (configured)", None),
+    ] {
+        harness
+            .get_by_role_and_label(egui::Role::ComboBox, "Ndarray source")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label(option).click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .state()
+                .presentation()
+                .selected_source
+                .as_ref()
+                .map(|s| s.name.as_str()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn background_history_requires_explicit_saved_opt_in_for_both_chart_modes() {
     use egui_kittest::{Harness, kittest::Queryable as _};
 

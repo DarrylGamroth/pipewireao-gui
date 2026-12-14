@@ -1,6 +1,7 @@
 //! Local presentation preferences. Arrangement never submits an RTC command.
 use crate::{
     app::{App, Page},
+    settings::Picker,
     text_input::TextInput,
     workspace::{layout_catalog, reconcile_arrangement},
 };
@@ -12,7 +13,7 @@ use pipewireao_gui_native::layout_store;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Style, Stylize},
+    style::Style,
     text::Line,
     widgets::{Block, Clear, Paragraph},
 };
@@ -27,16 +28,16 @@ pub struct Arrangement {
     saved: SavedLayouts,
     path: Option<PathBuf>,
     editor: Option<Arrange>,
-    catalog_cursor: usize,
-    loading: Option<LayoutPicker>,
+    pub picker: Option<Picker<LayoutChoice>>,
     preview_columns: usize,
     name: Option<TextInput>,
     message: String,
 }
 
-struct LayoutPicker {
-    selected: usize,
-    choices: Vec<(String, PanelLayout)>,
+pub enum LayoutChoice {
+    Load(PanelLayout),
+    Template(Template),
+    Add(LayoutPanel),
 }
 
 impl Arrangement {
@@ -51,12 +52,8 @@ impl Arrangement {
         if self.naming() {
             return vec![("Enter", "Save named layout"), ("Esc", "Cancel name")];
         }
-        if self.loading.is_some() {
-            return vec![
-                ("↑↓", "Choose layout"),
-                ("Enter", "Load into preview"),
-                ("Esc", "Return to Arrange"),
-            ];
+        if self.picker.is_some() {
+            return crate::settings::PICKER_SHORTCUTS.to_vec();
         }
         let picked = self
             .editor
@@ -74,8 +71,7 @@ impl Arrangement {
                 },
             ),
             ("Enter", "Apply layout"),
-            ("t", "Cycle template"),
-            ("j / k", "Choose available panel"),
+            ("t", "Choose template"),
             ("+", "Add available panel"),
             ("- / Del", "Remove selected panel"),
             ("s", "Save named layout"),
@@ -221,25 +217,33 @@ pub fn begin(app: &mut App) {
 pub fn key(app: &mut App, key: KeyCode) {
     let catalog = layout_catalog(app);
     let state = &mut app.workspace.arrangement;
-    if let Some(mut picker) = state.loading.take() {
+    if let Some(mut picker) = state.picker.take() {
         match key {
-            KeyCode::Esc => return,
-            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
-            KeyCode::Down => picker.selected = (picker.selected + 1).min(picker.choices.len() - 1),
-            KeyCode::Enter => {
-                let (_, mut layout) = picker.choices.swap_remove(picker.selected);
-                let original = layout.panels.len();
-                layout.retain_available(|id| catalog.iter().any(|(key, _, _)| key == id));
-                state.message = format!(
-                    "Loaded into preview; {} unavailable panels skipped. Enter applies",
-                    original - layout.panels.len()
-                );
-                state.editor.as_mut().unwrap().set_layout(layout);
-                return;
+            KeyCode::Esc => {}
+            KeyCode::Enter if !picker.empty() => {
+                let editor = state.editor.as_mut().unwrap();
+                let available = |id: &LayoutPanel| catalog.iter().any(|(key, _, _)| key == id);
+                match picker.finish() {
+                    Some(LayoutChoice::Load(mut layout)) => {
+                        let original = layout.panels.len();
+                        layout.retain_available(available);
+                        state.message = format!(
+                            "Loaded into preview. {} unavailable panels skipped. Enter applies",
+                            original - layout.panels.len()
+                        );
+                        editor.set_layout(layout);
+                    }
+                    Some(LayoutChoice::Template(template)) => editor.set_template(template),
+                    Some(LayoutChoice::Add(panel)) if available(&panel) => editor.add(panel),
+                    Some(LayoutChoice::Add(_)) => state.message = "Panel unavailable".into(),
+                    None => {}
+                }
             }
-            _ => {}
+            key => {
+                picker.key(key);
+                state.picker = Some(picker);
+            }
         }
-        state.loading = Some(picker);
         return;
     }
     if let Some(mut input) = state.name.take() {
@@ -303,19 +307,24 @@ pub fn key(app: &mut App, key: KeyCode) {
             }
         }
         KeyCode::Char('t') => {
-            let next = Template::GRIDS
-                .iter()
-                .position(|template| *template == editor.draft().template)
-                .map_or(0, |index| (index + 1) % Template::GRIDS.len());
-            editor.set_template(Template::GRIDS[next]);
+            let current = editor.draft().template;
+            state.picker = Some(Picker::new(
+                "Template".into(),
+                Template::GRIDS
+                    .into_iter()
+                    .map(|t| (LayoutChoice::Template(t), t.label().into(), t == current)),
+            ));
         }
-        KeyCode::Char('j') => {
-            state.catalog_cursor = (state.catalog_cursor + 1).min(catalog.len().saturating_sub(1))
-        }
-        KeyCode::Char('k') => state.catalog_cursor = state.catalog_cursor.saturating_sub(1),
         KeyCode::Char('+') => {
-            if let Some((id, _, _)) = catalog.get(state.catalog_cursor) {
-                editor.add(id.clone());
+            let available = catalog
+                .into_iter()
+                .filter(|(id, _, _)| !editor.draft().panels.contains(id))
+                .map(|(id, _, title)| (LayoutChoice::Add(id), title, false));
+            let picker = Picker::new("Add panel".into(), available);
+            if picker.empty() {
+                state.message = "All available panels are already in this layout".into();
+            } else {
+                state.picker = Some(picker);
             }
         }
         KeyCode::Delete | KeyCode::Char('-') => editor.remove(),
@@ -351,10 +360,12 @@ pub fn key(app: &mut App, key: KeyCode) {
             if choices.is_empty() {
                 state.message = "No layouts available".into();
             } else {
-                state.loading = Some(LayoutPicker {
-                    selected: 0,
-                    choices,
-                });
+                state.picker = Some(Picker::new(
+                    "Load layout".into(),
+                    choices
+                        .into_iter()
+                        .map(|(label, layout)| (LayoutChoice::Load(layout), label, false)),
+                ));
             }
         }
         KeyCode::Char('r') => {
@@ -378,6 +389,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     };
     let area = frame.area();
     frame.render_widget(Clear, area);
+    if let Some(picker) = &mut state.picker {
+        let [choices, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+        picker.draw(frame, choices);
+        crate::view::draw_footer(frame, footer, app);
+        return;
+    }
     let block = Block::bordered().title("Arrange layout… · local workspace");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -391,7 +409,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::raw(format!(
-                "[t] Template · {}",
+                "[t] Template ▾  {}",
                 editor.draft().template.label()
             )),
             Line::raw("[↑↓←→] Slot  [Space] Pick/place  [F1] Help"),
@@ -456,45 +474,16 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
             area,
         );
     }
-    let available = catalog
-        .get(state.catalog_cursor)
-        .map(|(_, _, title)| title.as_str())
-        .unwrap_or("None");
     frame.render_widget(
         Paragraph::new(vec![
-            Line::raw(format!("[j/k] Panel · {available}")),
-            Line::raw("[+] Add  [-/Del] Remove  [s] Save  [l] Load"),
+            Line::raw("[+] Add panel ▾  [-/Del] Remove"),
+            Line::raw("[s] Save  [l] Load layout ▾"),
             Line::raw("[Enter] Apply  [Esc] Cancel  [r] Automatic"),
             Line::raw(state.message.as_str()),
         ]),
         controls,
     );
-    if let Some(picker) = &state.loading {
-        let selected = picker.selected;
-        let lines: Vec<_> = picker
-            .choices
-            .iter()
-            .map(|(name, _)| name)
-            .enumerate()
-            .map(|(index, name)| {
-                let line = Line::raw(format!(
-                    "{} {name}",
-                    if index == selected { "▶" } else { " " }
-                ));
-                if index == selected {
-                    line.light_blue()
-                } else {
-                    line
-                }
-            })
-            .collect();
-        frame.render_widget(
-            Paragraph::new(lines)
-                .scroll((selected.saturating_sub(1) as u16, 0))
-                .block(Block::bordered().title("Load layout · [F1] Help · [Esc] Back")),
-            inner,
-        );
-    } else if let Some(input) = &state.name {
+    if let Some(input) = &state.name {
         input.draw(frame, names, "Save named layout: ", Style::new());
     } else if let Some(source) = offscreen_source {
         frame.render_widget(source, names);
@@ -612,7 +601,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Preset · Observing"));
-        assert!(screen.contains("▶ Saved · Observing"));
+        assert!(screen.contains("Saved · Observing"));
         key(&mut app, KeyCode::Enter);
         assert_eq!(
             app.workspace.arrangement.editor.as_ref().unwrap().draft(),
@@ -640,6 +629,33 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.workspace.arrangement.current.as_ref(), Some(&preset));
         assert_eq!(app.workspace.arrangement.saved.named["Observing"], saved);
+    }
+
+    #[test]
+    fn arrange_filters_available_panels_without_touching_the_active_layout() {
+        let mut app = App::new(None, None);
+        begin(&mut app);
+        let draft = |app: &App| {
+            app.workspace
+                .arrangement
+                .editor
+                .as_ref()
+                .unwrap()
+                .draft()
+                .clone()
+        };
+        let original = draft(&app);
+        for key in "+graph".chars().map(KeyCode::Char) {
+            app.key(key);
+        }
+        assert_eq!(draft(&app), original);
+        app.key(KeyCode::Enter);
+        assert!(draft(&app).panels.contains(&LayoutPanel::Tab(
+            pipewireao_gui::workspace::PanelTab::Graph
+        )));
+        assert_eq!(draft(&app).panels.len(), original.panels.len() + 1);
+        app.key(KeyCode::Esc);
+        assert!(app.workspace.arrangement.current.is_none());
     }
 
     #[test]
@@ -685,6 +701,8 @@ mod tests {
         assert!(!path.exists());
         begin(&mut app);
         key(&mut app, KeyCode::Char('t'));
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Char('s'));
         key(&mut app, KeyCode::Char('A'));
         key(&mut app, KeyCode::Enter);
@@ -744,6 +762,8 @@ mod tests {
         assert!(app.workspace.focused);
         app.key(KeyCode::Char('A'));
         app.key(KeyCode::Char('t'));
+        assert!(screen(&mut app).contains("Three columns"));
+        app.key(KeyCode::Esc);
         assert!(screen(&mut app).contains("[F1] Help"));
         let draft = |app: &App| {
             app.workspace

@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    client::ClientSnapshot,
+    client::{ClientSnapshot, NodeIdentity, SourceMatchCriteria},
     operator_view::TimeSeriesChannel,
     view_panel::{ChartSetting, ChartSettings, SpectrumSettings},
 };
@@ -107,7 +107,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             ),
         ];
     }
-    let mut input = vec![Row::new(
+    let mut input = vec![Row::choice(
         Field::Source,
         "Ndarray source",
         presentation
@@ -142,7 +142,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
                         .channels()
                         .iter()
                         .find(|channel| channel.index == index);
-                    axes_rows.push(Row::new(
+                    axes_rows.push(Row::choice(
                         Field::AxisChannel(axis),
                         format!("{label} channel"),
                         channel.map_or("Unavailable", |channel| channel.title.as_str()),
@@ -281,7 +281,7 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
             visible,
         ));
         if named {
-            rows.push(Row::new(
+            rows.push(Row::choice(
                 Field::ChannelName(index),
                 format!("Channel {number}"),
                 &channel.title,
@@ -319,7 +319,16 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
     rows
 }
 
-pub struct Settings(crate::settings::Settings<&'static str, Field, f64>, String);
+enum Choice {
+    Source(Option<(NodeIdentity, SourceMatchCriteria)>),
+    Axis(usize),
+    Named(String),
+}
+
+pub struct Settings(
+    crate::settings::Settings<&'static str, Field, f64, Choice>,
+    String,
+);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -363,25 +372,17 @@ impl Settings {
         snapshot: &ClientSnapshot,
         view_id: &str,
     ) {
-        match self.0.key(
-            key,
-            || sections(settings, view_id),
-            |field| {
-                matches!(
-                    field,
-                    Field::Source | Field::AxisChannel(_) | Field::ChannelName(_)
-                )
-            },
-        ) {
-            Some(Action::Activate(row, key)) => match row.field {
-                Field::Source | Field::AxisChannel(_) | Field::ChannelName(_) => {
-                    if let Err(error) =
-                        change_choice(settings, snapshot, row.field, key != KeyCode::Left)
-                    {
-                        self.0.show_error(error);
-                    }
+        match self.0.key(key, || sections(settings, view_id)) {
+            Some(Action::Choose(field, choice)) => {
+                if let Err(error) = apply_choice(settings, snapshot, field, choice) {
+                    self.0.show_error(error);
                 }
-                _ if key != KeyCode::Enter => {}
+            }
+            Some(Action::Activate(row)) => match row.field {
+                Field::Source | Field::AxisChannel(_) | Field::ChannelName(_) => {
+                    let entries = choices(settings, snapshot, row.field);
+                    self.0.begin_choices(row, entries);
+                }
                 Field::SpectrumToggle(index) => {
                     if let Some(options) = settings.spectrum_settings() {
                         let value = SpectrumSettings::TOGGLES[index].1(options);
@@ -444,114 +445,129 @@ impl Settings {
     }
 }
 
-fn next(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
-    (count > 0).then(|| {
-        current.map_or(if forward { 0 } else { count - 1 }, |index| {
-            (index + if forward { 1 } else { count - 1 }) % count
-        })
-    })
-}
-
-fn change_choice(
-    settings: &mut ChartSettings<'_>,
+fn choices(
+    settings: &ChartSettings<'_>,
     snapshot: &ClientSnapshot,
     field: Field,
-    forward: bool,
-) -> Result<(), String> {
+) -> Vec<(Choice, String, bool)> {
+    let presentation = settings.presentation();
     match field {
-        Field::Source => {
-            let configured = settings.configured_source();
-            let mut sources = vec![None];
-            sources.extend(
-                snapshot
-                    .nodes
-                    .iter()
-                    .filter(|node| {
-                        node.is_ndarray_source()
-                            && node.identity.is_some()
-                            && (node.name != configured.node_name
-                                || node.media_name != configured.media_name)
-                    })
-                    .map(Some),
-            );
-            let current = sources.iter().position(|node| {
-                match (node, &settings.presentation().selected_source) {
+        Field::Source => ChartSettings::source_choices(settings.configured_source(), snapshot)
+            .map(|(node, label)| {
+                let selected = match (node, &presentation.selected_source) {
                     (None, None) => true,
-                    (Some(node), Some(source)) => {
-                        node.name == source.name
-                            && node.media_class == source.media_class
-                            && node.media_name == source.media_name
-                    }
+                    (Some(node), Some(source)) => source.matches(node),
                     _ => false,
-                }
-            });
-            let index = next(current, sources.len(), forward).expect("configured source");
-            if Some(index) != current {
-                settings.select_source(sources[index], snapshot);
-            }
-        }
-        Field::AxisChannel(axis) if settings.presentation().xy_channels.is_none() => {
-            let mut axes = settings.axes().cloned().ok_or("X/Y axes unavailable")?;
-            let [current, other] = if axis == 0 {
-                [axes.x_index, axes.y_index]
-            } else {
-                [axes.y_index, axes.x_index]
+                };
+                (
+                    Choice::Source(
+                        node.and_then(|n| Some((n.identity?, SourceMatchCriteria::from_node(n)))),
+                    ),
+                    label,
+                    selected,
+                )
+            })
+            .collect(),
+        Field::AxisChannel(axis) if presentation.xy_channels.is_none() => {
+            let Some(axes) = settings.axes() else {
+                return Vec::new();
             };
-            let choices: Vec<_> = settings
+            let indices = [axes.x_index, axes.y_index];
+            settings
                 .channels()
                 .iter()
-                .filter(|channel| channel.index != other)
-                .collect();
-            let selected = choices.iter().position(|channel| channel.index == current);
-            let next = next(selected, choices.len(), forward).ok_or("No other channel")?;
-            if Some(next) == selected {
-                return Ok(());
-            }
-            let channel = choices[next];
-            if axis == 0 {
-                axes.x_index = channel.index;
-                axes.x_axis_title = channel.title.clone();
-            } else {
-                axes.y_index = channel.index;
-                axes.y_axis_title = channel.title.clone();
-            }
-            settings.set_axes(axes)?;
+                .filter(|c| c.index != indices[1 - axis])
+                .map(|c| {
+                    (
+                        Choice::Axis(c.index),
+                        c.title.clone(),
+                        c.index == indices[axis],
+                    )
+                })
+                .collect()
         }
         Field::AxisChannel(index) | Field::ChannelName(index) => {
-            let xy = settings.is_xy();
-            let mut names = if xy {
-                settings
-                    .presentation()
-                    .xy_channels
-                    .as_ref()
-                    .map(|axes| axes.to_vec())
-            } else {
-                settings.presentation().channel_names.clone()
-            }
-            .ok_or("Source channel descriptions unavailable")?;
-            let choices: Vec<_> = settings
+            let Some(names) = presentation
+                .xy_channels
+                .as_ref()
+                .map(|a| a.as_slice())
+                .or(presentation.channel_names.as_deref())
+            else {
+                return Vec::new();
+            };
+            settings
                 .source_channels()
                 .unwrap_or_default()
                 .iter()
-                .filter(|channel| {
+                .filter(|c| {
                     names
                         .iter()
                         .enumerate()
-                        .all(|(i, name)| i == index || name != &channel.name)
+                        .all(|(i, name)| i == index || name != &c.name)
                 })
-                .collect();
-            let current = choices
-                .iter()
-                .position(|channel| channel.name == names[index]);
-            let selected = next(current, choices.len(), forward).ok_or("No other channel")?;
-            if Some(selected) == current {
-                return Ok(());
-            }
-            names[index].clone_from(&choices[selected].name);
-            let axes = xy.then(|| [names[0].clone(), names[1].clone()]);
-            settings.set_named_channels(names, axes)?;
+                .map(|c| {
+                    (
+                        Choice::Named(c.name.clone()),
+                        c.title.clone(),
+                        names.get(index) == Some(&c.name),
+                    )
+                })
+                .collect()
         }
-        _ => unreachable!("Only choice fields cycle"),
+        _ => unreachable!(),
+    }
+}
+
+fn apply_choice(
+    settings: &mut ChartSettings<'_>,
+    snapshot: &ClientSnapshot,
+    field: Field,
+    choice: Choice,
+) -> Result<(), String> {
+    match (field, choice) {
+        (Field::Source, Choice::Source(source)) => {
+            let node = source
+                .map(|(id, binding)| {
+                    snapshot
+                        .nodes
+                        .iter()
+                        .find(|node| node.identity == Some(id) && binding.matches(node))
+                        .ok_or("Source unavailable. Reopen the list.")
+                })
+                .transpose()?;
+            settings.select_source(node, snapshot);
+        }
+        (Field::AxisChannel(axis), Choice::Axis(index)) => {
+            let mut axes = settings.axes().cloned().ok_or("X/Y axes unavailable")?;
+            let channel = settings
+                .channels()
+                .iter()
+                .find(|c| c.index == index)
+                .ok_or("Channel unavailable")?;
+            if axis == 0 {
+                axes.x_index = index;
+                axes.x_axis_title.clone_from(&channel.title);
+            } else {
+                axes.y_index = index;
+                axes.y_axis_title.clone_from(&channel.title);
+            }
+            settings.set_axes(axes)?;
+        }
+        (Field::AxisChannel(index) | Field::ChannelName(index), Choice::Named(name)) => {
+            let presentation = settings.presentation();
+            if let Some(mut axes) = presentation.xy_channels.clone() {
+                axes[index] = name;
+                settings.set_named_channels(axes.to_vec(), Some(axes))?;
+            } else {
+                let mut names = presentation
+                    .channel_names
+                    .clone()
+                    .ok_or("Source channel descriptions unavailable")?;
+                *names.get_mut(index).ok_or("Channel unavailable")? = name;
+                settings.set_named_channels(names, None)?;
+            }
+        }
+        _ => unreachable!(),
     }
     Ok(())
 }

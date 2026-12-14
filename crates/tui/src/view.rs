@@ -422,11 +422,11 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("←→", "Expand/Collapse"),
             ("h", "Hide"),
         ],
-        _ if app.settings_input() == Some(InputMode::Choices) => &[
-            ("←→ / Space", "Choose"),
-            ("Enter", "Apply"),
-            ("Esc", "Cancel"),
-        ],
+        _ if app.settings_input() == Some(InputMode::Choices)
+            || matches!(app.edit, Some(Edit::TransactionGraph(_))) =>
+        {
+            crate::settings::PICKER_SHORTCUTS
+        }
         _ if app.settings_input() == Some(InputMode::Search) => {
             &[("Enter", "Filter"), ("Esc", "Cancel")]
         }
@@ -435,7 +435,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         }
         _ if app.settings_focused() && app.page != Page::Mirrors => &[
             ("↑↓", "Setting"),
-            ("←→", "Expand, collapse or change choice"),
+            ("←→", "Collapse/Expand"),
             ("Enter", "Edit"),
             ("/", "Search"),
             ("Esc", "Close"),
@@ -605,6 +605,14 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             ("←→ / Home / End", "Move the cursor"),
             ("Backspace / Delete", "Erase text"),
         ]);
+    } else if arranging.picker.is_some()
+        || settings_input == Some(InputMode::Choices)
+        || matches!(app.edit, Some(Edit::TransactionGraph(_)))
+    {
+        commands.extend([
+            ("←→", "Move the filter cursor"),
+            ("Backspace / Delete", "Erase text"),
+        ]);
     } else if app.edit.is_none() && settings_input.is_none() && !arranging.editing() {
         commands.extend([
             ("Tab / Shift+Tab", "Move focus forward or backward"),
@@ -642,7 +650,7 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     );
 }
 
-fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
+pub(crate) fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
     if app.shortcut_help.is_some() {
         frame.render_widget(
             shortcut_line(
@@ -669,6 +677,7 @@ fn draw_footer(frame: &mut Frame<'_>, footer: Rect, app: &App) {
         Some(
             Edit::Checking { .. }
             | Edit::Artifact(_)
+            | Edit::TransactionGraph(_)
             | Edit::TransactionTarget(_)
             | Edit::Property(_)
             | Edit::ExportLog(_),
@@ -1294,7 +1303,7 @@ pub(crate) fn side_colorbar_width(label_width: u16) -> u16 {
     4 + label_width
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum MapScale {
     #[default]
     Fit,
@@ -1309,11 +1318,10 @@ impl MapScale {
         }
     }
 
-    pub fn toggle(&mut self) {
-        *self = match self {
-            Self::Fit => Self::Compact,
-            Self::Compact => Self::Fit,
-        };
+    pub fn choices(self) -> impl Iterator<Item = (Self, String, bool)> {
+        [Self::Fit, Self::Compact]
+            .into_iter()
+            .map(move |scale| (scale, scale.label().into(), scale == self))
     }
 
     /// A cell is two vertically stacked half blocks. Scale both axes equally.

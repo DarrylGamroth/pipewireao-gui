@@ -12,11 +12,13 @@ use ratatui::{
 use tui_tree_widget::{Tree, TreeItem, TreeState};
 
 use crate::text_input::TextInput;
+mod picker;
+pub(crate) use picker::{Picker, SHORTCUTS as PICKER_SHORTCUTS};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Item<G, F> {
     Section(G),
-    Field(F),
+    Field(F, bool),
 }
 
 pub struct Row<F> {
@@ -24,6 +26,7 @@ pub struct Row<F> {
     pub label: String,
     pub value: String,
     pub editable: bool,
+    choice: bool,
     keywords: String,
 }
 
@@ -34,7 +37,15 @@ impl<F> Row<F> {
             label: label.into(),
             value: value.into(),
             editable: true,
+            choice: false,
             keywords: String::new(),
+        }
+    }
+
+    pub fn choice(field: F, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            choice: true,
+            ..Self::new(field, label, value)
         }
     }
 
@@ -117,8 +128,17 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash> Section<G, F> {
             .into_iter()
             .map(|row| {
                 TreeItem::new_leaf(
-                    Item::Field(row.field),
-                    setting_text(row.label, row.value, width, row.editable),
+                    Item::Field(row.field, row.choice),
+                    setting_text(
+                        row.label,
+                        if row.choice {
+                            format!("{} ▾", row.value)
+                        } else {
+                            row.value
+                        },
+                        width,
+                        row.editable,
+                    ),
                 )
             })
             .chain(self.children.into_iter().map(|child| child.item(width)))
@@ -132,13 +152,8 @@ pub struct Edit<F, T> {
     pub token: T,
     label: String,
     changed: bool,
-    mode: EditMode,
+    limit: usize,
     pub text: TextInput,
-}
-
-enum EditMode {
-    Text(usize),
-    Choices(Vec<(String, String)>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,25 +163,27 @@ pub enum InputMode {
     Choices,
 }
 
-enum Input<F, T> {
+enum Input<F, T, V> {
+    Pick(F, Box<Picker<V>>),
     Search(TextInput),
     Edit(Edit<F, T>),
 }
 
-pub enum Action<F, T> {
-    Activate(Row<F>, KeyCode),
+pub enum Action<F, T, V> {
+    Choose(F, V),
+    Activate(Row<F>),
     Apply(Edit<F, T>),
 }
 
-pub struct Settings<G, F, T = ()> {
+pub struct Settings<G, F, T = (), V = ()> {
     tree: TreeState<Item<G, F>>,
     search_tree: TreeState<Item<G, F>>,
     query: String,
-    input: Option<Input<F, T>>,
+    input: Option<Input<F, T, V>>,
     error: Option<String>,
 }
 
-impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Default for Settings<G, F, T> {
+impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T, V> Default for Settings<G, F, T, V> {
     fn default() -> Self {
         Self {
             tree: TreeState::default(),
@@ -178,7 +195,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Default for Settings<G, F, T
     }
 }
 
-impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
+impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T, V> Settings<G, F, T, V> {
     pub fn open(&mut self, path: impl IntoIterator<Item = G>) {
         self.tree
             .open(path.into_iter().map(Item::Section).collect());
@@ -221,7 +238,12 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
         }
     }
 
+    /// Select the clicked row. Return true when the caller should also
+    /// dispatch Enter to open a choice field or accept a visible option.
     pub fn click(&mut self, position: Position) -> bool {
+        if let Some(Input::Pick(_, picker)) = &mut self.input {
+            return picker.click(position);
+        }
         let tree = self.tree();
         let Some(path) = tree.rendered_at(position).map(<[_]>::to_vec) else {
             return false;
@@ -229,17 +251,16 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
         if let Some(Item::Section(_)) = path.last() {
             tree.toggle(path.clone());
         }
+        let activate = matches!(path.last(), Some(Item::Field(_, true)));
         tree.select(path);
-        true
+        activate
     }
 
     pub fn input_mode(&self) -> Option<InputMode> {
         match &self.input {
             Some(Input::Search(_)) => Some(InputMode::Search),
-            Some(Input::Edit(edit)) => Some(match edit.mode {
-                EditMode::Text(_) => InputMode::Text,
-                EditMode::Choices(_) => InputMode::Choices,
-            }),
+            Some(Input::Pick(..)) => Some(InputMode::Choices),
+            Some(Input::Edit(_)) => Some(InputMode::Text),
             None => None,
         }
     }
@@ -249,14 +270,6 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
     }
 
     pub fn begin_text_edit(&mut self, row: Row<F>, token: T, limit: usize) {
-        self.edit_input(row, token, EditMode::Text(limit));
-    }
-
-    pub fn begin_choices(&mut self, row: Row<F>, token: T, choices: Vec<(String, String)>) {
-        self.edit_input(row, token, EditMode::Choices(choices));
-    }
-
-    fn edit_input(&mut self, row: Row<F>, token: T, mode: EditMode) {
         let mut text = TextInput::from(row.value);
         text.select_all();
         self.input = Some(Input::Edit(Edit {
@@ -264,9 +277,22 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
             label: row.label,
             token,
             changed: false,
-            mode,
+            limit,
             text,
         }));
+    }
+
+    pub fn begin_choices(
+        &mut self,
+        row: Row<F>,
+        choices: impl IntoIterator<Item = (V, String, bool)>,
+    ) {
+        let picker = Picker::new(row.label, choices);
+        if picker.empty() {
+            self.show_error("No available choices");
+        } else {
+            self.input = Some(Input::Pick(row.field, Box::new(picker)));
+        }
     }
 
     pub fn show_error(&mut self, error: impl Into<String>) {
@@ -299,7 +325,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
                     self.search_tree.open(path[..depth].to_vec());
                 }
                 let mut path = path.to_vec();
-                path.push(Item::Field(row.field.clone()));
+                path.push(Item::Field(row.field.clone(), row.choice));
                 if exact.is_none() && row.label.to_lowercase().contains(&self.query) {
                     exact = Some(path.clone());
                 }
@@ -315,15 +341,18 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
         &mut self,
         key: KeyCode,
         sections: impl FnOnce() -> Vec<Section<G, F>>,
-        is_choice: impl FnOnce(F) -> bool,
-    ) -> Option<Action<F, T>> {
+    ) -> Option<Action<F, T, V>> {
         if let Some(input) = &mut self.input {
             match key {
                 KeyCode::Esc => {
                     self.input = None;
                     self.error = None;
                 }
+                KeyCode::Enter if matches!(input, Input::Pick(_, p) if p.empty()) => {}
                 KeyCode::Enter => match self.input.take().expect("settings input active") {
+                    Input::Pick(field, picker) => {
+                        return picker.finish().map(|v| Action::Choose(field, v));
+                    }
                     Input::Search(text) => self.search(text.text(), sections()),
                     Input::Edit(edit) if edit.changed => return Some(Action::Apply(edit)),
                     Input::Edit(_) => {}
@@ -332,30 +361,8 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
                     Input::Search(text) => {
                         text.key(key, 160);
                     }
-                    Input::Edit(edit) => match &edit.mode {
-                        EditMode::Text(limit) => edit.changed |= edit.text.key(key, *limit),
-                        EditMode::Choices(choices) => {
-                            if !choices.is_empty()
-                                && matches!(
-                                    key,
-                                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
-                                )
-                            {
-                                let index = choices
-                                    .iter()
-                                    .position(|(value, _)| value == edit.text.text());
-                                let next = match (index, key) {
-                                    (Some(index), KeyCode::Left) => {
-                                        (index + choices.len() - 1) % choices.len()
-                                    }
-                                    (Some(index), _) => (index + 1) % choices.len(),
-                                    (None, _) => 0,
-                                };
-                                edit.text = choices[next].0.clone().into();
-                                edit.changed = true;
-                            }
-                        }
-                    },
+                    Input::Pick(_, picker) => picker.key(key),
+                    Input::Edit(edit) => edit.changed |= edit.text.key(key, edit.limit),
                 },
             }
             return None;
@@ -375,8 +382,8 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
                 self.tree().select_last();
             }
             KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
-                if let Some(Item::Field(field)) = self.tree().selected().last().cloned() {
-                    if key != KeyCode::Enter && !is_choice(field.clone()) {
+                if let Some(Item::Field(field, choice)) = self.tree().selected().last().cloned() {
+                    if key != KeyCode::Enter && !(choice && key == KeyCode::Right) {
                         if key == KeyCode::Left {
                             self.tree().key_left();
                         }
@@ -390,7 +397,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
                             .into_iter()
                             .find(|row| row.field == field && row.editable)
                         {
-                            return Some(Action::Activate(row, key));
+                            return Some(Action::Activate(row));
                         }
                         sections.extend(section.children);
                     }
@@ -422,6 +429,9 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
         sections: Vec<Section<G, F>>,
         status: &str,
     ) -> Rect {
+        if let Some(Input::Pick(_, picker)) = &mut self.input {
+            return picker.draw(frame, area);
+        }
         let block = Block::bordered().title(format!("Settings · {title}"));
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -440,19 +450,11 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
             Some(Input::Search(text)) => {
                 text.draw(frame, search, "Search settings  ", Style::new())
             }
-            Some(Input::Edit(edit)) => match &edit.mode {
-                EditMode::Text(_) => {
-                    edit.text
-                        .draw(frame, search, &format!("{}  ", edit.label), Style::new())
-                }
-                EditMode::Choices(choices) => {
-                    let label = choices
-                        .iter()
-                        .find(|(value, _)| value == edit.text.text())
-                        .map_or("Unknown", |(_, label)| label.as_str());
-                    frame.render_widget(Line::raw(format!("{}  {label}", edit.label)), search);
-                }
-            },
+            Some(Input::Edit(edit)) => {
+                edit.text
+                    .draw(frame, search, &format!("{}  ", edit.label), Style::new())
+            }
+            Some(Input::Pick(..)) => unreachable!(),
             None => {
                 let prompt = if self.query.is_empty() {
                     "/ Search settings".to_owned()
