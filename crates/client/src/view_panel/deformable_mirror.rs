@@ -10,6 +10,15 @@ mod native_feedback;
 mod observation;
 pub(in crate::view_panel) mod render;
 mod surface_panel;
+pub(super) struct SurfaceCopy(Box<surface_panel::SurfacePanel>);
+impl SurfaceCopy {
+    pub(super) fn values(&self) -> DeformableMirrorValues {
+        self.0.presentation.values
+    }
+    pub(super) fn presentation(&self) -> DeformableMirrorPresentation {
+        self.0.presentation()
+    }
+}
 
 use egui;
 use serde::{Deserialize, Serialize};
@@ -460,6 +469,23 @@ impl DeformableMirrorPanel {
             .restore_presentation(&control.cloned().unwrap_or_default());
     }
 
+    pub(super) fn copy_surface(
+        &self,
+        id: &str,
+        saved: &DeformableMirrorPresentation,
+    ) -> SurfaceCopy {
+        let mut copy = surface_panel::SurfacePanel::new(id, saved.values, false);
+        copy.set_colormaps(self.surface(saved.values).catalog.clone());
+        copy.restore_presentation(saved);
+        SurfaceCopy(Box::new(copy))
+    }
+
+    pub(super) fn exchange_surface(&mut self, copy: &mut SurfaceCopy) {
+        let owner = self.surface_mut(copy.values());
+        std::mem::swap(owner, &mut *copy.0);
+        // Clipping follows the actuator stream, including when the original is hidden.
+        std::mem::swap(&mut owner.clipping, &mut copy.0.clipping);
+    }
     fn surface(&self, values: DeformableMirrorValues) -> &surface_panel::SurfacePanel {
         match values {
             DeformableMirrorValues::Demanded => &self.demanded,

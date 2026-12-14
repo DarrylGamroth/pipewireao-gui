@@ -54,13 +54,14 @@ impl WfsFixture {
 }
 
 pub(super) struct WfsOverlay {
+    pub(super) mode: crate::workspace::WfsDisplay,
     spec: OverlaySpec,
     readout: Option<readout::WfsReadout>,
     model: Rc<OnceCell<WfsFixture>>,
-    presentation: WfsOverlayPresentation,
+    pub(super) presentation: WfsOverlayPresentation,
     preview: bool,
     native: Option<native::NativeShackHartmannData>,
-    flux_drag_start: std::cell::Cell<Option<(f64, f64)>>,
+    pub(super) flux_drag_start: std::cell::Cell<Option<(f64, f64)>>,
     native_pyramid: Option<pyramid::native::NativePyramidData>,
 }
 
@@ -103,6 +104,7 @@ impl WfsOverlay {
             _ => None,
         };
         Self {
+            mode: Default::default(),
             readout: crate::workspace::wfs_products(Some(&spec))
                 .and_then(|_| readout::WfsReadout::new(&spec)),
             spec,
@@ -128,24 +130,26 @@ impl WfsOverlay {
 
     pub(super) fn restore(&mut self, presentation: &WfsOverlayPresentation) {
         self.flux_drag_start.set(None);
-        match (&self.spec, presentation) {
+        if let Some(layers) = self.normalized_layers(presentation) {
+            self.presentation = layers;
+        }
+    }
+
+    pub(super) fn normalized_layers(
+        &self,
+        presentation: &WfsOverlayPresentation,
+    ) -> Option<WfsOverlayPresentation> {
+        Some(match (&self.spec, presentation) {
             (
                 OverlaySpec::ShackHartmannWavefrontSensor(_),
                 WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers),
-            ) => {
-                self.presentation = WfsOverlayPresentation::ShackHartmannWavefrontSensor(
-                    layers.clone().normalized(),
-                );
-            }
+            ) => WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers.clone().normalized()),
             (
                 OverlaySpec::PyramidWavefrontSensor(_),
                 WfsOverlayPresentation::PyramidWavefrontSensor(layers),
-            ) => {
-                self.presentation =
-                    WfsOverlayPresentation::PyramidWavefrontSensor(layers.clone().normalized());
-            }
-            _ => {}
-        }
+            ) => WfsOverlayPresentation::PyramidWavefrontSensor(layers.clone().normalized()),
+            _ => return None,
+        })
     }
 
     pub(super) fn frame(&self, calibrated: bool) -> Option<&dyn ScalarFrame> {

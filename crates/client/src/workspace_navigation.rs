@@ -184,12 +184,23 @@ impl ViewGroups<'_, PanelTab> {
                     unreachable!("configured view tab");
                 };
                 let source = match role {
-                    ViewRole::Primary if mirror => {
-                        view.dm_product_source_binding(DeformableMirrorValues::Demanded)
+                    ViewRole::Primary | ViewRole::Instance(_) if mirror => view
+                        .mirror_values(role)
+                        .and_then(|p| view.dm_product_source_binding(p)),
+                    ViewRole::Primary | ViewRole::Instance(_) => {
+                        match (
+                            view.wfs_display(role.instance()),
+                            crate::workspace::wfs_products(view.overlay_spec()),
+                        ) {
+                            (Some(crate::workspace::WfsDisplay::Flux), Some(p)) => {
+                                Some(&p.flux.source)
+                            }
+                            (Some(crate::workspace::WfsDisplay::Slopes), Some(p)) => {
+                                Some(&p.slopes.source)
+                            }
+                            _ => view.source_binding(),
+                        }
                     }
-                    ViewRole::Primary => view.source_binding(),
-                    ViewRole::Wfs(product) => crate::workspace::wfs_products(view.overlay_spec())
-                        .map(|products| product.binding(products)),
                     ViewRole::Values(values) => view.dm_product_source_binding(values),
                     ViewRole::ShapeControl => {
                         view.dm_product_source_binding(DeformableMirrorValues::EngineeringOffset)
@@ -214,7 +225,7 @@ Preview {}: {} / {}",
                 }
                 Some(Panel {
                     label: if mirror {
-                        role.label().into()
+                        role.display_label(view)
                     } else {
                         title.clone()
                     },

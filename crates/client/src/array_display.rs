@@ -189,6 +189,13 @@ impl ArrayDisplay {
         }
     }
 
+    pub(crate) fn copy_with_settings(&self, saved: &ArrayPresentation) -> Self {
+        let mut display = Self::new(self.colormap.clone());
+        display.set_colormaps(self.catalog.clone());
+        display.restore_presentation(saved);
+        display
+    }
+
     pub(crate) fn set_colormaps(
         &mut self,
         catalog: std::sync::Arc<crate::operator_view::ColormapCatalog>,

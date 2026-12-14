@@ -454,6 +454,69 @@ fn background_history_requires_explicit_saved_opt_in_for_both_chart_modes() {
 }
 
 #[test]
+fn chart_copies_share_one_feed_but_collect_and_clear_history_per_view() {
+    use crate::workspace::{
+        default_workspace, panel_routing::ViewRole, release_undisplayed_observations,
+        update_chart_histories,
+    };
+    use crate::{client::ClientIntent, view_panel::ViewPresentation};
+
+    let mut views = [ViewPanel::new(OperatorViewSpec::TimeSeries(spec()))];
+    let copy = views[0].add_view(ViewRole::Primary).unwrap();
+    let mut presentation = views[0].presentation().unwrap();
+    let ViewPresentation::TimeSeries { display, .. } = &mut presentation else {
+        panic!()
+    };
+    display.background_history = true;
+    assert!(
+        views[0]
+            .chart_mut(1)
+            .unwrap()
+            .restore_presentation(&presentation)
+    );
+    let mut tiles = default_workspace(&views);
+    let primary = crate::workspace::instance_tab(views[0].id(), 0);
+    tiles.reveal(&copy);
+    tiles.reveal(&primary);
+    let lengths = |views: &[ViewPanel]| {
+        [0, 1].map(|i| views[0].chart(i).unwrap().time_series().history.len())
+    };
+    let first = snapshot(frame(1, 10, 1_000_000));
+    update_chart_histories(Some(&tiles), true, &mut views, &first);
+    assert_eq!(lengths(&views), [1, 1]);
+    let next = snapshot(frame(2, 11, 1_500_000));
+    update_chart_histories(Some(&tiles), false, &mut views, &next);
+    assert_eq!(lengths(&views), [1, 2]);
+
+    let inactive = |tiles: &crate::workspace::tiles::TileWorkspace, views: &mut [ViewPanel]| {
+        let mut intents = Vec::new();
+        release_undisplayed_observations(
+            |tab| tiles.admits(tab),
+            &Default::default(),
+            &next,
+            views,
+            &mut intents,
+        );
+        intents
+    };
+    assert!(matches!(inactive(&tiles, &mut views).as_slice(),
+        [ClientIntent::RequestObservation { observation, .. }] if observation.view_id == "measurements"));
+    assert_eq!(lengths(&views), [1, 2]);
+    tiles.set_visible(primary, false);
+    assert!(matches!(
+        inactive(&tiles, &mut views).as_slice(),
+        [ClientIntent::RequestObservation { .. }]
+    ));
+    assert_eq!(lengths(&views), [0, 2]);
+    tiles.set_visible(copy, false);
+    assert!(matches!(
+        inactive(&tiles, &mut views).as_slice(),
+        [ClientIntent::StopObservation { .. }]
+    ));
+    assert_eq!(lengths(&views), [0, 0]);
+}
+
+#[test]
 fn inactive_chart_pause_retains_history_and_source_boundaries_while_hide_clears_it() {
     for spec in [spec(), xy_spec()] {
         let mut view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec));

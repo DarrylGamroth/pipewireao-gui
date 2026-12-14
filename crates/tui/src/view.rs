@@ -576,7 +576,14 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
                 },
             )
         });
-    pin_hint.into_iter().chain(hints.iter().copied()).collect()
+    let add = pin_hint
+        .filter(|_| app.can_add_view())
+        .map(|_| ("+", "Add view"));
+    pin_hint
+        .into_iter()
+        .chain(add)
+        .chain(hints.iter().copied())
+        .collect()
 }
 
 fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
@@ -728,6 +735,7 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.settings_open(),
             app.has_panel_settings(),
         ),
+        ("[Add view]", Button::AddView, false, app.can_add_view()),
         (
             if app.wfs.showing_map() {
                 "[Table]"

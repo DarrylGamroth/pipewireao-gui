@@ -143,9 +143,7 @@ fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
 fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
-    let flux_panel = wfs
-        .panel_index(&PanelTab::Wfs("shwfs".into(), WfsProduct::Flux))
-        .unwrap();
+    let flux_panel = wfs.add_view().unwrap();
     wfs.select_sensor(flux_panel);
     assert!(wfs.showing_map());
     wfs.toggle_view();
@@ -449,12 +447,13 @@ fn two_visible_sensors_observe_independently_and_keep_their_selection() {
 fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
-    let [detector, flux, slopes] = [
-        PanelTab::View("shwfs".into()),
-        PanelTab::Wfs("shwfs".into(), WfsProduct::Flux),
-        PanelTab::Wfs("shwfs".into(), WfsProduct::Slopes),
-    ]
-    .map(|tab| wfs.panel_index(&tab).unwrap());
+    let detector = wfs.panel_index(&PanelTab::View("shwfs".into())).unwrap();
+    wfs.select_sensor(detector);
+    let flux = wfs.add_view().unwrap();
+    wfs.select_sensor(flux);
+    let slopes = wfs.add_view().unwrap();
+    assert_eq!(wfs.sensors[slopes].display, WfsDisplay::Slopes);
+    wfs.select_sensor(detector);
     let (mut model, [image, vectors, light, flags]) = model_with_sources([
         ("detector", "pixels"),
         ("slopes", "slopes"),
@@ -546,4 +545,59 @@ fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
     let screen = render(&mut wfs, model.snapshot());
     assert!(screen.contains("1 / 2") && screen.contains("23.000"));
     assert_eq!(manage(&mut wfs, &mut model, vec![]).len(), 3);
+}
+
+#[test]
+fn added_shwfs_views_keep_their_identity_and_settings_on_reload() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    assert_eq!(
+        wfs.panel_index(&PanelTab::Instance("shwfs".into(), 1)),
+        None
+    );
+    wfs.toggle_settings();
+    let find = |wfs: &mut Wfs, label: &str| {
+        for key in [KeyCode::Char('/')]
+            .into_iter()
+            .chain(label.chars().map(KeyCode::Char))
+            .chain([KeyCode::Enter])
+        {
+            assert!(wfs.settings_key(key));
+        }
+    };
+    find(&mut wfs, "Add view");
+    assert!(wfs.settings_key(KeyCode::Enter));
+    let added = wfs.take_added().unwrap();
+    let tab = wfs.sensors[added].tab();
+    assert_eq!(wfs.sensors[added].display, WfsDisplay::Flux);
+    wfs.select_sensor(added);
+    find(&mut wfs, "Display");
+    assert!(wfs.settings_key(KeyCode::Left));
+    assert_eq!(wfs.sensors[added].display, WfsDisplay::Detector);
+    assert!(wfs.settings_key(KeyCode::Left));
+    assert_eq!(wfs.sensors[added].display, WfsDisplay::Slopes);
+    assert_eq!(wfs.sensors[0].display, WfsDisplay::Detector);
+    assert!(wfs.settings_key(KeyCode::Right));
+    assert_eq!(wfs.sensors[added].display, WfsDisplay::Detector);
+    wfs.sensors[added].scale = MapScale::Compact;
+    wfs.select_row(1);
+    assert_eq!(wfs.sensors[0].selected(), 1);
+    assert!(matches!(wfs.sensors[0].scale, MapScale::Fit));
+    let saved = wfs.saved_views();
+    wfs.configure(Some(&views()));
+    assert_eq!(wfs.sensors[wfs.selected()].tab(), tab);
+    assert_eq!(wfs.sensors[wfs.selected()].selected(), 1);
+    let mut restored = Wfs::default();
+    restored.configure(Some(&views()));
+    restored.restore_views(&saved);
+    assert_eq!(restored.saved_views(), saved);
+    let copy = restored.panel_index(&tab).unwrap();
+    assert_eq!(restored.sensors[copy].display, WfsDisplay::Detector);
+    assert!(matches!(restored.sensors[copy].scale, MapScale::Compact));
+    assert_eq!(
+        restored
+            .observe(&ClientSnapshot::default(), vec![0, copy])
+            .len(),
+        4
+    );
 }

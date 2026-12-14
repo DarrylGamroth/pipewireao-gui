@@ -104,9 +104,13 @@ impl PanelFrame {
                 ));
                 repaint |= view.dm_control_needs_update();
             }
-            if presented.content != PanelContent::Settings {
+            if presented.content != PanelContent::Settings
+                && (view.copy_count() == 0 || role == ViewRole::ShapeControl)
+            {
                 match role {
-                    ViewRole::Primary => view.request_primary_observations(intents),
+                    ViewRole::Primary if super::wfs_products(view.overlay_spec()).is_none() => {
+                        view.request_primary_observations(intents)
+                    }
                     ViewRole::Values(values) => view.request_dm_observation(values, intents),
                     ViewRole::ShapeControl if view.dm_shape_control_binding().is_some() => {
                         view.request_dm_observation(
@@ -114,9 +118,9 @@ impl PanelFrame {
                             intents,
                         );
                     }
-                    // Both maps share one observation group, reconciled across all
+                    // Linked views share observations, reconciled across all
                     // windows in release_undisplayed_observations.
-                    ViewRole::Wfs(_) | ViewRole::ShapeControl => {}
+                    ViewRole::Primary | ViewRole::Instance(_) | ViewRole::ShapeControl => {}
                 }
             }
         }

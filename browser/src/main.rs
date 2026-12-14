@@ -1953,9 +1953,7 @@ impl PipeWireAoApp {
                 .iter_mut()
                 .find(|current| current.id() == view.id())
             {
-                if let Some(presentation) = current.presentation() {
-                    view.restore_presentation(&presentation);
-                }
+                view.restore_from(current);
                 *current = view;
             }
         }

@@ -132,10 +132,9 @@ impl TileWorkspace {
         if self.panels.iter().any(|panel| panel.tab == tab) {
             return;
         }
-        let parent = self
-            .tree
-            .tiles
-            .find_pane(&PanelTab::Graph)
+        let parent = (!matches!(tab, PanelTab::Instance(..)))
+            .then(|| self.tree.tiles.find_pane(&PanelTab::Graph))
+            .flatten()
             .and_then(|pane| self.tree.tiles.parent_of(pane))
             .filter(|parent| {
                 matches!(

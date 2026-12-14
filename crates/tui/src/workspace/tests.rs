@@ -754,3 +754,41 @@ fn arranged_navigation_reveals_focus_and_overflow_keeps_pins_in_order() {
         vec![Panel::Graph, Panel::EventLog, Panel::RequestHistory]
     );
 }
+
+#[test]
+fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
+    use pipewireao_gui::workspace::arrange::Layout;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let mut original = app();
+    crate::arrange::restore(&mut original, Some(path.clone()));
+    original.workspace.arrangement.current = Some(Layout {
+        panels: vec![LayoutPanel::Tab(PanelTab::View("rms".into()))],
+        ..Default::default()
+    });
+    original.show_page(Page::Measurements);
+    original.measurements.select(0);
+    original.key(KeyCode::Char('+'));
+    let added = PanelTab::Instance("rms".into(), 1);
+    let copy = original.measurements.panel_index(&added).unwrap();
+    assert_eq!(focused_panel(&original), Some(Panel::Chart(copy)));
+    let mut restored = app();
+    crate::arrange::restore(&mut restored, Some(path));
+    assert_eq!(restored.measurements.panel_index(&added), Some(copy));
+    assert_eq!(
+        arranged_panels(&restored).unwrap(),
+        [Panel::Chart(0), Panel::Chart(copy)]
+    );
+    let mut terminal = Terminal::new(TestBackend::new(180, 46)).unwrap();
+    restored.show_page(Page::Measurements);
+    let (rows, targets) = draw(&mut restored, &mut terminal);
+    assert!(rows.iter().any(|line| line.contains("Wavefront RMS 2")));
+    assert!(
+        targets
+            .buttons
+            .iter()
+            .any(|(_, button)| matches!(button, Button::AddView))
+    );
+    restored.show_page(Page::Sessions);
+    assert!(!restored.can_add_view());
+}

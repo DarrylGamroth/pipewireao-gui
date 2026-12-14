@@ -5,6 +5,8 @@ mod header;
 pub(crate) mod help;
 pub(crate) mod hover;
 mod image_region;
+mod instances;
+pub use instances::SavedDisplay;
 pub(crate) mod layout;
 pub(crate) mod metadata;
 mod ndarray;
@@ -133,6 +135,8 @@ pub enum ViewPresentation {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PixelOverlayPresentation {
+    #[serde(default)]
+    mode: crate::workspace::WfsDisplay,
     spec: crate::operator_view::OverlaySpec,
     presentation: WfsOverlayPresentation,
 }
@@ -177,6 +181,8 @@ impl PixelPanelContext<'_> {
 
 pub struct ViewPanel {
     state: ViewState,
+    copies: Vec<instances::DisplayCopy>,
+    added: Option<crate::workspace::PanelTab>,
     panel_preview: bool,
     instrument_error: Option<String>,
 }
@@ -421,6 +427,8 @@ impl ViewPanel {
         };
         Self {
             state,
+            copies: Vec::new(),
+            added: None,
             panel_preview: false,
             instrument_error: None,
         }
@@ -495,6 +503,7 @@ impl ViewPanel {
     fn overlay_presentation(&self) -> Option<PixelOverlayPresentation> {
         let overlay = self.overlay()?;
         Some(PixelOverlayPresentation {
+            mode: overlay.mode,
             spec: persistence_overlay(overlay.spec()),
             presentation: overlay.presentation(),
         })
@@ -980,11 +989,22 @@ impl ViewPanel {
                         .zip(view.instrument_bindings.clone()))
                 || (configured_instrument.is_none()
                     && view.instrument.is_none()
-                    && configured_native_demanded == &view.native_demanded
-                    && configured_native_applied == &view.native_applied
-                    && configured_native_residual == &view.native_residual
-                    && configured_native_engineering_offset
-                        == &view.native_engineering_offset
+                    && same_dm_binding(
+                        configured_native_demanded.as_deref(),
+                        view.native_demanded.as_deref(),
+                    )
+                    && same_dm_binding(
+                        configured_native_applied.as_deref(),
+                        view.native_applied.as_deref(),
+                    )
+                    && same_dm_binding(
+                        configured_native_residual.as_deref(),
+                        view.native_residual.as_deref(),
+                    )
+                    && same_dm_binding(
+                        configured_native_engineering_offset.as_deref(),
+                        view.native_engineering_offset.as_deref(),
+                    )
                     && configured_native_shape_control == &view.native_shape_control
                     && configured_native_feedback == &view.native_feedback))
                 && configured_layout == &view.layout
@@ -1019,6 +1039,7 @@ impl ViewPanel {
             && saved.spec == persistence_overlay(overlay.spec())
         {
             overlay.restore(&saved.presentation);
+            overlay.mode = saved.mode;
         }
     }
 
@@ -1154,6 +1175,17 @@ impl ViewPanel {
         } else {
             egui::Id::unique(("operator-view-content", self.id()))
         };
+        self.show_content_at(ui, snapshot, options, id, intents);
+    }
+
+    fn show_content_at(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        options: ViewPanelOptions,
+        id: egui::Id,
+        intents: &mut Vec<ClientIntent>,
+    ) {
         ui.scope_builder(
             egui::UiBuilder::new().scope_id(id.with(options.content as u8).with(ui.layer_id())),
             |ui| {
@@ -1589,6 +1621,24 @@ mod settings_tests;
 
 // Workspace state carries only GUI declarations and display settings. In
 // particular it cannot replay scientific metadata into a later native session.
+fn same_dm_binding(
+    saved: Option<&crate::operator_view::NativeDeformableMirrorDemand>,
+    current: Option<&crate::operator_view::NativeDeformableMirrorDemand>,
+) -> bool {
+    // Pupil geometry and limits belong to the current instrument generation.
+    // Compare only the declared fields that survive workspace serialization.
+    match (saved, current) {
+        (Some(a), Some(b)) => {
+            a.source == b.source
+                && a.units == b.units
+                && a.expected_schema == b.expected_schema
+                && a.layout == b.layout
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn persistence_overlay(spec: &OverlaySpec) -> OverlaySpec {
     let mut spec = spec.clone();
     match &mut spec {

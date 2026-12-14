@@ -143,7 +143,7 @@ pub(super) struct SurfacePanel {
     view_id: String,
     pub(super) panel_id: egui::Id,
     pub(super) presentation: DeformableMirrorPresentation,
-    catalog: std::sync::Arc<crate::operator_view::ColormapCatalog>,
+    pub(super) catalog: std::sync::Arc<crate::operator_view::ColormapCatalog>,
     values: DeformableMirrorValues,
     draft: bool,
     pub(super) clipping: super::clipping::ClippingEnvelope,

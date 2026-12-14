@@ -63,9 +63,7 @@ impl PipeWireAoApp {
             }
             next.set_instrument_error(error.clone());
             if let Some(current) = self.views.iter_mut().find(|view| view.id() == next.id()) {
-                if let Some(presentation) = current.presentation() {
-                    next.restore_presentation(&presentation);
-                }
+                next.restore_from(current);
                 *current = next;
             }
         }

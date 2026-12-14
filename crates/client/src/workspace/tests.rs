@@ -559,3 +559,40 @@ fn startup_opens_the_shared_tools_and_selects_the_first_open_image() {
     assert_eq!(tiles.selected_target(), Some(camera.clone()));
     assert!(tiles.displayed(&camera));
 }
+
+#[test]
+fn mirror_copies_restore_the_actual_product_and_reject_the_control_editor() {
+    let mut views = [native_mirror_view()];
+    assert!(views[0].add_view(ViewRole::ShapeControl).is_none());
+    let copy = views[0]
+        .add_view(ViewRole::Values(DeformableMirrorValues::Applied))
+        .unwrap();
+    let second = views[0].add_view(ViewRole::Instance(1)).unwrap();
+    assert!(copy.title(&views).ends_with("Applied 2"));
+    let mut tiles = default_workspace(&views);
+    tiles.reveal(&second);
+    let saved = WorkspaceState::capture(
+        &views,
+        &tiles,
+        DEFAULT_OBSERVATION_UPDATE_RATE,
+        true,
+        &Default::default(),
+    );
+    let saved: WorkspaceState =
+        serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    let mut fresh = [native_mirror_view()];
+    assert_eq!(saved.copies["dm"].len(), 2);
+    restore_workspace(&mut fresh, &mut Default::default(), Some(&saved));
+    assert_eq!(fresh[0].copy_count(), 2);
+    assert!(second.title(&fresh).ends_with("Applied 3"));
+    let mut intents = Vec::new();
+    release_closed_observations(|id| id == &second || id == &copy, &mut fresh, &mut intents);
+    let applied = intents.iter().filter(|intent| match intent {
+        ClientIntent::RequestObservation { observation, .. }
+        | ClientIntent::StopObservation { observation, .. } => {
+            observation.binding == crate::client::ViewBinding::Applied
+        }
+        _ => false,
+    });
+    assert_eq!(applied.count(), 1);
+}

@@ -9,7 +9,11 @@ use pipewireao_gui::{
     },
 };
 
-use crate::mirror_settings::{MapSettings, Settings};
+use crate::{
+    mirror_settings::{MapSettings, Settings},
+    view::MapScale,
+};
+use pipewireao_gui::view_panel::SavedDisplay;
 
 #[derive(Default)]
 pub struct Mirrors {
@@ -37,13 +41,13 @@ impl Mirrors {
     }
 
     pub fn reset(&mut self) {
-        self.views = mirror_views(self.document.as_ref());
-        self.panels = mirror_panels(&self.views);
-        if self.displays.len() != self.panels.len() {
+        self.replace_views(mirror_views(self.document.as_ref()));
+        if self.panels.is_empty() {
+            self.panels = mirror_panels(&self.views);
             self.displays = self
                 .panels
                 .iter()
-                .map(|&(_, role)| MapSettings::new(mirror_product(role)))
+                .map(|&(view, role)| MapSettings::new(mirror_product(&self.views[view], role)))
                 .collect();
         }
         self.observed.clear();
@@ -66,12 +70,82 @@ impl Mirrors {
         match definition().and_then(|value| document.resolve_instrument(&value, crate::VIEW_LIMITS))
         {
             Ok(resolved) => {
-                self.views = mirror_views(Some(&resolved));
+                self.replace_views(mirror_views(Some(&resolved)));
                 Some(resolved)
             }
             Err(error) => {
                 self.instrument_error = Some(error);
                 None
+            }
+        }
+    }
+
+    fn replace_views(&mut self, mut views: Vec<ViewPanel>) {
+        for (old, new) in self.views.iter().zip(&mut views) {
+            if old.id() == new.id() {
+                new.restore_displays(&old.saved_displays());
+            }
+        }
+        self.views = views;
+    }
+
+    pub fn can_add_view(&self) -> bool {
+        self.panels
+            .get(self.selected)
+            .is_some_and(|&(v, role)| self.views[v].can_add_view(role))
+    }
+
+    pub fn add_view(&mut self) -> Option<usize> {
+        let (view, role) = *self.panels.get(self.selected)?;
+        self.views[view].add_view(role)?;
+        self.panels
+            .push((view, ViewRole::Instance(self.views[view].copy_count())));
+        self.displays.push(self.displays[self.selected].clone());
+        Some(self.panels.len() - 1)
+    }
+
+    pub fn saved_views(&self) -> pipewireao_gui::workspace::arrange::LinkedViews {
+        self.views
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| view.copy_count() > 0)
+            .map(|(v, view)| {
+                let saved = self
+                    .panels
+                    .iter()
+                    .zip(&self.displays)
+                    .filter(|((id, role), _)| *id == v && matches!(role, ViewRole::Instance(_)))
+                    .map(|(_, map)| SavedDisplay::Mirror {
+                        presentation: map.presentation.clone(),
+                        compact: matches!(map.scale, MapScale::Compact),
+                    })
+                    .collect();
+                (view.id().to_owned(), saved)
+            })
+            .collect()
+    }
+
+    pub fn restore_views(&mut self, saved: &pipewireao_gui::workspace::arrange::LinkedViews) {
+        for (index, view) in self.views.iter_mut().enumerate() {
+            if let Some(displays) = saved.get(view.id()) {
+                view.restore_displays(displays);
+                for (i, (saved, normalized)) in
+                    displays.iter().zip(view.saved_displays()).enumerate()
+                {
+                    if let (
+                        SavedDisplay::Mirror { compact, .. },
+                        SavedDisplay::Mirror { presentation, .. },
+                    ) = (saved, normalized)
+                    {
+                        self.panels.push((index, ViewRole::Instance(i as u16 + 1)));
+                        let mut map = MapSettings::new(presentation.values);
+                        map.presentation = presentation;
+                        if *compact {
+                            map.scale = MapScale::Compact;
+                        }
+                        self.displays.push(map);
+                    }
+                }
             }
         }
     }
@@ -94,8 +168,8 @@ impl Mirrors {
             let keep_offset = view.dm_control_awaiting_observation();
             let observes = |product| {
                 visible.iter().any(|&panel| {
-                    let (view, role) = self.panels[panel];
-                    view == index && mirror_product(role) == product
+                    self.panels[panel].0 == index
+                        && self.displays[panel].presentation.values == product
                 }) || (keep_offset && product == DeformableMirrorValues::EngineeringOffset)
             };
             if DeformableMirrorValues::ALL.into_iter().any(observes) {
@@ -224,7 +298,7 @@ impl Mirrors {
         let &(index, role) = self.panels.get(panel)?;
         mirror_sample(
             &self.views[index],
-            mirror_product(role),
+            mirror_product(&self.views[index], role),
             role == ViewRole::ShapeControl,
         )
     }
@@ -232,7 +306,7 @@ impl Mirrors {
     pub fn status(&self, panel: usize) -> &str {
         let (index, role) = self.panels[panel];
         self.views[index]
-            .native_dm_status(mirror_product(role))
+            .native_dm_status(mirror_product(&self.views[index], role))
             .or(self.instrument_error.as_deref())
             .unwrap_or("Connect to the configured RTC to load the instrument definition.")
     }
@@ -276,7 +350,7 @@ impl Mirrors {
         let mut animating = false;
         for &index in &self.active {
             let (view, role) = self.panels[index];
-            if mirror_product(role) == DeformableMirrorValues::Demanded {
+            if mirror_product(&self.views[view], role) == DeformableMirrorValues::Demanded {
                 animating |= self.views[view].update_dm_clipping(time_seconds);
             }
         }
@@ -300,7 +374,8 @@ fn mirror_panels(views: &[ViewPanel]) -> Vec<(usize, ViewRole)> {
             if role == ViewRole::ShapeControl {
                 // Keep the editor after the surface panels when cycling at the terminal.
                 shape_control = Some((index, role));
-            } else if view.requires_instrument() || view.has_native_dm_product(mirror_product(role))
+            } else if view.requires_instrument()
+                || view.has_native_dm_product(mirror_product(view, role))
             {
                 panels.push((index, role));
             }
@@ -326,12 +401,11 @@ pub(crate) fn mirror_sample(
     Some(sample)
 }
 
-fn mirror_product(role: ViewRole) -> DeformableMirrorValues {
-    match role {
-        ViewRole::Primary => DeformableMirrorValues::Demanded,
-        ViewRole::ShapeControl => DeformableMirrorValues::EngineeringOffset,
-        ViewRole::Wfs(_) => unreachable!("mirror panels only"),
-        ViewRole::Values(product) => product,
+fn mirror_product(view: &ViewPanel, role: ViewRole) -> DeformableMirrorValues {
+    if role == ViewRole::ShapeControl {
+        DeformableMirrorValues::EngineeringOffset
+    } else {
+        view.mirror_values(role).expect("registered surface")
     }
 }
 

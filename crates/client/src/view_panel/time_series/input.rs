@@ -114,7 +114,7 @@ impl TimeSeriesPanel {
         self.clear();
     }
 
-    pub(super) fn select_source(
+    pub(in crate::view_panel) fn select_source(
         &mut self,
         selection: Option<SourceMatchCriteria>,
         spec: &TimeSeriesView,

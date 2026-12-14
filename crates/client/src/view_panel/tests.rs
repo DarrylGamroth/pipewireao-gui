@@ -252,13 +252,13 @@ fn native_shwfs_flux_layers(output: &egui::FullOutput) -> usize {
 
 #[test]
 fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
-    use crate::workspace::WfsProduct;
+    use crate::workspace::WfsDisplay;
     let (mut panel, mut snapshot) = native_shwfs_fixture();
     let context = egui::Context::default();
     assert_eq!(panel.wfs_status(&snapshot), layout::DATA_AVAILABLE);
     snapshot.ndarray_observation_groups.clear();
     assert_eq!(panel.wfs_status(&snapshot), AWAITING_DATA);
-    for product in WfsProduct::ALL {
+    for product in [WfsDisplay::Flux, WfsDisplay::Slopes] {
         for content in [PanelContent::Display, PanelContent::Settings] {
             let output = context.run_test_ui(
                 egui::RawInput {
@@ -279,7 +279,7 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
             assert!(has("Subaperture"));
             assert_eq!(
                 has("Display scale"),
-                content == PanelContent::Settings && product == WfsProduct::Slopes
+                content == PanelContent::Settings && product == WfsDisplay::Slopes
             );
             if content == PanelContent::Display {
                 assert!(has("Awaiting data · Geometry only"));
@@ -295,21 +295,15 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
 #[test]
 fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
     use crate::client::{NDARRAY_OBSERVATION_GROUP_ROLES, ObservationSnapshot, ObservationState};
-    use crate::workspace::{PanelTab, WfsProduct, release_undisplayed_observations, view_tabs};
+    use crate::workspace::{PanelTab, WfsDisplay, release_undisplayed_observations, view_tabs};
     let (mut panel, mut snapshot) = native_shwfs_fixture();
     let detector = PanelTab::View("wfs".into());
-    let [flux, slopes] = WfsProduct::ALL.map(|p| PanelTab::Wfs("wfs".into(), p));
     assert_eq!(
         view_tabs(&panel).collect::<Vec<_>>(),
-        [detector.clone(), flux.clone(), slopes.clone()]
+        std::slice::from_ref(&detector)
     );
-    for (tab, title) in [
-        (&detector, "WFS · Detector"),
-        (&flux, "WFS · Flux"),
-        (&slopes, "WFS · Slopes"),
-    ] {
-        assert_eq!(tab.title(std::slice::from_ref(&panel)), title);
-    }
+    let flux = PanelTab::Instance("wfs".into(), 1);
+    let slopes = PanelTab::Instance("wfs".into(), 2);
     let mut spec = panel.overlay_spec().unwrap().clone();
     let OverlaySpec::ShackHartmannWavefrontSensor(sh) = &mut spec else {
         unreachable!()
@@ -320,6 +314,27 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
         .subaperture_origins
         .push([2, 2]);
     panel.set_overlay(wfs_overlay::WfsOverlay::new(spec, Default::default()));
+    for (mode, tab) in [(WfsDisplay::Flux, &flux), (WfsDisplay::Slopes, &slopes)] {
+        let index = panel.copy_count();
+        let role = if index == 0 {
+            crate::workspace::panel_routing::ViewRole::Primary
+        } else {
+            crate::workspace::panel_routing::ViewRole::Instance(index)
+        };
+        assert_eq!(panel.add_view(role).as_ref(), Some(tab));
+        assert_eq!(panel.wfs_display(index + 1), Some(mode));
+    }
+    assert_eq!(
+        view_tabs(&panel).collect::<Vec<_>>(),
+        [detector.clone(), flux.clone(), slopes.clone()]
+    );
+    for (tab, title) in [
+        (&detector, "WFS · Detector"),
+        (&flux, "WFS 2 · Flux"),
+        (&slopes, "WFS 3 · Slopes"),
+    ] {
+        assert_eq!(tab.title(std::slice::from_ref(&panel)), title);
+    }
     let group = snapshot.ndarray_observation_groups.get_mut("wfs").unwrap();
     let values = |values: &[f32]| {
         values
@@ -364,7 +379,19 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
                 events,
                 ..Default::default()
             },
-            |ui| panel.show_wfs_product(ui, product, &snapshot, PanelContent::Display),
+            |ui| {
+                panel.show_instance(
+                    ui,
+                    crate::workspace::panel_routing::ViewRole::Instance(product),
+                    &snapshot,
+                    ViewPanelOptions {
+                        show_tooltips: false,
+                        direct_engineering_access: false,
+                        content: PanelContent::Display,
+                    },
+                    &mut Vec::new(),
+                )
+            },
         )
     };
     let contains = |out: &egui::FullOutput, text| {
@@ -381,15 +408,11 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
             })
             .unwrap()
     };
-    let initial = draw(&mut panel, WfsProduct::Flux, vec![]);
+    let initial = draw(&mut panel, 1, vec![]);
     assert!(contains(&initial, "1 / 2"));
     let first = outline(&initial);
-    draw(
-        &mut panel,
-        WfsProduct::Flux,
-        primary_click(first.center() + first.size()),
-    );
-    let other = draw(&mut panel, WfsProduct::Slopes, vec![]);
+    draw(&mut panel, 1, primary_click(first.center() + first.size()));
+    let other = draw(&mut panel, 2, vec![]);
     for text in ["2 / 2", "(2, 2)", "-0.75000", "3200.000", "Yes"] {
         assert!(contains(&other, text), "{text}");
     }
@@ -403,10 +426,7 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
         egui::vec2(800., 600.),
         primary_click(second.center() - second.size()),
     );
-    assert!(contains(
-        &draw(&mut panel, WfsProduct::Slopes, vec![]),
-        "1 / 2"
-    ));
+    assert!(contains(&draw(&mut panel, 2, vec![]), "1 / 2"));
 
     // Maps share the three products when the image is hidden. Releasing
     // either map alone must not cancel the surviving map's subscriptions.
@@ -2576,4 +2596,73 @@ fn dm_configured_palette_initializes_every_product_and_shape_preview() {
         );
     }
     assert_eq!(dm.control_presentation().colormap, ScalarColormap::Viridis);
+}
+
+#[test]
+fn shwfs_view_instances_restore_independent_presentations_and_one_stream_group() {
+    use crate::workspace::{PanelTab, WfsDisplay, release_undisplayed_observations};
+    let (mut panel, snapshot) = native_shwfs_fixture();
+    panel.overlay_mut().unwrap().mode = WfsDisplay::Slopes;
+    let copy = panel
+        .add_view(crate::workspace::panel_routing::ViewRole::Primary)
+        .unwrap();
+    let original = PanelTab::View("wfs".into());
+    let mut saved = panel.presentation().unwrap();
+    let ViewPresentation::NdArray {
+        overlay: Some(ref mut config),
+        ..
+    } = saved
+    else {
+        panic!()
+    };
+    config.mode = WfsDisplay::Slopes;
+    let saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    let (mut restored, _) = native_shwfs_fixture();
+    assert!(restored.restore_presentation(&saved));
+    restored.restore_displays(&panel.saved_displays());
+    assert_eq!(restored.wfs_display(0), Some(WfsDisplay::Slopes));
+    assert_eq!(restored.wfs_display(1), Some(WfsDisplay::Detector));
+    assert_eq!(restored.wfs_display(2), None);
+    for tabs in [vec![copy.clone()], vec![original.clone(), copy]] {
+        let mut intents = Vec::new();
+        release_undisplayed_observations(
+            |_| true,
+            &tabs.into_iter().collect(),
+            &snapshot,
+            std::slice::from_mut(&mut restored),
+            &mut intents,
+        );
+        let mut expected = Vec::new();
+        restored.request_primary_observations(&mut expected);
+        assert!(!expected.is_empty());
+        assert_eq!(intents.len(), expected.len());
+    }
+}
+
+#[test]
+fn ordinary_camera_copy_restores_without_creating_another_source() {
+    use crate::workspace::{panel_routing::ViewRole, release_undisplayed_observations, view_tabs};
+    let mut camera = video_panel_for("camera");
+    let copy = camera.add_view(ViewRole::Primary).unwrap();
+    assert_eq!(copy.title(std::slice::from_ref(&camera)), "Video 2");
+    let mut restored = video_panel_for("camera");
+    restored.restore_from(&camera);
+    assert_eq!(restored.copy_count(), 1);
+    let mut other = video_panel_for("another camera");
+    other.restore_from(&camera);
+    assert_eq!(other.copy_count(), 0);
+    let mut intents = Vec::new();
+    let mut expected = Vec::new();
+    camera.request_primary_observations(&mut expected);
+    for active in [vec![copy], view_tabs(&camera).collect()] {
+        intents.clear();
+        release_undisplayed_observations(
+            |_| true,
+            &active.into_iter().collect(),
+            &Default::default(),
+            std::slice::from_mut(&mut restored),
+            &mut intents,
+        );
+        assert_eq!(intents.len(), expected.len());
+    }
 }

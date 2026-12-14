@@ -14,7 +14,7 @@ use super::PanelTab;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ViewRole {
     Primary,
-    Wfs(super::WfsProduct),
+    Instance(u16),
     ShapeControl,
     Values(DeformableMirrorValues),
 }
@@ -24,28 +24,43 @@ impl ViewRole {
         match self {
             Self::Primary | Self::Values(DeformableMirrorValues::Demanded) => "Demanded",
             Self::ShapeControl => "Shape control",
-            Self::Wfs(product) => product.label(),
+            Self::Instance(_) => "View",
             Self::Values(DeformableMirrorValues::Applied) => "Applied",
             Self::Values(DeformableMirrorValues::EngineeringOffset) => "Offset",
             Self::Values(DeformableMirrorValues::Residual) => "Residual",
         }
     }
 
+    pub fn instance(self) -> u16 {
+        match self {
+            Self::Instance(index) => index,
+            _ => 0,
+        }
+    }
+
     pub fn title(self, view: &ViewPanel) -> String {
-        if super::wfs_products(view.overlay_spec()).is_some() {
-            return super::wfs_title(
-                view.title(),
-                if let Self::Wfs(product) = self {
-                    Some(product)
-                } else {
-                    None
-                },
-            );
+        if let Some(display) = view.wfs_display(self.instance()) {
+            return display.title(view.title(), self.instance());
         }
         if view.has_dm_panels() {
-            format!("{} · {}", view.title(), self.label())
+            format!("{} · {}", view.title(), self.display_label(view))
         } else {
-            view.title().to_owned()
+            self.numbered(view.title())
+        }
+    }
+
+    pub fn display_label(self, view: &ViewPanel) -> String {
+        self.numbered(
+            view.mirror_values(self)
+                .map_or_else(|| self.label(), |p| Self::Values(p).label()),
+        )
+    }
+
+    fn numbered(self, label: &str) -> String {
+        if let Self::Instance(i) = self {
+            format!("{label} {}", u32::from(i) + 1)
+        } else {
+            label.into()
         }
     }
 }
@@ -78,7 +93,7 @@ impl PanelTab {
             Self::FitsInspection => PanelRoute::FitsInspection,
             Self::EventLog => PanelRoute::EventLog,
             Self::View(id) => PanelRoute::View(id, ViewRole::Primary),
-            Self::Wfs(id, product) => PanelRoute::View(id, ViewRole::Wfs(*product)),
+            Self::Instance(id, product) => PanelRoute::View(id, ViewRole::Instance(*product)),
             Self::DmControl(id) => PanelRoute::View(id, ViewRole::ShapeControl),
             Self::DmApplied(id) => {
                 PanelRoute::View(id, ViewRole::Values(DeformableMirrorValues::Applied))
@@ -189,19 +204,18 @@ impl PanelRenderer<'_> {
                     ui.separator();
                 }
                 match role {
-                    ViewRole::Wfs(product) => {
-                        view.show_wfs_product(ui, product, self.snapshot, content)
-                    }
-                    ViewRole::Primary => view.show_content(
-                        ui,
-                        self.snapshot,
-                        ViewPanelOptions {
-                            show_tooltips: self.show_source_control_tooltips,
-                            direct_engineering_access: self.direct_engineering_access,
-                            content,
-                        },
-                        self.intents,
-                    ),
+                    ViewRole::Primary | ViewRole::Instance(_) | ViewRole::Values(_) => view
+                        .show_instance(
+                            ui,
+                            role,
+                            self.snapshot,
+                            ViewPanelOptions {
+                                show_tooltips: self.show_source_control_tooltips,
+                                direct_engineering_access: self.direct_engineering_access,
+                                content,
+                            },
+                            self.intents,
+                        ),
                     ViewRole::ShapeControl => {
                         if self.panel_preview {
                             view.show_dm_control_content(ui, content);
@@ -214,9 +228,6 @@ impl PanelRenderer<'_> {
                             );
                         }
                     }
-                    ViewRole::Values(values) => {
-                        view.show_dm_values_content(ui, values, content);
-                    }
                 }
             }
             PanelRoute::Removed | PanelRoute::EventLog => {}
@@ -227,14 +238,29 @@ impl PanelRenderer<'_> {
         match tab.route() {
             PanelRoute::View(id, role) => {
                 if let Some(view) = self.views.iter().find(|view| view.id() == id) {
+                    if view.can_add_view(role) && view.wfs_display(role.instance()).is_none() {
+                        ui.label("Use Add view in Settings to compare display settings on the same source.");
+                    }
+                    if let Some(product) = view.mirror_values(role) {
+                        view.show_dm_values_help(ui, product);
+                        return;
+                    }
                     match role {
-                        ViewRole::Primary => view.show_help(ui),
-                        ViewRole::Wfs(product) => {
-                            ui.label(match product {
-                                super::WfsProduct::Flux => "Colour shows subaperture flux. Red crosses indicate invalid measurements.",
-                                super::WfsProduct::Slopes => "Arrows show centroid displacements in detector coordinates. Red crosses indicate invalid measurements.",
-                            });
-                            ui.label("Click a subaperture or enter its number in Settings. The yellow outline follows the selection across this sensor’s detector, flux and slopes.");
+                        ViewRole::Primary | ViewRole::Instance(_) => {
+                            if let Some(display) = view.wfs_display(role.instance()) {
+                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view opens another copy with independent display settings. Click a subaperture to select it in every view of this sensor.");
+                                match display {
+                                    super::WfsDisplay::Detector => view.show_help(ui),
+                                    super::WfsDisplay::Flux => {
+                                        ui.label("Colour shows subaperture flux. Red crosses indicate invalid measurements.");
+                                    }
+                                    super::WfsDisplay::Slopes => {
+                                        ui.label("Arrows show centroid displacements in detector coordinates. Red crosses indicate invalid measurements.");
+                                    }
+                                }
+                            } else {
+                                view.show_help(ui);
+                            }
                         }
                         ViewRole::ShapeControl => view.show_dm_control_help(ui),
                         ViewRole::Values(values) => view.show_dm_values_help(ui, values),

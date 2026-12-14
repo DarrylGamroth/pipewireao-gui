@@ -28,6 +28,16 @@ impl PipeWireAoApp {
     }
 
     pub(super) fn show_arrange_layout(&mut self, context: &egui::Context) {
+        if let Some(tiles) = &mut self.tiles_workspace {
+            for view in &mut self.views {
+                if let Some(tab) = view.take_added_view() {
+                    tiles.register(tab.clone());
+                    tiles.reveal(&tab);
+                    self.navigation.select(tab);
+                    context.request_repaint();
+                }
+            }
+        }
         let choices = super::workspace::panel_choices(&self.views);
         if let Some(layout) = self.arrange_ui.show(context, &choices)
             && let Some(tiles) = &mut self.tiles_workspace
@@ -144,7 +154,7 @@ impl PipeWireAoApp {
                 }
             }
             PanelTab::View(id)
-            | PanelTab::Wfs(id, _)
+            | PanelTab::Instance(id, _)
             | PanelTab::DmControl(id)
             | PanelTab::DmApplied(id)
             | PanelTab::DmOffset(id)
@@ -153,12 +163,25 @@ impl PipeWireAoApp {
                 |view| {
                     let snapshot = self.client_model.snapshot();
                     match tab.route() {
+                        PanelRoute::View(_, role @ ViewRole::Instance(_))
+                            if view.has_dm_panels() =>
+                        {
+                            view.mirror_values(role).map_or("unavailable", |product| {
+                                view.dm_product_status(product, snapshot)
+                            })
+                        }
                         PanelRoute::View(_, ViewRole::Values(product)) => {
                             view.dm_product_status(product, snapshot)
                         }
                         PanelRoute::View(_, ViewRole::ShapeControl) => view
                             .dm_product_status(DeformableMirrorValues::EngineeringOffset, snapshot),
-                        PanelRoute::View(_, ViewRole::Wfs(_)) => view.wfs_status(snapshot),
+                        PanelRoute::View(_, role)
+                            if view.wfs_display(role.instance()).is_some_and(|display| {
+                                display != super::workspace::WfsDisplay::Detector
+                            }) =>
+                        {
+                            view.wfs_status(snapshot)
+                        }
                         _ => view.status(snapshot),
                     }
                 },

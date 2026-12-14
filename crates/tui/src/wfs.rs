@@ -3,7 +3,11 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec, SourceBinding},
     view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages},
-    workspace::{PanelTab, WfsProduct, wfs_products, wfs_title},
+    workspace::{
+        PanelTab, WfsDisplay,
+        arrange::{MAX_PANELS, WfsViewSettings, WfsViews},
+        instance_tab, wfs_products,
+    },
     workspace_navigation::ViewGroups,
 };
 use ratatui::{
@@ -23,9 +27,12 @@ use crate::{
 };
 mod map;
 
+#[derive(Clone)]
 struct Sensor {
     id: String,
-    product: Option<WfsProduct>,
+    instance: u16,
+    display: WfsDisplay,
+    shwfs: bool,
     title: String,
     source: SourceBinding,
     kind: &'static str,
@@ -37,6 +44,8 @@ struct Sensor {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
+    Display,
+    AddView,
     View,
     Scale,
     Selection,
@@ -45,6 +54,8 @@ enum Field {
 
 #[derive(Default)]
 pub struct Wfs {
+    added: Option<usize>,
+    changed: bool,
     sensors: Vec<Sensor>,
     selected: usize,
     observing: Vec<usize>,
@@ -54,9 +65,10 @@ pub struct Wfs {
 
 impl Wfs {
     pub fn configure(&mut self, document: Option<&OperatorViewDocument>) {
+        let saved = self.saved_views();
         let mut previous = std::mem::take(&mut self.sensors);
         let selected = previous.get(self.selected).map(Sensor::tab);
-        let mut maps = Vec::new();
+
         self.sensors = document
             .map(|document| {
                 document
@@ -81,33 +93,16 @@ impl Wfs {
                             _ => return None,
                         };
                         let readout = WfsReadout::new(overlay).map(Rc::new);
-                        let panel = |product: Option<WfsProduct>| Sensor {
-                            id: view.id().to_owned(),
-                            product,
-                            title: if products.is_some() {
-                                wfs_title(title, product)
-                            } else {
-                                title.clone()
-                            },
-                            source: products
-                                .zip(product)
-                                .map_or(source, |(bindings, product)| product.binding(bindings))
-                                .clone(),
-                            kind,
-                            readout: readout.clone(),
-                            scale: MapScale::default(),
-                            rows: TableState::default(),
-                            show_table: false,
-                        };
-                        if products.is_some() {
-                            maps.extend(WfsProduct::ALL.map(|product| panel(Some(product))));
-                        }
-                        Some(panel(None))
+                        Some(Sensor {
+                            id:view.id().to_owned(), instance:0, display:WfsDisplay::Detector, shwfs:products.is_some(),
+                            title:title.clone(), source:source.clone(), kind, readout,
+                            scale:MapScale::default(), rows:TableState::default(), show_table:false,
+                        })
                     })
                     .collect()
             })
             .unwrap_or_default();
-        self.sensors.extend(maps);
+        self.restore_views(&saved);
         self.observing.clear();
         self.detectors.clear();
         self.settings = None;
@@ -118,7 +113,7 @@ impl Wfs {
         for sensor in &mut self.sensors {
             if let Some(old) = previous
                 .iter_mut()
-                .find(|old| old.id == sensor.id && old.product == sensor.product)
+                .find(|old| old.id == sensor.id && old.instance == sensor.instance)
             {
                 if let (Some(readout), Some(previous)) = (&sensor.readout, &old.readout) {
                     readout.select(previous.selected());
@@ -131,6 +126,81 @@ impl Wfs {
         }
     }
 
+    pub fn saved_views(&self) -> WfsViews {
+        let mut saved = WfsViews::new();
+        for s in self.sensors.iter().filter(|s| s.shwfs) {
+            saved
+                .entry(s.id.clone())
+                .or_default()
+                .push(WfsViewSettings {
+                    display: s.display,
+                    table: s.show_table,
+                    compact: matches!(s.scale, MapScale::Compact),
+                });
+        }
+        saved
+    }
+
+    pub fn restore_views(&mut self, saved: &WfsViews) {
+        for (id, views) in saved {
+            let Some(primary) = self
+                .sensors
+                .iter()
+                .position(|s| s.shwfs && &s.id == id && s.instance == 0)
+            else {
+                continue;
+            };
+            for (i, view) in views.iter().enumerate() {
+                let Ok(instance) = u16::try_from(i) else {
+                    break;
+                };
+                let index = if let Some(index) = self.panel_index(&instance_tab(id, instance)) {
+                    index
+                } else {
+                    let mut sensor = self.sensors[primary].clone();
+                    sensor.instance = instance;
+                    self.sensors.push(sensor);
+                    self.sensors.len() - 1
+                };
+                let s = &mut self.sensors[index];
+                s.display = view.display;
+                s.show_table = view.table;
+                s.scale = if view.compact {
+                    MapScale::Compact
+                } else {
+                    MapScale::Fit
+                };
+            }
+        }
+    }
+
+    pub fn can_add_view(&self) -> bool {
+        self.sensors.get(self.selected).is_some_and(|sensor| {
+            sensor.shwfs && self.sensors.iter().filter(|s| s.id == sensor.id).count() < MAX_PANELS
+        })
+    }
+
+    pub fn add_view(&mut self) -> Option<usize> {
+        let mut copy = self.sensors.get(self.selected)?.clone();
+        let count = self.sensors.iter().filter(|s| s.id == copy.id).count();
+        if !copy.shwfs || count >= MAX_PANELS {
+            return None;
+        }
+        copy.instance = count as u16;
+        copy.display = copy.display.cycle(false);
+        copy.show_table = false;
+        self.sensors.push(copy);
+        Some(self.sensors.len() - 1)
+    }
+
+    pub fn take_added(&mut self) -> Option<usize> {
+        self.added.take()
+    }
+
+    pub fn take_settings_change(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
     pub fn add_to_workspace<'a>(
         &self,
         groups: &mut ViewGroups<'_, PanelTab>,
@@ -139,7 +209,7 @@ impl Wfs {
         for sensor in &self.sensors {
             groups.add_source_view(
                 sensor.tab(),
-                &sensor.title,
+                &sensor.label(),
                 sensor.kind,
                 &sensor.source,
                 authored_group(&sensor.id),
@@ -152,14 +222,14 @@ impl Wfs {
     }
 
     pub fn panel_index(&self, tab: &PanelTab) -> Option<usize> {
-        let (id, product) = match tab {
-            PanelTab::View(id) => (id, None),
-            PanelTab::Wfs(id, product) => (id, Some(*product)),
+        let (id, instance) = match tab {
+            PanelTab::View(id) => (id, 0),
+            PanelTab::Instance(id, instance) => (id, *instance),
             _ => return None,
         };
         self.sensors
             .iter()
-            .position(|sensor| &sensor.id == id && sensor.product == product)
+            .position(|s| &s.id == id && s.instance == instance)
     }
 
     pub fn has_sensors(&self) -> bool {
@@ -221,11 +291,26 @@ impl Wfs {
             match settings.key(
                 key,
                 || self.setting_sections(),
-                |field| matches!(field, Field::View | Field::Scale),
+                |field| matches!(field, Field::View | Field::Scale | Field::Display),
             ) {
                 Some(Action::Activate(row, key)) => match row.field {
-                    Field::View => self.toggle_view(),
-                    Field::Scale => self.sensors[self.selected].scale.toggle(),
+                    Field::Display => {
+                        let sensor = &mut self.sensors[self.selected];
+                        sensor.display = sensor.display.cycle(key == KeyCode::Left);
+                        self.changed = true;
+                    }
+                    Field::AddView if key == KeyCode::Enter => {
+                        self.added = self.add_view();
+                        self.changed = self.added.is_some();
+                    }
+                    Field::View => {
+                        self.toggle_view();
+                        self.changed = true;
+                    }
+                    Field::Scale => {
+                        self.sensors[self.selected].scale.toggle();
+                        self.changed = true;
+                    }
                     Field::Selection if key == KeyCode::Enter => settings.begin_edit(row, ()),
                     _ => {}
                 },
@@ -265,6 +350,14 @@ impl Wfs {
         let read_only = |label, value| Setting::read_only(Field::ReadOnly(label), label, value);
         let mut display = Vec::new();
         if self.has_map() {
+            if sensor.shwfs {
+                display.push(Setting::new(
+                    Field::Display,
+                    "Display",
+                    sensor.display.label(),
+                ));
+                display.push(Setting::new(Field::AddView, "Add view", "Enter"));
+            }
             display.extend([
                 Setting::new(
                     Field::View,
@@ -291,10 +384,7 @@ impl Wfs {
             Section::new(
                 "Source",
                 "Source",
-                vec![read_only(
-                    sensor.product.map_or("Detector", WfsProduct::label),
-                    sensor.source.node_name.clone(),
-                )],
+                vec![read_only("Detector", sensor.source.node_name.clone())],
             ),
             Section::new("Display", "Display", display),
             Section::new("Metadata", "Metadata", metadata),
@@ -385,18 +475,22 @@ impl Wfs {
             .filter_map(|index| {
                 let panel = self.sensors.get(index)?;
                 let readout = panel.readout.as_ref()?;
-                if panel.product.is_none()
+                let primary = self
+                    .sensors
+                    .iter()
+                    .position(|s| s.id == panel.id && s.instance == 0)?;
+                if panel.display == WfsDisplay::Detector
                     && readout.shack_hartmann_layout().is_some()
                     && panel.kind == "ndarray"
                     && !panel.show_table
                 {
-                    detectors.push(index);
+                    detectors.push(primary);
                 }
-                self.sensors
-                    .iter()
-                    .position(|s| s.id == panel.id && s.product.is_none())
+                Some(primary)
             })
             .collect();
+        detectors.sort_unstable();
+        detectors.dedup();
         visible.sort_unstable();
         visible.dedup();
         let mut intents = Vec::new();
@@ -436,8 +530,8 @@ impl Wfs {
     pub fn draw_settings(&mut self, frame: &mut Frame<'_>, area: Rect) -> Rect {
         let sections = self.setting_sections();
         if let Some(settings) = &mut self.settings {
-            let title = &self.sensors[self.selected].title;
-            return settings.draw(frame, area, title, sections, "");
+            let title = self.sensors[self.selected].label();
+            return settings.draw(frame, area, &title, sections, "");
         }
         Rect::default()
     }
@@ -453,13 +547,14 @@ impl Wfs {
     ) {
         let sensor = &mut self.sensors[index];
         sensor.sync_row();
-        let block = style.block(&sensor.title);
+        let label = sensor.label();
+        let block = style.block(&label);
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;
         };
         let samples = readout.samples(snapshot, &sensor.id);
-        let image = sensor.product.is_none()
+        let image = sensor.display == WfsDisplay::Detector
             && !sensor.show_table
             && readout.shack_hartmann_layout().is_some();
         let detector = if image {
@@ -492,7 +587,7 @@ impl Wfs {
                 map::Display {
                     readout,
                     layout,
-                    product: sensor.product,
+                    product: sensor.display,
                     detector,
                     samples: samples.as_ref().and_then(|samples| match samples {
                         WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
@@ -616,9 +711,14 @@ impl Wfs {
 
 impl Sensor {
     fn tab(&self) -> PanelTab {
-        match self.product {
-            Some(product) => PanelTab::Wfs(self.id.clone(), product),
-            None => PanelTab::View(self.id.clone()),
+        instance_tab(&self.id, self.instance)
+    }
+
+    fn label(&self) -> String {
+        if self.shwfs {
+            self.display.title(&self.title, self.instance)
+        } else {
+            self.title.clone()
         }
     }
 

@@ -209,6 +209,9 @@ pub(super) struct TimeSeriesPanel {
 }
 
 impl TimeSeriesPanel {
+    pub(super) fn selection(&self) -> &Option<crate::client::SourceMatchCriteria> {
+        &self.presentation.selected_source
+    }
     fn time_bounds(&self) -> [f64; 2] {
         let latest = self
             .history

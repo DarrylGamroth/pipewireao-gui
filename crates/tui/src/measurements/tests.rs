@@ -63,7 +63,7 @@ view:
 }
 
 fn visible(measurements: &Measurements) -> Vec<usize> {
-    (0..measurements.views.len())
+    (0..measurements.panel_count())
         .filter(|&index| measurements.panel_open(index))
         .collect()
 }
@@ -867,4 +867,77 @@ fn spectrum_panel_uses_source_bins_and_keyboard_settings() {
             .unwrap()
             .starts_with("frequency_hz,")
     );
+}
+
+#[test]
+fn chart_copies_observe_once_retain_distinct_windows_and_rebind_together() {
+    let mut plots = measurements();
+    let (mut model, [rms, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    let copy = plots.add_view().unwrap();
+    assert_eq!(
+        plots.panel_index(&PanelTab::Instance("rms".into(), 1)),
+        Some(copy)
+    );
+    assert_eq!(plots.observe(model.snapshot(), vec![0, copy]).len(), 1);
+    for intent in plots.observe(model.snapshot(), vec![0, copy]) {
+        for request in model.reduce_intent(intent) {
+            model.adapter_submission_succeeded(&request);
+        }
+    }
+    sample(&mut model, rms, 1, &[3., 5.]);
+    plots.ingest(model.snapshot(), &[0, copy]);
+    for index in [0, copy] {
+        assert!(plots.chart(index).measurement_plot().is_some());
+    }
+    plots.select(copy);
+    choose_setting(&mut plots, model.snapshot(), "Time window");
+    type_setting(&mut plots, model.snapshot(), "3");
+    assert_eq!(
+        plots
+            .chart_mut(copy)
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .time_window_seconds,
+        3.
+    );
+    assert_ne!(
+        plots
+            .chart_mut(0)
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .time_window_seconds,
+        3.
+    );
+    plots.set_open(0, false);
+    assert!(
+        matches!(plots.observe(model.snapshot(),vec![copy]).as_slice(),[ClientIntent::RequestObservation{source,..}] if *source==rms)
+    );
+    assert!(plots.chart(0).measurement_plot().is_none());
+    assert!(plots.chart(copy).measurement_plot().is_some());
+    choose_setting(&mut plots, model.snapshot(), "Ndarray source");
+    for index in [0, copy] {
+        assert!(plots.chart(index).measurement_plot().is_none());
+        assert_eq!(
+            plots
+                .chart_mut(index)
+                .chart_settings()
+                .unwrap()
+                .presentation()
+                .selected_source
+                .as_ref()
+                .unwrap()
+                .name,
+            "slopes"
+        );
+    }
+    assert!(
+        matches!(plots.observe(model.snapshot(),vec![copy]).as_slice(),[ClientIntent::RequestObservation{source,..}] if *source==slopes)
+    );
+    assert!(matches!(
+        plots.observe(model.snapshot(), vec![]).as_slice(),
+        [ClientIntent::StopObservation { .. }]
+    ));
 }

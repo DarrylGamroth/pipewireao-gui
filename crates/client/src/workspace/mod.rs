@@ -41,7 +41,8 @@ pub enum PanelTab {
     /// Read old workspace files; removed from the registry and pruned on restore.
     ActuatorLayoutStudy,
     View(String),
-    Wfs(String, WfsProduct),
+    #[serde(alias = "Wfs")]
+    Instance(String, u16),
     DmControl(String),
     DmApplied(String),
     DmOffset(String),
@@ -50,31 +51,46 @@ pub enum PanelTab {
     PyramidDifferentialSignalPreview,
 }
 
-/// Independent maps for a configured Shack-Hartmann detector.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub enum WfsProduct {
+/// Display choice for one instance of a configured Shack–Hartmann sensor.
+/// The display can change without changing the saved layout or the RTC binding.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum WfsDisplay {
+    #[default]
+    Detector,
     Flux,
     Slopes,
 }
 
-impl WfsProduct {
-    pub const ALL: [Self; 2] = [Self::Flux, Self::Slopes];
+impl WfsDisplay {
+    pub const ALL: [Self; 3] = [Self::Detector, Self::Flux, Self::Slopes];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Detector => "Detector",
             Self::Flux => "Flux",
             Self::Slopes => "Slopes",
         }
     }
 
-    pub fn binding(
-        self,
-        products: &crate::operator_view::NativeShackHartmannProducts,
-    ) -> &crate::operator_view::SourceBinding {
-        match self {
-            Self::Flux => &products.flux.source,
-            Self::Slopes => &products.slopes.source,
+    pub fn cycle(self, backwards: bool) -> Self {
+        let i = Self::ALL.iter().position(|&m| m == self).unwrap();
+        Self::ALL[(i + if backwards { Self::ALL.len() - 1 } else { 1 }) % Self::ALL.len()]
+    }
+
+    pub fn title(self, sensor: &str, instance: u16) -> String {
+        if instance == 0 {
+            format!("{sensor} · {}", self.label())
+        } else {
+            format!("{sensor} {} · {}", instance + 1, self.label())
         }
+    }
+}
+
+/// The original panel keeps its pre-existing layout identity.
+pub fn instance_tab(id: &str, instance: u16) -> PanelTab {
+    match instance {
+        0 => PanelTab::View(id.into()),
+        _ => PanelTab::Instance(id.into(), instance),
     }
 }
 
@@ -87,13 +103,6 @@ pub fn wfs_products(
         }
         _ => None,
     }
-}
-
-pub fn wfs_title(title: &str, product: Option<WfsProduct>) -> String {
-    format!(
-        "{title} · {}",
-        product.map_or("Detector", WfsProduct::label)
-    )
 }
 
 impl PanelTab {
@@ -113,10 +122,10 @@ impl PanelTab {
                         || format!("Unavailable view: {id}"),
                         |view| role.title(view),
                     ),
-                    ViewRole::Wfs(_) => view
-                        .filter(|view| wfs_products(view.overlay_spec()).is_some())
+                    ViewRole::Instance(_) => view
+                        .filter(|view| (1..=view.copy_count()).contains(&role.instance()))
                         .map_or_else(
-                            || format!("Unavailable WFS panel: {id}"),
+                            || format!("Unavailable panel: {id}"),
                             |view| role.title(view),
                         ),
                     role => view.filter(|view| view.has_dm_panels()).map_or_else(
@@ -161,6 +170,8 @@ pub struct SettingsPopup {
 pub struct WorkspaceState {
     pub schema_version: u16,
     pub view_kinds: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    copies: BTreeMap<String, Vec<crate::view_panel::SavedDisplay>>,
     #[serde(default)]
     pub view_presentations: BTreeMap<String, ViewPresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,11 +425,17 @@ pub fn update_chart_histories(
         return;
     };
     for view in views {
-        let tab = PanelTab::View(view.id().to_owned());
-        if tiles.admits(&tab)
-            && ((display_active && tiles.displayed(&tab)) || view.background_history_enabled())
-        {
-            view.update_time_series(snapshot);
+        if view.chart(0).is_none() {
+            continue;
+        }
+        for i in 0..=view.copy_count() {
+            let tab = instance_tab(view.id(), i);
+            if tiles.admits(&tab)
+                && let Some(chart) = view.chart_mut(i)
+                && ((display_active && tiles.displayed(&tab)) || chart.background_history_enabled())
+            {
+                chart.update_time_series(snapshot);
+            }
         }
     }
 }
@@ -433,6 +450,24 @@ pub fn release_undisplayed_observations(
 ) {
     let mut observing = displayed.clone();
     for view in views.iter_mut() {
+        if view.copy_count() > 0 && view.chart(0).is_some() {
+            for i in 0..=view.copy_count() {
+                let tab = instance_tab(view.id(), i);
+                if !displayed.contains(&tab)
+                    && let Some(chart) = view.chart_mut(i)
+                {
+                    if !open(&tab) {
+                        chart.hide(&mut Vec::new());
+                    } else if chart.background_history_enabled() {
+                        chart.update_time_series(snapshot);
+                        observing.insert(tab);
+                    } else {
+                        chart.pause_observations(&mut Vec::new());
+                    }
+                }
+            }
+            continue;
+        }
         let tab = PanelTab::View(view.id().to_owned());
         if open(&tab) && !displayed.contains(&tab) && view.background_history_enabled() {
             view.update_time_series(snapshot);
@@ -472,27 +507,64 @@ fn release_observations(
         if view.has_native_dm_products() {
             let id = view.id().to_owned();
             let control_displayed = observing(&PanelTab::DmControl(id.clone()));
+            let wanted = DeformableMirrorValues::ALL.map(|product| {
+                let tab = match product {
+                    DeformableMirrorValues::Demanded => PanelTab::View(id.clone()),
+                    DeformableMirrorValues::Applied => PanelTab::DmApplied(id.clone()),
+                    DeformableMirrorValues::EngineeringOffset => PanelTab::DmOffset(id.clone()),
+                    DeformableMirrorValues::Residual => PanelTab::DmResidual(id.clone()),
+                };
+                let enabled = observing(&tab)
+                    || (1..=view.copy_count()).any(|i| {
+                        view.mirror_values(ViewRole::Instance(i)) == Some(product)
+                            && observing(&instance_tab(&id, i))
+                    });
+                if enabled
+                    && view.copy_count() > 0
+                    && !(control_displayed
+                        && product == DeformableMirrorValues::EngineeringOffset
+                        && view.dm_shape_control_binding().is_some())
+                {
+                    view.request_dm_observation(product, intents);
+                }
+                (product, enabled)
+            });
             view.release_dm_observations(
-                |product| {
-                    let tab = match product {
-                        DeformableMirrorValues::Demanded => PanelTab::View(id.clone()),
-                        DeformableMirrorValues::Applied => PanelTab::DmApplied(id.clone()),
-                        DeformableMirrorValues::EngineeringOffset => PanelTab::DmOffset(id.clone()),
-                        DeformableMirrorValues::Residual => PanelTab::DmResidual(id.clone()),
-                    };
-                    observing(&tab)
-                },
+                |product| wanted.contains(&(product, true)),
                 control_displayed,
                 intents,
             );
-        } else if !observing(&PanelTab::View(view.id().into())) {
-            if wfs_products(view.overlay_spec()).is_some()
-                && WfsProduct::ALL
-                    .into_iter()
-                    .any(|product| observing(&PanelTab::Wfs(view.id().into(), product)))
-            {
+        } else if wfs_products(view.overlay_spec()).is_some() {
+            let mut any = false;
+            let mut detector = false;
+            for index in 0..=view.copy_count() {
+                if observing(&instance_tab(view.id(), index)) {
+                    any = true;
+                    detector |= view.wfs_display(index) == Some(WfsDisplay::Detector);
+                }
+            }
+            if detector {
+                view.request_primary_observations(intents);
+            } else if any {
                 view.request_wfs_only(snapshot, intents);
             } else if open(&PanelTab::View(view.id().into())) {
+                view.pause_observations(intents);
+            } else {
+                view.hide(intents);
+            }
+        } else if view.copy_count() > 0 {
+            let active = (0..=view.copy_count()).find(|&i| observing(&instance_tab(view.id(), i)));
+            if let Some(i) = active {
+                view.chart(i)
+                    .unwrap_or(view)
+                    .request_primary_observations(intents);
+            } else if (0..=view.copy_count()).any(|i| open(&instance_tab(view.id(), i))) {
+                view.pause_observations(intents);
+            } else {
+                view.hide(intents);
+            }
+        } else if !observing(&PanelTab::View(view.id().into())) {
+            if open(&PanelTab::View(view.id().into())) {
                 view.pause_observations(intents);
             } else {
                 view.hide(intents);
@@ -553,9 +625,7 @@ pub fn view_tabs(view: &ViewPanel) -> impl Iterator<Item = PanelTab> + '_ {
     ]
     .into_iter()
     .flatten()
-    .chain(WfsProduct::ALL.into_iter().filter_map(move |product| {
-        wfs_products(view.overlay_spec()).map(|_| PanelTab::Wfs(view.id().to_owned(), product))
-    }))
+    .chain((1..=view.copy_count()).map(|i| instance_tab(view.id(), i)))
 }
 
 /// Closed panel registry, shared by menus, navigation and the browser fixture.
@@ -590,6 +660,11 @@ impl WorkspaceState {
         Self {
             schema_version: WORKSPACE_SCHEMA_VERSION,
             view_kinds: configured_view_kinds(views),
+            copies: views
+                .iter()
+                .filter(|v| v.copy_count() > 0)
+                .map(|v| (v.id().to_owned(), v.saved_displays()))
+                .collect(),
             view_presentations: views
                 .iter()
                 .filter_map(|view| {
@@ -653,8 +728,10 @@ pub fn restore_workspace(
             .get(view.id())
             .is_some_and(|kind| kind == view.kind())
             && let Some(presentation) = workspace.view_presentations.get(view.id())
+            && view.restore_presentation(presentation)
+            && let Some(copies) = workspace.copies.get(view.id())
         {
-            view.restore_presentation(presentation);
+            view.restore_displays(copies);
         }
     }
     let update_rate = if (MINIMUM_UPDATE_RATE_MILLIS..=MAXIMUM_UPDATE_RATE_MILLIS)
@@ -683,6 +760,12 @@ pub fn restore_tiles(
     views: &[ViewPanel],
     saved_kinds: &BTreeMap<String, String>,
 ) {
+    // The browser can restore presentation state after constructing the tile registry.
+    for view in views {
+        for index in 1..=view.copy_count() {
+            tiles.register(instance_tab(view.id(), index));
+        }
+    }
     tiles.restore(saved, |tab| match tab.route() {
         PanelRoute::View(id, _) => views.iter().any(|view| {
             view.id() == id && saved_kinds.get(id).is_some_and(|kind| kind == view.kind())
@@ -699,32 +782,10 @@ pub fn configure_preview_panels(views: &mut [ViewPanel], enabled: bool) {
 }
 
 pub fn replace_view_panels(current: &mut Vec<ViewPanel>, mut next: Vec<ViewPanel>) {
-    let current_kinds: HashMap<_, _> = current
-        .iter()
-        .map(|view| (view.id().to_owned(), view.kind()))
-        .collect();
-    let compatible: HashSet<_> = next
-        .iter()
-        .filter(|view| {
-            current_kinds
-                .get(view.id())
-                .is_some_and(|kind| *kind == view.kind())
-        })
-        .map(|view| view.id().to_owned())
-        .collect();
-    let presentations = current
-        .iter()
-        .filter_map(|view| {
-            view.presentation()
-                .map(|presentation| (view.id().to_owned(), presentation))
-        })
-        .collect::<HashMap<_, _>>();
-
+    let previous: HashMap<_, _> = current.iter().map(|view| (view.id(), view)).collect();
     for view in &mut next {
-        if compatible.contains(view.id())
-            && let Some(presentation) = presentations.get(view.id())
-        {
-            view.restore_presentation(presentation);
+        if let Some(old) = previous.get(view.id()) {
+            view.restore_from(old);
         }
     }
     *current = next;

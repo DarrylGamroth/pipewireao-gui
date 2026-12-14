@@ -59,6 +59,7 @@ fn read_only(label: &'static str, value: String) -> Row {
     Row::read_only(Field::ReadOnly(label), label, value)
 }
 
+#[derive(Clone)]
 pub struct MapSettings {
     pub presentation: DeformableMirrorPresentation,
     pub scale: MapScale,

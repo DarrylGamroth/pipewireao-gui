@@ -2,7 +2,7 @@ use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
     view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsDetector, WfsReadout},
-    workspace::WfsProduct,
+    workspace::WfsDisplay,
 };
 use ratatui::{
     Frame,
@@ -25,7 +25,7 @@ pub(super) struct Display<'a> {
     pub layout: &'a NativeShackHartmannLayout,
     pub samples: Option<&'a [SubapertureMeasurement]>,
     pub detector: Option<WfsDetector<'a>>,
-    pub product: Option<WfsProduct>,
+    pub product: WfsDisplay,
     pub scale: MapScale,
 }
 
@@ -43,7 +43,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
     // before spending additional rows on units and the legend.
     let slope_rows = map_rows(layout) / layout.subaperture_shape[0];
     let ideal_rows = u16::try_from(slope_rows).unwrap_or(u16::MAX);
-    let slopes = product == Some(WfsProduct::Slopes);
+    let slopes = product == WfsDisplay::Slopes;
     let details_height = if slopes {
         area.height.saturating_sub(ideal_rows).clamp(6, 11)
     } else {
@@ -51,13 +51,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
     };
     let [details, map_area] = crate::view::map_regions(area, details_height);
     let flux_range = samples
-        .filter(|_| product == Some(WfsProduct::Flux))
+        .filter(|_| product == WfsDisplay::Flux)
         .and_then(flux_range);
     let labels = flux_range
         .filter(|[low, high]| low < high)
         .map(|[low, high]| (flux_label(low), flux_label(high)));
     // Reserve a fixed width so changing flux values cannot change map scale.
-    let colorbar = if product == Some(WfsProduct::Flux) {
+    let colorbar = if product == WfsDisplay::Flux {
         crate::view::side_colorbar_width(FLUX_LABEL_WIDTH as u16)
     } else {
         0
@@ -88,7 +88,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
         }
         details_text.push(Line::from(format!("Flux ({})", readout.flux_units())));
         let mut key = vec![Span::raw("■ Selected").fg(SELECTED)];
-        if samples.is_some() && product.is_some() {
+        if samples.is_some() && product != WfsDisplay::Detector {
             key.push(Span::raw("  ■ Invalid").fg(INVALID));
         }
         details_text.push(Line::from(key));
@@ -100,9 +100,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
 
     if !map.is_empty() {
         match product {
-            Some(WfsProduct::Flux) => draw_flux(frame, map, layout, samples, selected, flux_range),
-            Some(WfsProduct::Slopes) => draw_slopes(frame, map, readout, layout, samples),
-            None => match detector {
+            WfsDisplay::Flux => draw_flux(frame, map, layout, samples, selected, flux_range),
+            WfsDisplay::Slopes => draw_slopes(frame, map, readout, layout, samples),
+            WfsDisplay::Detector => match detector {
                 Some(image) => draw_detector(frame, map, layout, image, selected),
                 None => draw_flux(frame, map, layout, None, selected, None),
             },
@@ -403,7 +403,7 @@ mod tests {
                         readout: &readout,
                         layout: readout.shack_hartmann_layout().unwrap(),
                         samples: Some(&samples),
-                        product: Some(WfsProduct::Slopes),
+                        product: WfsDisplay::Slopes,
                         scale: MapScale::Compact,
                         detector: None,
                     },
@@ -495,7 +495,7 @@ mod tests {
                         layout: &layout,
                         samples: Some(&samples),
                         detector: None,
-                        product: Some(WfsProduct::Flux),
+                        product: WfsDisplay::Flux,
                         scale: MapScale::Compact,
                     },
                 );

@@ -132,6 +132,29 @@ impl Arrangement {
         Ok(())
     }
 
+    pub fn save_views(
+        &mut self,
+        views: pipewireao_gui::workspace::arrange::WfsViews,
+        linked: pipewireao_gui::workspace::arrange::LinkedViews,
+    ) {
+        if self.saved.wfs_views == views && self.saved.linked_views == linked {
+            return;
+        }
+        let Some(path) = &self.path else {
+            self.saved.wfs_views = views;
+            self.saved.linked_views = linked;
+            return;
+        };
+        match layout_store::update(path, None, |saved| {
+            saved.wfs_views = views;
+            saved.linked_views = linked;
+            Ok(())
+        }) {
+            Ok(saved) => self.saved = saved,
+            Err(error) => self.message = format!("View settings save failed: {error}"),
+        }
+    }
+
     fn persist(&mut self) {
         self.message = match self.save(None) {
             Ok(()) if self.path.is_some() => "Layout saved locally".into(),
@@ -162,6 +185,10 @@ pub fn storage_path(config: Option<&Path>) -> Option<PathBuf> {
 
 pub fn restore(app: &mut App, path: Option<PathBuf>) {
     app.workspace.arrangement.load(path);
+    let saved = &app.workspace.arrangement.saved;
+    app.wfs.restore_views(&saved.wfs_views);
+    app.mirrors.restore_views(&saved.linked_views);
+    app.measurements.restore_views(&saved.linked_views);
     reconcile_arrangement(app);
     if app.target.is_some() {
         app.show_page(Page::Sessions);

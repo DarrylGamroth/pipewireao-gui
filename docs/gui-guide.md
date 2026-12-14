@@ -116,8 +116,10 @@ You can also enter limits before a sample arrives. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
-Use **Workspace** or **Arrange layout** to open **Detector**, **Flux** and
-**Slopes** side by side for a Shack–Hartmann sensor with native products.
+For a Shack–Hartmann sensor with native products, start on **Detector** and
+press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
+(`s`), change **Display** with the left or right arrow. You can also choose
+**Add view** here.
 **Detector** shows peak-binned pixels in greyscale. **Flux** colours the
 subapertures by flux. **Slopes** shows the direction of each slope with an
 arrow. Read its X and Y components above the map. Red marks invalid
@@ -262,6 +264,26 @@ The first spectrum takes 1.024 seconds of source time and a full average takes
 stream. Change the FFT length and averaging count in the analysis graph
 configuration. The sample rate must match the source clock.
 
+## Compare views of the same source
+
+In the GUI, select a panel and choose **Settings → Add view**. In the TUI,
+focus the panel and press `+` or click **Add view**. You can repeat the
+action on the new view. Numbered views appear in **Workspace** and **Arrange
+layout**. Hide a view in Workspace and show it again to reuse its settings.
+
+- **Shack–Hartmann** views share the selected subaperture. A new view
+  starts on the next display in the order Detector, Flux, Slopes. Choose
+  **Display** to compare two views of the same type.
+- **Mirror maps** share the selected actuator. Compare the same product
+  with different display settings, such as correction roles on and off.
+- **Charts** share the source. Choose different channels or time windows
+  for each view. Changing the source resets the histories for the group.
+- **Images and video** in the GUI can show the same frames with different
+  brightness and contrast settings.
+
+The views share the existing data stream. Control editors such as **Shape
+control** stay on their original panel.
+
 ## Arrange and save layouts
 
 Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
@@ -375,22 +397,26 @@ duplicate overlay declarations, invalid bindings and missing references fail
 configuration validation. The former standalone Shack-Hartmann view kind and
 all earlier operator-view schemas are rejected.
 
-In the graphical workspace, a native Shack–Hartmann view with declared
-products provides three panels. The original view remains **Detector** in
-saved layouts. Open **Flux** and **Slopes** independently from **Workspace**
-or **Arrange layout**. Click a subaperture in any panel or set its number
-in **Settings**. The yellow outline and compact readout follow that selection
-in all three panels for the same sensor in this client. **Display scale**
-changes arrow length in the Slopes panel. It leaves the measured values
-unchanged. The maps can stay open with Detector hidden, without streaming
-detector pixels.
+In the GUI, select the Shack–Hartmann panel and choose **Settings →
+Display** to switch between **Detector**, **Flux** and **Slopes**. Choose
+**Add view** to keep the current display open alongside another one.
+Click a subaperture in any view or set its number in **Settings**. The yellow
+outline and compact readout follow that selection across views of the same
+sensor in this client. **Display scale** changes arrow length in Slopes
+without changing the measurements. If only Flux and Slopes are visible,
+the client releases the detector pixel stream.
+
+In Classic, use **Slopes** to see where the current displacements occur
+across the pupil. Use **WFS slope history** to follow configured components
+over time or **WFS mean slopes · X–Y** to see the mean displacement. The
+map reuses the same slope measurements as the detector overlay.
 
 In **Detector**, **Layers → Subaperture flux** fills each
 subaperture with its flux colour. The flux bar sits beside the detector
 bar and initially spans the valid subapertures in the matched frame.
 Drag vertically for brightness or horizontally for contrast. Double-click
-the flux bar to restore its automatic range. The **Flux** panel shares
-these adjustments. With **Validity** enabled in Detector,
+the flux bar to restore its automatic range. Each **Flux** view has its own
+adjustments. With **Validity** enabled in Detector,
 invalid subapertures are red.
 
 There is no built-in pyramid Differential signal panel or configured

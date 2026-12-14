@@ -1,4 +1,4 @@
-# Independent Shack–Hartmann panels
+# Linked display views and Shack–Hartmann selection
 
 ## Scope
 
@@ -8,7 +8,7 @@ The `codex/wfs-panels` worktree at
 was clean. This change uses the instrument's existing detector, slopes,
 flux and validity bindings. It requires no RTC or operator-view schema change.
 
-## REVOLT Classic
+## REVOLT Classic fixture checks
 
 The installed Classic definition (SHA-256 `af28baf603007e1898746182b8b0a72f00d4e8ce76b2929fea78ede8a1dd3037`)
 and operator views (SHA-256 `77f8d9706bdee4f0964c663a65ce4f1d033e764f3f6ece8af8381d3eeaa2f1ee`)
@@ -32,6 +32,66 @@ geometry and bindings. They do not validate live simulator or hardware data.
   invalid samples, panel visibility, releasing detector pixels while the
   maps remain open and compact terminal rendering.
 
+## Live Classic CPU check
+
+Tested `82a7755` in a separate Classic installation with Julia 1.13.5,
+PipeWireAORTC 0.7.42 and the 4.0.12 native SDK. The original installation
+was unchanged. Both input hashes above matched. The simulator reported
+`backend=cpu` and a 352 × 352 frame. Its configuration specified a 500 Hz
+simulation rate paced at 10 Hz. The RTC reported Running with 20 owned
+links and zero discarded buffers at the status check.
+
+- In a 315 × 65 terminal, opened Detector, Flux and Slopes together. Used
+  Down and Right to advance from subaperture 1 through 4 across panels,
+  then Table, Home and Map to return to 1. Compared the index, origin,
+  X and Y slopes, flux and validity in all three panels at each step.
+  The readouts agreed as the measurements changed.
+- In Chromium, clicked the next subaperture in each panel in turn.
+  The three selection outlines moved together and the same six fields
+  agreed on successive live samples. At 4 / 188 all three showed
+  `(198, 0)`. In a second layout with Detector hidden, both maps still
+  updated and shared selection. Only flux, slopes and validity streamed.
+- The production browser passed the outline and detector update check
+  at 1550 × 800. With headless software rendering at 2400 × 1120, a
+  full-window capture coincided with sample acknowledgement timeouts
+  and a temporary loss of detector pixels. Repeating the three clicks
+  at that size without capture kept all five active streams advancing.
+  These checks establish simulator behaviour only.
+
+## Configurable views
+
+The follow-up on the same branch replaces the separate sensor panel IDs
+with numbered instances of the configured view. The original ID stays
+valid. The clients keep selection and observation identity with the source
+and store display choices with the instance. The same mechanism supports
+mirror products and charts, plus images and video in the GUI. Shape control
+continues to have a single editor.
+
+Repeated the Classic CPU checks against the same session and bindings.
+
+- In Chromium, used **Add view** twice and clicked subapertures across
+  Detector, Flux and Slopes. The six readout fields agreed and changed
+  with the live samples. Changed Slopes to a second Detector. Disconnect
+  and Connect restored all three views and resumed the five streams.
+- Adding a second focal-plane image or RMS chart left one source stream
+  active in each test. Two Demanded maps used the same three mirror streams.
+- The release build on loopback passed the 1550 × 800 check through
+  subaperture 4. During a concurrent build a capture again coincided with
+  a timeout. A separate run with 1.45 s between clicks passed. These
+  checks cover selection and recovery. Rendering latency remains unmeasured.
+- In the TUI, created views from Settings and with `+`. Verified the same
+  three live sensor readouts and Table selection. Added two Demanded maps
+  and two RMS plots. With the originals hidden, both maps followed actuator
+  3 of 277 and both histories advanced. Restarting restored the seven views,
+  independent display settings and fresh histories. The final RTC status
+  was Running with 20 owned links and zero discarded buffers.
+
+The focused run passed 188 tests with
+`cargo test --locked -p pipewireao-gui -p pipewireao-tui -p pipewireao-gui-desktop -- wfs shack_hartmann workspace chart_copies duplicate_mirror ordinary_camera add_view`.
+The new chart test checks per-view background collection and releasing
+the last reference. The keyboard test changes the display in both directions
+and restores it from the saved settings.
+
 ## Verification
 
 Formatting passed with `cargo fmt --all -- --check` and
@@ -41,10 +101,10 @@ vendored Smithay client toolkit emitted five warnings.
 
 `scripts/test-native-coverage.sh` passed the workspace, private registry,
 engineering, module lifecycle, RTC and browser stream checks. Native line
-coverage was 82,730 / 90,130 (91.79%, gate 90.01%). The report covered
-677 / 725 instrumented added or changed Rust lines (93.38%) against
-`8d26caa`. Region coverage was 90.15% and function coverage was 90.46%.
-LLVM reported one profile hash mismatch. `llvm-cov report --dump` traced
-it to `pipewire__module_init` in the unchanged bridge module. The private
-core logged two busy ports during teardown. Both module load/unload cycles
-and the final unload check passed.
+coverage was 83,391 / 90,884 (91.76%, gate 90.01%). The report covered
+1,453 / 1,595 instrumented added or changed Rust lines (91.10%) against
+`8d26caa`. Region coverage was 90.12% and function coverage was 90.52%.
+LLVM reported one profile hash mismatch. On the earlier run,
+`llvm-cov report --dump` identified `pipewire__module_init` in the unchanged
+bridge module. The private core logged busy ports at teardown. Both module
+load/unload cycles and the final unload check passed.

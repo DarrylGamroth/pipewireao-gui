@@ -10,7 +10,7 @@ const VERSION: u16 = 1;
 const MAX_NAMED_LAYOUTS: usize = 32;
 pub const MAX_LAYOUT_NAME_BYTES: usize = 96;
 const MAX_PANEL_ID_BYTES: usize = 256;
-const MAX_PANELS: usize = 384;
+pub const MAX_PANELS: usize = 384;
 pub const MAX_LAYOUT_BYTES: usize = 4 * 1024 * 1024;
 pub const STORAGE_KEY: &str = "pipewireao-gui-arranged-layouts";
 
@@ -126,9 +126,26 @@ impl Layout {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+/// Terminal view settings in stable instance order, starting with the original panel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WfsViewSettings {
+    pub display: super::WfsDisplay,
+    pub table: bool,
+    pub compact: bool,
+}
+
+pub type LinkedViews = BTreeMap<String, Vec<crate::view_panel::SavedDisplay>>;
+
+pub type WfsViews = BTreeMap<String, Vec<WfsViewSettings>>;
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedLayouts {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub linked_views: LinkedViews,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wfs_views: WfsViews,
     version: u16,
     pub current: Option<Layout>,
     pub named: BTreeMap<String, Layout>,
@@ -138,6 +155,8 @@ impl Default for SavedLayouts {
     fn default() -> Self {
         Self {
             version: VERSION,
+            wfs_views: BTreeMap::new(),
+            linked_views: BTreeMap::new(),
             current: None,
             named: BTreeMap::new(),
         }
@@ -154,7 +173,19 @@ impl SavedLayouts {
         if layouts.version != VERSION {
             return Err("Saved layouts use an unsupported version.");
         }
-        if layouts.named.len() > MAX_NAMED_LAYOUTS
+        if layouts
+            .wfs_views
+            .values()
+            .map(Vec::len)
+            .chain(layouts.linked_views.values().map(Vec::len))
+            .sum::<usize>()
+            > MAX_PANELS
+            || layouts
+                .wfs_views
+                .keys()
+                .chain(layouts.linked_views.keys())
+                .any(|id| id.is_empty() || id.len() > MAX_PANEL_ID_BYTES)
+            || layouts.named.len() > MAX_NAMED_LAYOUTS
             || layouts
                 .current
                 .as_ref()

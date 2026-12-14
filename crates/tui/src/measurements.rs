@@ -6,6 +6,10 @@ use pipewireao_gui::{
         MeasurementAxes, MeasurementPlot, ViewPanel, measurement_grid, measurement_tick_label,
         pupil_color,
     },
+    workspace::{
+        PanelTab,
+        panel_routing::{PanelRoute, ViewRole},
+    },
 };
 use ratatui::{
     Frame,
@@ -23,6 +27,7 @@ mod settings;
 #[derive(Default)]
 pub struct Measurements {
     views: Vec<ViewPanel>,
+    panels: Vec<(usize, u16)>,
     open: Vec<bool>,
     observing: Vec<usize>,
     pub settings: Option<settings::Settings>,
@@ -44,6 +49,7 @@ impl Measurements {
         let open: Vec<_> = views.iter().map(ViewPanel::open_on_start).collect();
         let selected = open.iter().position(|&open| open).unwrap_or(0);
         Self {
+            panels: (0..views.len()).map(|i| (i, 0)).collect(),
             views,
             open,
             selected,
@@ -59,6 +65,63 @@ impl Measurements {
         &self.views
     }
 
+    pub fn panel_count(&self) -> usize {
+        self.panels.len()
+    }
+
+    fn chart(&self, index: usize) -> &ViewPanel {
+        let (view, copy) = self.panels[index];
+        self.views[view].chart(copy).expect("registered chart")
+    }
+
+    fn chart_mut(&mut self, index: usize) -> &mut ViewPanel {
+        let (view, copy) = self.panels[index];
+        self.views[view].chart_mut(copy).expect("registered chart")
+    }
+
+    pub fn panel_index(&self, tab: &PanelTab) -> Option<usize> {
+        let PanelRoute::View(id, role @ (ViewRole::Primary | ViewRole::Instance(_))) = tab.route()
+        else {
+            return None;
+        };
+        self.panels
+            .iter()
+            .position(|&(view, copy)| self.views[view].id() == id && role.instance() == copy)
+    }
+
+    fn role(&self, index: usize) -> ViewRole {
+        match self.panels[index].1 {
+            0 => ViewRole::Primary,
+            i => ViewRole::Instance(i),
+        }
+    }
+    pub fn can_add_view(&self) -> bool {
+        self.panels
+            .get(self.selected)
+            .is_some_and(|&(v, _)| self.views[v].can_add_view(self.role(self.selected)))
+    }
+
+    pub fn add_view(&mut self) -> Option<usize> {
+        let (v, _) = *self.panels.get(self.selected)?;
+        let role = self.role(self.selected);
+        self.views[v].add_view(role)?;
+        self.panels.push((v, self.views[v].copy_count()));
+        self.open.push(true);
+        Some(self.panels.len() - 1)
+    }
+
+    pub fn restore_views(&mut self, saved: &pipewireao_gui::workspace::arrange::LinkedViews) {
+        for (index, view) in self.views.iter_mut().enumerate() {
+            if let Some(displays) = saved.get(view.id()) {
+                view.restore_charts(displays);
+                for i in 1..=view.copy_count() {
+                    self.panels.push((index, i));
+                    self.open.push(false);
+                }
+            }
+        }
+    }
+
     pub fn panel_open(&self, index: usize) -> bool {
         self.open.get(index).copied().unwrap_or_default()
     }
@@ -71,7 +134,7 @@ impl Measurements {
         if let Some(open) = self.open.get_mut(index) {
             *open = visible;
             if !visible && !self.observing.contains(&index) {
-                self.views[index].hide(&mut Vec::new());
+                self.chart_mut(index).hide(&mut Vec::new());
             }
         }
     }
@@ -81,7 +144,7 @@ impl Measurements {
     }
 
     pub fn select(&mut self, index: usize) {
-        if index < self.views.len() && index != self.selected {
+        if index < self.panels.len() && index != self.selected {
             self.selected = index;
             if self.settings.is_some() {
                 self.settings = Some(settings::Settings::default());
@@ -91,7 +154,7 @@ impl Measurements {
 
     pub fn move_selection(&mut self, forward: bool) {
         self.select(if forward {
-            (self.selected + 1).min(self.views.len().saturating_sub(1))
+            (self.selected + 1).min(self.panels.len().saturating_sub(1))
         } else {
             self.selected.saturating_sub(1)
         });
@@ -116,23 +179,25 @@ impl Measurements {
         if !settings.handles(key) {
             return false;
         }
-        let view = &mut self.views[self.selected];
+        let (v, copy) = self.panels[self.selected];
+        let view = self.views[v].chart_mut(copy).unwrap();
         let id = view.id().to_owned();
         if let Some(mut chart) = view.chart_settings() {
             settings.key(key, &mut chart, snapshot, &id);
+            self.views[v].sync_chart_source(copy, snapshot);
         }
         true
     }
 
     pub fn ingest(&mut self, snapshot: &ClientSnapshot, visible: &[usize]) {
         for &index in visible {
-            self.views[index].update_time_series(snapshot);
+            self.chart_mut(index).update_time_series(snapshot);
         }
     }
 
     pub fn observed_plots(&self, mut active: Vec<usize>) -> Vec<usize> {
-        for (index, (view, &open)) in self.views.iter().zip(&self.open).enumerate() {
-            if open && view.background_history_enabled() && !active.contains(&index) {
+        for (index, &open) in self.open.iter().enumerate() {
+            if open && self.chart(index).background_history_enabled() && !active.contains(&index) {
                 active.push(index);
             }
         }
@@ -141,18 +206,28 @@ impl Measurements {
 
     pub fn observe(&mut self, snapshot: &ClientSnapshot, visible: Vec<usize>) -> Vec<ClientIntent> {
         let mut intents = Vec::new();
-        for &index in &self.observing {
-            if !visible.contains(&index) {
-                if self.open[index] {
-                    self.views[index].pause_observations(&mut intents);
-                } else {
-                    self.views[index].hide(&mut intents);
-                }
-            }
-        }
+        let previous = std::mem::take(&mut self.observing);
+        let mut requested = std::collections::HashSet::new();
         self.ingest(snapshot, &visible);
         for &index in &visible {
-            self.views[index].request_primary_observations(&mut intents);
+            if requested.insert(self.panels[index].0) {
+                self.chart(index).request_primary_observations(&mut intents);
+            }
+        }
+        for index in previous {
+            if !visible.contains(&index) {
+                let mut local = Vec::new();
+                let out = if requested.insert(self.panels[index].0) {
+                    &mut intents
+                } else {
+                    &mut local
+                };
+                if self.open[index] {
+                    self.chart_mut(index).pause_observations(out);
+                } else {
+                    self.chart_mut(index).hide(out);
+                }
+            }
         }
         self.observing = visible;
         intents
@@ -160,8 +235,8 @@ impl Measurements {
 
     pub fn disconnect(&mut self) {
         let mut intents = Vec::new();
-        for view in &mut self.views {
-            view.hide(&mut intents);
+        for i in 0..self.panels.len() {
+            self.chart_mut(i).hide(&mut intents);
         }
         self.observing.clear();
     }
@@ -169,7 +244,8 @@ impl Measurements {
     pub fn expire_spectra(&mut self, now: std::time::Instant) -> bool {
         let mut changed = false;
         for &index in &self.observing {
-            changed |= self.views[index].expire_spectrum(now);
+            let (v, i) = self.panels[index];
+            changed |= self.views[v].chart_mut(i).unwrap().expire_spectrum(now);
         }
         changed
     }
@@ -182,7 +258,8 @@ impl Measurements {
 impl Measurements {
     pub fn draw_settings(&mut self, frame: &mut Frame<'_>, area: Rect) -> Rect {
         if let Some(settings) = self.settings.as_mut() {
-            let view = &mut self.views[self.selected];
+            let (v, copy) = self.panels[self.selected];
+            let view = self.views[v].chart_mut(copy).unwrap();
             let (title, id) = (view.title().to_owned(), view.id().to_owned());
             if let Some(chart) = view.chart_settings() {
                 return settings.draw(frame, area, &title, &id, &chart);
@@ -198,8 +275,9 @@ impl Measurements {
         index: usize,
         style: crate::view::PanelStyle,
     ) {
-        let view = &self.views[index];
-        let block = style.block(view.title());
+        let view = self.chart(index);
+        let title = self.role(index).title(view);
+        let block = style.block(&title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if let Some(spectrum) = view.spectrum_plot() {

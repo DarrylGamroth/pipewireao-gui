@@ -33,6 +33,7 @@ pub enum Button {
     PinPanel,
     ToggleMeasurement,
     ToggleWfsView,
+    AddView,
 }
 
 #[derive(Clone, Copy)]
@@ -191,11 +192,11 @@ impl MouseTargets {
                 Button::SubmitTransaction => app.submit_transaction(),
                 Button::DiscardTransaction => app.discard_transaction(),
                 Button::ReloadTransaction => app.reload_transaction(),
-                Button::CorrectionRoles => app.mirrors.toggle_correction_roles(),
+                Button::CorrectionRoles | Button::ToggleWfsView => app.toggle_panel_display(),
                 Button::Settings => app.toggle_settings(),
                 Button::PinPanel => app.toggle_panel_pin(),
                 Button::ToggleMeasurement => app.toggle_measurement(),
-                Button::ToggleWfsView => app.wfs.toggle_view(),
+                Button::AddView => app.add_view(),
             }
             return true;
         }

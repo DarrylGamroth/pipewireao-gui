@@ -545,23 +545,15 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
     if let Some(index) = app.wfs.panel_index(id) {
         return Some(Panel::Wfs(index));
     }
+    if let Some(index) = app.measurements.panel_index(id) {
+        return Some(Panel::Chart(index));
+    }
     Some(match id {
         PanelTab::RtcSession => Panel::Session,
         PanelTab::RtcTransaction => Panel::Transaction,
         PanelTab::Graph => Panel::Graph,
         PanelTab::EventLog => Panel::EventLog,
-        PanelTab::View(id) => {
-            if let Some(index) = app.simulators.iter().position(|view| view.id() == id) {
-                Panel::Simulator(index)
-            } else {
-                Panel::Chart(
-                    app.measurements
-                        .views()
-                        .iter()
-                        .position(|view| view.id() == id)?,
-                )
-            }
-        }
+        PanelTab::View(id) => Panel::Simulator(app.simulators.iter().position(|v| v.id() == id)?),
         _ => return None,
     })
 }
@@ -659,7 +651,7 @@ pub fn reconcile_arrangement(app: &mut App) {
     let Some(panels) = arranged_panels(app) else {
         return;
     };
-    for index in 0..app.measurements.views().len() {
+    for index in 0..app.measurements.panel_count() {
         let visible = panels.contains(&Panel::Chart(index));
         if app.measurements.panel_open(index) != visible {
             app.measurements.set_open(index, visible);
@@ -704,7 +696,7 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
         ordered.retain(|panel| selected.contains(panel));
         return ordered;
     }
-    let charts = (0..app.measurements.views().len())
+    let charts = (0..app.measurements.panel_count())
         .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
         .map(Panel::Chart);
     let pins = app.workspace.pins.iter().copied();

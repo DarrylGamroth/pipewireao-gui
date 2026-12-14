@@ -13,7 +13,7 @@ use crate::{
             render::subaperture_region,
         },
     },
-    workspace::WfsProduct,
+    workspace::WfsDisplay,
 };
 
 impl ViewPanel {
@@ -53,7 +53,7 @@ impl ViewPanel {
     pub(crate) fn show_wfs_product(
         &mut self,
         ui: &mut egui::Ui,
-        product: WfsProduct,
+        product: WfsDisplay,
         snapshot: &ClientSnapshot,
         content: PanelContent,
     ) {
@@ -73,7 +73,7 @@ impl ViewPanel {
         if content != PanelContent::Display {
             show_settings_grid(ui, ("wfs-map", &id, product), |ui| {
                 selection_control(ui, readout);
-                if product == WfsProduct::Slopes {
+                if product == WfsDisplay::Slopes {
                     let label = ui.label("Display scale");
                     ui.add(egui::Slider::new(&mut layers.slope_scale, 0.1..=8.0))
                         .labelled_by(label.id);
@@ -106,7 +106,7 @@ impl ViewPanel {
         let available = ui.available_size();
         let height = (available.y - compact_height(ui, available.x)).max(0.0);
         let [rows, cols] = layout.detector_shape.map(|v| v as f32);
-        let bar_width = if product == WfsProduct::Flux && available.x >= 160.0 {
+        let bar_width = if product == WfsDisplay::Flux && available.x >= 160.0 {
             64.0
         } else {
             0.0
@@ -125,8 +125,8 @@ impl ViewPanel {
                 ui.scope_id().with((&id, product)),
                 egui::Sense::click(),
             );
-            let mut presentation = ShackHartmannPresentation::new(product == WfsProduct::Slopes);
-            presentation.show_flux = product == WfsProduct::Flux;
+            let mut presentation = ShackHartmannPresentation::new(product == WfsDisplay::Slopes);
+            presentation.show_flux = product == WfsDisplay::Flux;
             if bar_width > 0.0 {
                 let rect = egui::Rect::from_min_size(
                     canvas.right_top() + egui::vec2(6.0, 0.0),

@@ -257,6 +257,61 @@ impl App {
         }
     }
 
+    pub fn can_add_view(&self) -> bool {
+        if self.edit.is_some() || self.editing_settings() {
+            return false;
+        }
+        match self.page {
+            Page::Measurements => self.measurements.can_add_view(),
+            Page::Mirrors => self.mirrors.can_add_view(),
+            Page::Wfs => self.wfs.can_add_view(),
+            _ => false,
+        }
+    }
+
+    fn save_views(&mut self) {
+        let mut linked = self.mirrors.saved_views();
+        for view in self
+            .measurements
+            .views()
+            .iter()
+            .filter(|v| v.copy_count() > 0)
+        {
+            linked.insert(view.id().to_owned(), view.saved_charts());
+        }
+        self.workspace
+            .arrangement
+            .save_views(self.wfs.saved_views(), linked);
+    }
+
+    pub fn toggle_panel_display(&mut self) {
+        match self.page {
+            Page::Mirrors => self.mirrors.toggle_correction_roles(),
+            Page::Wfs => self.wfs.toggle_view(),
+            _ => return,
+        }
+        self.save_views();
+    }
+
+    pub fn add_view(&mut self) {
+        if !self.can_add_view() {
+            return;
+        }
+        let panel = match self.page {
+            Page::Mirrors => self.mirrors.add_view().map(Panel::Mirror),
+            Page::Measurements => self.measurements.add_view().map(Panel::Chart),
+            Page::Wfs => self.wfs.add_view().map(Panel::Wfs),
+            _ => None,
+        };
+        if let Some(panel) = panel {
+            self.save_views();
+            crate::workspace::apply(
+                self,
+                pipewireao_gui::workspace_navigation::Action::SetVisibility(panel, true),
+            );
+        }
+    }
+
     pub fn toggle_measurement(&mut self) {
         let index = self.measurements.selected;
         if self.workspace.arrangement.current.is_some() {
@@ -1562,15 +1617,45 @@ impl App {
         {
             return false;
         }
+        if key == KeyCode::Char('+') && self.can_add_view() {
+            self.add_view();
+            return false;
+        }
         if self.settings_focused()
             && match self.page {
                 Page::Sessions => self.session_settings_key(key),
                 Page::Mirrors => self.mirror_settings_key(key),
                 Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
-                Page::Wfs => self.wfs.settings_key(key),
+                Page::Wfs => {
+                    let handled = self.wfs.settings_key(key);
+                    if let Some(index) = self.wfs.take_added() {
+                        crate::workspace::apply(
+                            self,
+                            pipewireao_gui::workspace_navigation::Action::SetVisibility(
+                                crate::workspace::Panel::Wfs(index),
+                                true,
+                            ),
+                        );
+                    }
+                    if self.wfs.take_settings_change() {
+                        self.save_views();
+                    }
+                    handled
+                }
                 _ => false,
             }
         {
+            if matches!(self.page, Page::Mirrors | Page::Measurements)
+                && !self.editing_settings()
+                && self
+                    .mirrors
+                    .views
+                    .iter()
+                    .chain(self.measurements.views())
+                    .any(|view| view.copy_count() > 0)
+            {
+                self.save_views();
+            }
             return false;
         }
         if self.page == Page::Transaction && self.transaction_key(key, plain_press) {
@@ -1668,8 +1753,8 @@ impl App {
             KeyCode::Char('u') if self.page == Page::Sessions && plain_press => {
                 self.loop_key('u');
             }
-            KeyCode::Char('v') if self.page == Page::Mirrors => {
-                self.mirrors.toggle_correction_roles()
+            KeyCode::Char('v') if matches!(self.page, Page::Mirrors | Page::Wfs) => {
+                self.toggle_panel_display()
             }
             KeyCode::Char('p') if plain_press => self.toggle_panel_pin(),
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
@@ -1684,7 +1769,6 @@ impl App {
                 }
             }
             KeyCode::Enter if self.page == Page::Sessions => self.select(),
-            KeyCode::Char('v') if self.page == Page::Wfs => self.wfs.toggle_view(),
             KeyCode::Enter if self.page == Page::Measurements => self.toggle_measurement(),
             KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
                 if self.page == Page::Measurements =>
@@ -1703,7 +1787,7 @@ impl App {
             KeyCode::Home | KeyCode::End if self.page == Page::Measurements => {
                 let index = list_row(
                     self.measurements.selected,
-                    self.measurements.views().len(),
+                    self.measurements.panel_count(),
                     key,
                 )
                 .unwrap_or_default();

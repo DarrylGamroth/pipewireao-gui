@@ -953,7 +953,7 @@ fn shape_settings_share_selection_with_sibling_products_only() {
     mirrors.displays.extend(
         mirrors.panels[shape_panel + 1..]
             .iter()
-            .map(|&(_, role)| MapSettings::new(mirror_product(role))),
+            .map(|&(v, role)| MapSettings::new(mirror_product(&mirrors.views[v], role))),
     );
 
     mirrors.set_actuator(0, 1);
@@ -1051,7 +1051,7 @@ fn shape_fixture_in_units(
     mirrors.displays = mirrors
         .panels
         .iter()
-        .map(|&(_, role)| MapSettings::new(mirror_product(role)))
+        .map(|&(v, role)| MapSettings::new(mirror_product(&mirrors.views[v], role)))
         .collect();
     let (model, [offset]) = model_with_sources([("dm.offset", "offset")]);
     (mirrors, model, offset)
@@ -1324,4 +1324,37 @@ fn settings_search_and_explicit_shape_submission_keep_hidden_readback() {
         apply_intents(&mut mirrors, &mut model, false).as_slice(),
         [AdapterRequest::StopObservation { .. }]
     ));
+}
+
+#[test]
+fn duplicate_mirror_shares_selection_without_duplicating_controls_or_observations() {
+    let (mut maps, model, _) = shape_fixture();
+    maps.select_panel(maps.panel_count() - 1);
+    assert!(!maps.can_add_view());
+    assert_eq!(maps.add_view(), None);
+    maps.select_panel(0);
+    let original = maps.observe(model.snapshot(), vec![0]);
+    let copy = maps.add_view().unwrap();
+    assert_eq!(
+        maps.observe(model.snapshot(), vec![0, copy]).len(),
+        original.len()
+    );
+    assert_eq!(
+        maps.observe(model.snapshot(), vec![copy]).len(),
+        original.len()
+    );
+    maps.select_panel(copy);
+    maps.toggle_correction_roles();
+    assert_ne!(
+        maps.display(copy).presentation.show_correction_roles,
+        maps.display(0).presentation.show_correction_roles
+    );
+    maps.set_actuator(copy, 1);
+    assert_eq!(maps.actuator(0), 1);
+    let saved = maps.saved_views();
+    let (mut restored, _, _) = shape_fixture();
+    restored.restore_views(&saved);
+    restored.reset();
+    assert_eq!(restored.saved_views(), saved);
+    assert_eq!(restored.title(copy), maps.title(copy));
 }
