@@ -396,6 +396,85 @@ mod tests {
     }
 
     #[test]
+    fn typed_loop_intent_and_scalar_inputs_obey_the_same_wire_limits() {
+        let intent = |name: &str| Action::Loop {
+            request: request(RtcCommand::PropertiesSet {
+                graph: "science".into(),
+                values: [("control:closed".into(), RtcScalar::Bool(true))].into(),
+            }),
+            intent: rtc_bridge::LoopIntent::Set(true),
+            graph_serial: 12,
+            loop_id: name.into(),
+        };
+        assert!(validate(Profile::Full, intent("correction")).is_ok());
+        assert!(validate(Profile::Restricted, intent("correction")).is_err());
+        assert!(validate(Profile::Full, intent("correction\0other")).is_err());
+        assert!(
+            validate(
+                Profile::Full,
+                Action::PreparedParameter {
+                    request: request(RtcCommand::Status),
+                    token: 7
+                }
+            )
+            .is_err()
+        );
+        for value in [
+            RtcScalar::Double(f64::NEG_INFINITY),
+            RtcScalar::Float(f32::NAN),
+            RtcScalar::String("a".repeat(4097)),
+        ] {
+            let action = Action::Command(request(RtcCommand::PropertiesSet {
+                graph: "science".into(),
+                values: [("control:value".into(), value)].into(),
+            }));
+            assert!(validate(Profile::Full, action).is_err());
+        }
+    }
+
+    #[test]
+    fn typed_catalog_preparation_and_nested_simulator_settings_share_the_request_budget() {
+        use pipewireao_gui::artifact::{ArrayLayout, CatalogSelection};
+        let fence = SessionFence {
+            generation: 7,
+            session_id: "owner".into(),
+        };
+        let validate = |action| {
+            management(&management::Request {
+                generation: 1,
+                id: 1,
+                action,
+            })
+        };
+        let prepare = |shape| ManagementAction::Prepare {
+            selection: CatalogSelection {
+                id: "stored".into(),
+                binding: ParameterBinding {
+                    title: "Matrix".into(),
+                    graph: "science".into(),
+                    parameter: "node:matrix".into(),
+                    shape,
+                    layout: ArrayLayout::RowMajor,
+                    schema: "matrix/1".into(),
+                    units: Some("m".into()),
+                },
+            },
+            fence: fence.clone(),
+        };
+        assert!(validate(prepare(vec![2, 3])).is_ok());
+        assert!(validate(prepare(vec![2, 0])).is_err());
+        let rebuild = |values| ManagementAction::Simulator {
+            request: simulator_settings::Request::Rebuild {
+                fence: fence.clone(),
+                configuration_sha256: "a".repeat(64),
+                settings: serde_json::json!({"simulation": {"values":values,"enabled":true}}),
+            },
+        };
+        assert!(validate(rebuild(vec!["a".to_owned(), "b".to_owned()])).is_ok());
+        assert!(validate(rebuild(vec!["a".repeat(management::MAX_REQUEST / 2); 2])).is_err());
+    }
+
+    #[test]
     fn typed_management_and_selection_bound_resources_before_dispatch() {
         let fence = SessionFence {
             generation: 7,

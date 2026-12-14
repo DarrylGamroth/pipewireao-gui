@@ -422,6 +422,25 @@ view:
 
 #[test]
 fn dm_vector_requires_verified_view_exact_parameter_and_current_native_queue_identity() {
+    // The cache lock and retained files belong to this bridge alone.
+    const CHILD: &str = "PIPEWIREAO_DM_BRIDGE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let cache = tempfile::tempdir().unwrap();
+        let thread = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap()])
+            .env(CHILD, "1")
+            .env("XDG_CACHE_HOME", cache.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
     let (mut attachment, _, _, commands) = fake_attachment();
     attachment.resolved = Some(dm_document());
@@ -485,6 +504,57 @@ fn dm_vector_requires_verified_view_exact_parameter_and_current_native_queue_ide
             .dm_binding(&path, "mirror", source, &[0.0; 2])
             .is_err()
     );
+    let (adapter, peer) = RtcAdapter::test_peer(7);
+    attachment.adapter = Some(adapter);
+    fresh(&mut attachment);
+    attachment.enabled = true;
+    let offset = |id, source| {
+        let mut envelope = browser(id, parameter.clone());
+        let Action::Command(request) = envelope.action else {
+            unreachable!()
+        };
+        envelope.action = Action::DmOffset {
+            request,
+            source,
+            view_id: "mirror".into(),
+            values: vec![0.1, -0.2],
+        };
+        envelope
+    };
+    let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap());
+    assert!(
+        attachment
+            .request(offset(1, wrong_source))
+            .unwrap_err()
+            .contains("current native queue")
+    );
+    let busy = OperationPermit::reserve(Arc::clone(&attachment.control.busy)).unwrap();
+    assert!(attachment.request(offset(2, source)).is_err());
+    assert!(peer.take_request().is_none());
+    assert!(std::fs::read_dir(&cache).unwrap().next().is_none());
+    drop(busy);
+    attachment.request(offset(3, source)).unwrap();
+    assert!(
+        attachment
+            .request(offset(4, source))
+            .unwrap_err()
+            .contains("pending")
+    );
+    let file = std::fs::read_dir(cache.join("pipewireao-gui-artifacts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.file_name().unwrap() != ".lock")
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        [0.1_f32.to_le_bytes(), (-0.2_f32).to_le_bytes()].concat()
+    );
+    let sent = peer.take_request().unwrap();
+    assert!(
+        matches!(sent.command, RtcCommand::Parameter{path, ..} if std::path::Path::new(&path)==file)
+    );
+    assert!(!file.exists() && peer.take_request().is_none());
+
     attachment.resolved = None;
     assert!(
         attachment
@@ -492,6 +562,105 @@ fn dm_vector_requires_verified_view_exact_parameter_and_current_native_queue_ide
             .is_err()
     );
     assert_eq!(commands.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn browser_owner_rejection_disables_writes_and_transport_loss_keeps_its_identity() {
+    let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
+    let (mut attachment, _, _, _) = fake_attachment();
+    let (adapter, peer) = RtcAdapter::test_peer(7);
+    attachment.adapter = Some(adapter);
+    Arc::get_mut(&mut attachment.control).unwrap().profile = rtc_bridge::Profile::Full;
+    fresh(&mut attachment);
+    let enable = |id| rtc_bridge::Request {
+        generation: 7,
+        id,
+        action: Action::Enable(true),
+    };
+    attachment.request(enable(1)).unwrap();
+    assert!(
+        attachment
+            .request(browser(2, RtcCommand::SessionStop))
+            .is_err()
+    );
+    assert!(peer.take_request().is_none());
+    assert!(matches!(
+        attachment.poll().unwrap().event,
+        Event::Enabled(true)
+    ));
+    attachment
+        .request(browser(3, RtcCommand::SessionStop))
+        .unwrap();
+    let sent = peer.take_request().unwrap();
+    assert_eq!(sent.command, RtcCommand::SessionStop);
+    peer.send(RtcEvent::Reply {
+        generation: 7,
+        reply: RtcReply {
+            id: sent.id,
+            session_id: sent.session_id,
+            accepted: Some(false),
+            state: Some(RtcState::Running),
+            response: Err(RtcRejection {
+                field: "state".into(),
+                message: "busy".into(),
+            }),
+        },
+    });
+    assert!(
+        matches!(attachment.poll().unwrap(),Response {id:3,event:Event::Rtc(RtcEvent::Reply{reply,..}),..} if reply.id=="gui-7-3" && reply.accepted==Some(false))
+    );
+    assert!(!attachment.enabled);
+    assert!(matches!(
+        attachment.poll().unwrap(),
+        Response {
+            id: 0,
+            event: Event::Loops(_),
+            ..
+        }
+    ));
+    assert!(
+        attachment
+            .request(browser(4, RtcCommand::SessionStop))
+            .is_err()
+    );
+    assert!(peer.take_request().is_none());
+    attachment.request(browser(5, RtcCommand::Status)).unwrap();
+    assert_eq!(peer.take_request().unwrap().command, RtcCommand::Status);
+    peer.send(RtcEvent::ConnectionLost {
+        generation: 7,
+        detail: "removed".into(),
+    });
+    assert!(matches!(
+        attachment.poll().unwrap(),
+        Response {
+            id: 0,
+            event: Event::Rtc(RtcEvent::ConnectionLost { generation: 7, .. }),
+            ..
+        }
+    ));
+    assert!(attachment.adapter.is_none() && attachment.pending.is_none());
+    assert!(attachment.request(enable(6)).is_err());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
+fn local_transport_refusal_retires_attachment_and_releases_admission() {
+    let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
+    let (mut attachment, _, _, _) = fake_attachment();
+    let (adapter, peer) = RtcAdapter::test_peer(7);
+    attachment.adapter = Some(adapter);
+    drop(peer);
+    fresh(&mut attachment);
+    assert!(attachment.request(browser(1, RtcCommand::Status)).is_err());
+    assert!(attachment.adapter.is_none() && attachment.pending.is_none());
+    assert!(!attachment.control.busy.load(Ordering::Acquire));
+    assert!(matches!(
+        attachment.model.snapshot_ref().last.as_ref(),
+        Some(RtcLastOutcome::Rejected {
+            accepted: false,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -535,6 +704,83 @@ fn full_lifecycle_still_requires_enablement_fresh_status_and_native_state() {
             .validate_command(&RtcCommand::SessionStop)
             .is_err()
     );
+}
+
+#[test]
+fn prepared_parameter_only_crosses_the_bridge_after_admission_and_consumes_its_token() {
+    use crate::management::{
+        PreparedRegistry,
+        tests::{command, document, insert},
+    };
+    let _lock = crate::rtc_adapter::WORKER_TEST.lock().unwrap();
+    let (mut attachment, _, _, _) = fake_attachment();
+    let (adapter, peer) = RtcAdapter::test_peer(7);
+    attachment.adapter = Some(adapter);
+    let registry = Arc::new(PreparedRegistry::new());
+    let doc = document();
+    let binding = doc.parameters()[0].clone();
+    let selected = attachment.selected.as_mut().unwrap();
+    selected.record.label = "configured".into();
+    registry
+        .update(7, selected, &doc, &BTreeMap::from([("graph".into(), 50)]))
+        .unwrap();
+    let fence = registry.capability(7).unwrap().0;
+    let token = insert(&registry, &fence, binding.clone());
+    let control = Arc::get_mut(&mut attachment.control).unwrap();
+    control.registry = Some(Arc::clone(&registry));
+    control.document = doc;
+    let request = |id, command| {
+        let mut envelope = browser(id, command);
+        let Action::Command(request) = envelope.action else {
+            unreachable!()
+        };
+        envelope.action = Action::PreparedParameter { request, token };
+        envelope
+    };
+    let parameter = command(&binding);
+    fresh(&mut attachment);
+    attachment.graph.nodes.push(NodeSnapshot {
+        id: 33,
+        object_serial: Some(51),
+        name: "graph".into(),
+        ..Default::default()
+    });
+    assert!(
+        attachment
+            .request(request(1, parameter.clone()))
+            .unwrap_err()
+            .contains("full profile")
+    );
+    Arc::get_mut(&mut attachment.control).unwrap().profile = rtc_bridge::Profile::Full;
+    assert!(
+        attachment
+            .request(request(2, parameter.clone()))
+            .unwrap_err()
+            .contains("read-only")
+    );
+    attachment.enabled = true;
+    assert!(
+        attachment
+            .request(request(3, RtcCommand::Status))
+            .unwrap_err()
+            .contains("requires parameter")
+    );
+    assert!(attachment.request(request(4, parameter.clone())).is_err());
+    attachment.graph.nodes[0].object_serial = Some(50);
+    assert!(peer.take_request().is_none());
+    let (expected, lease) = registry.resolve(token, &fence, 50, &parameter).unwrap();
+    assert_ne!(expected, parameter);
+    attachment.request(request(5, parameter.clone())).unwrap();
+    assert_eq!(peer.take_request().unwrap().command, expected);
+    assert!(registry.resolve(token, &fence, 50, &parameter).is_err());
+    assert!(
+        attachment
+            .request(request(6, parameter))
+            .unwrap_err()
+            .contains("pending")
+    );
+    assert!(peer.take_request().is_none());
+    assert!(lease.path().exists());
 }
 
 #[test]
@@ -663,6 +909,40 @@ fn full_loop_controls_require_a_read_on_the_current_graph_identity() {
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].intent, LoopIntent::Set(true));
         assert_eq!(choices[0].graph_serial, Some(serial));
+
+        let (adapter, peer) = RtcAdapter::test_peer(7);
+        attachment.adapter = Some(adapter);
+        let intent = |id, value| {
+            let mut envelope = browser(
+                id,
+                RtcCommand::PropertiesSet {
+                    graph: "graph".into(),
+                    values: [("controller:closed".into(), RtcScalar::Bool(value))].into(),
+                },
+            );
+            let Action::Command(request) = envelope.action else {
+                unreachable!()
+            };
+            envelope.action = Action::Loop {
+                request,
+                loop_id: "correction".into(),
+                graph_serial: serial,
+                intent: choices[0].intent.clone(),
+            };
+            envelope
+        };
+        assert!(
+            attachment
+                .request(intent(3, false))
+                .unwrap_err()
+                .contains("command changed")
+        );
+        assert!(peer.take_request().is_none());
+        attachment.request(intent(4, true)).unwrap();
+        assert!(matches!(peer.take_request().unwrap().command,
+            RtcCommand::PropertiesSet { graph, values }
+            if graph=="graph" && values.get("controller:closed")==Some(&RtcScalar::Bool(true))));
+        assert!(peer.take_request().is_none());
     }
 }
 

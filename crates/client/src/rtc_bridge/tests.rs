@@ -169,24 +169,32 @@ fn results_outcomes_and_optional_generations_roundtrip() {
 }
 #[test]
 fn selected_and_known_unknown_rejected_lost_events_preserve_fields() {
-    response_roundtrip(Response {
-        generation: u64::MAX,
-        id: 0,
-        event: Event::Selected(RtcSelectedSession {
-            record: RtcSessionRecord {
-                label: "label".into(),
-                session_id: "uuid".into(),
-                owner_pid: u32::MAX,
-                incarnation: i64::MIN,
-                remote: "remote".into(),
-                node_name: "name".into(),
-            },
-            global_id: u32::MAX,
-            object_serial: u64::MAX,
-            query_token: i64::MAX,
-            lifecycle: RtcSessionLifecycle::SessionReady,
-        }),
-    });
+    for lifecycle in [
+        RtcSessionLifecycle::Offline,
+        RtcSessionLifecycle::Configuring,
+        RtcSessionLifecycle::SessionReady,
+        RtcSessionLifecycle::Running,
+        RtcSessionLifecycle::Fault,
+    ] {
+        response_roundtrip(Response {
+            generation: u64::MAX,
+            id: 0,
+            event: Event::Selected(RtcSelectedSession {
+                record: RtcSessionRecord {
+                    label: "label".into(),
+                    session_id: "uuid".into(),
+                    owner_pid: u32::MAX,
+                    incarnation: i64::MIN,
+                    remote: "remote".into(),
+                    node_name: "name".into(),
+                },
+                global_id: u32::MAX,
+                object_serial: u64::MAX,
+                query_token: i64::MAX,
+                lifecycle,
+            }),
+        });
+    }
     for accepted in [None, Some(false), Some(true)] {
         response_roundtrip(Response {
             generation: u64::MAX,
@@ -421,6 +429,8 @@ fn raw_control_strings_cannot_hide_suffixes_after_nul() {
 
 #[test]
 fn full_lifecycle_requests_and_results_cannot_enter_restricted_profile() {
+    assert_eq!(Profile::default().protocol(), "pipewireao-rtc-bridge.v1");
+    assert_eq!(Profile::Full.protocol(), "pipewireao-rtc-bridge.full.v1");
     for command in [
         RtcCommand::SessionStart,
         RtcCommand::SessionStop,
@@ -472,16 +482,29 @@ fn full_loop_intents_preserve_proofs_and_do_not_expand_restricted_profile() {
         recovery: 8,
         controller: 9,
     };
-    let request = wire(Action::Loop {
-        request: native(command.clone()),
-        loop_id: "correction".into(),
-        graph_serial: u64::MAX,
-        intent: intent.clone(),
-    });
-    assert!(encode_request(&request).is_err());
-    let bytes = encode_request_for(Profile::Full, &request).unwrap();
-    assert_eq!(decode_request_for(Profile::Full, &bytes).unwrap(), request);
-    assert!(decode_request(&bytes).is_err());
+    for proof in [
+        intent.clone(),
+        LoopIntent::Set(false),
+        LoopIntent::Restore {
+            owner: i64::MAX,
+            token: 8,
+        },
+        LoopIntent::Release {
+            owner: i64::MAX,
+            token: 9,
+        },
+    ] {
+        let request = wire(Action::Loop {
+            request: native(command.clone()),
+            loop_id: "correction".into(),
+            graph_serial: u64::MAX,
+            intent: proof,
+        });
+        assert!(encode_request(&request).is_err());
+        let bytes = encode_request_for(Profile::Full, &request).unwrap();
+        assert_eq!(decode_request_for(Profile::Full, &bytes).unwrap(), request);
+        assert!(decode_request(&bytes).is_err());
+    }
     let response = Response {
         generation: 7,
         id: 0,
@@ -502,6 +525,38 @@ fn full_loop_intents_preserve_proofs_and_do_not_expand_restricted_profile() {
         response
     );
     assert!(decode_response(&bytes).is_err());
+}
+
+#[test]
+fn malformed_and_oversized_loop_controls_cannot_become_operator_choices() {
+    let control = LoopControl {
+        id: "correction".into(),
+        detail: String::new(),
+        choices: vec![],
+    };
+    let limit = vec![control.clone(); 64];
+    assert_eq!(read_loops(loops(&limit).unwrap()).unwrap(), limit);
+    assert!(loops(&vec![control; 65]).is_err());
+    let bad_choice = |intent| {
+        s(vec![
+            t("Close"),
+            intent,
+            command(&RtcCommand::Status).unwrap(),
+            Value::None,
+        ])
+    };
+    let one_loop = |choices| s(vec![s(vec![t("correction"), t(""), choices])]);
+    for invalid in [
+        Value::None,
+        s(vec![Value::None; 65]),
+        one_loop(t("wrong type")),
+        one_loop(s(vec![Value::None; 6])),
+        one_loop(s(vec![bad_choice(s(vec![tag(99)]))])),
+        one_loop(s(vec![bad_choice(s(vec![tag(1), u(1)]))])),
+        one_loop(s(vec![bad_choice(s(vec![tag(4), u(5)]))])),
+    ] {
+        assert!(read_loops(invalid).is_err());
+    }
 }
 
 #[test]

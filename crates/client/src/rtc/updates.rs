@@ -344,10 +344,55 @@ mod tests {
         assert!(transaction_graph(None, [&a, &a]).is_err());
         assert!(transaction_graph(Some(&RtcCommand::Status), [&a]).is_err());
         assert!(transaction_graph(None, []).is_err());
+        let empty = RtcCommand::PropertiesSet {
+            graph: "filter".into(),
+            values: Default::default(),
+        };
+        assert!(transaction_graph(Some(&empty), [&a]).is_err());
         let many = (0..65)
             .map(|index| binding("filter", &index.to_string()))
             .collect::<Vec<_>>();
         assert!(transaction_graph(Some(&scalar), &many).is_err());
+    }
+
+    #[test]
+    fn admission_cannot_continue_across_a_concurrent_request_or_a_new_owner() {
+        let mut snapshot = snapshot();
+        let mut batch = UpdateBatch::new(&snapshot, vec![scalar(), parameter("matrix")]).unwrap();
+        assert!(matches!(batch.observe(&snapshot), UpdateProgress::Ready));
+        let mut request = RtcRequest {
+            id: "other".into(),
+            generation: snapshot.generation,
+            session_id: snapshot.session_id.clone(),
+            command: RtcCommand::Status,
+        };
+        snapshot.pending = Some(request.clone());
+        assert!(
+            matches!(batch.observe(&snapshot),UpdateProgress::Stopped(reason) if reason.contains("interrupted"))
+        );
+        snapshot.pending = None;
+        assert!(matches!(
+            batch.observe(&snapshot),
+            UpdateProgress::Stopped(_)
+        ));
+        assert!(batch.next_update().is_none());
+
+        let mut batch = UpdateBatch::new(&snapshot, vec![scalar()]).unwrap();
+        assert!(matches!(batch.observe(&snapshot), UpdateProgress::Ready));
+        request.command = scalar();
+        request.session_id = Some("other-owner".into());
+        assert!(
+            batch
+                .mark_submitted(&request)
+                .unwrap_err()
+                .contains("session changed")
+        );
+        assert!(matches!(
+            batch.observe(&snapshot),
+            UpdateProgress::Stopped(_)
+        ));
+        assert!(batch.next_update().is_none());
+        assert_eq!(batch.acknowledged(), 0);
     }
 
     #[test]

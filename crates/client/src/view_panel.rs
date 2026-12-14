@@ -791,11 +791,16 @@ impl ViewPanel {
     ///
     /// Hosts gate chart ingestion separately by displayed state and background-history opt-in.
     pub fn update_sources(&mut self, snapshot: &ClientSnapshot) {
+        self.update_sources_at(snapshot, web_time::Instant::now());
+    }
+
+    /// Use one receive time for all simulator views in an observation poll.
+    pub fn update_sources_at(&mut self, snapshot: &ClientSnapshot, received: web_time::Instant) {
         match &mut self.state {
             ViewState::NodeProperties { spec, panel, .. } => {
                 panel.update(snapshot, &spec.source);
                 if spec.is_simulator() {
-                    panel.observe_progress(snapshot, spec, web_time::Instant::now());
+                    panel.observe_progress(snapshot, spec, received);
                 }
             }
             ViewState::VideoSource { spec, panel } => panel.update_observation(snapshot, &spec.id),

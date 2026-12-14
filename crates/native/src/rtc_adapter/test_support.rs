@@ -7,7 +7,7 @@ pub(super) struct FakeSession {
     release: mpsc::Receiver<()>,
     commands: Arc<AtomicUsize>,
     lost: Arc<AtomicBool>,
-    reply: Option<Reply>,
+    reply: Option<Result<Reply, ClientError>>,
 }
 impl FakeSession {
     pub(super) fn poll_health(&mut self) -> Result<(), String> {
@@ -29,7 +29,7 @@ impl FakeSession {
             .release
             .recv_timeout(deadline.saturating_duration_since(Instant::now()));
         if let Some(reply) = self.reply.take() {
-            return Ok(reply);
+            return reply;
         }
         Err(ClientError::UnknownOutcome(
             "fake accepted request ended".into(),
@@ -62,7 +62,7 @@ pub(super) fn fake_adapter() -> (
     (adapter, arrivals, release, commands)
 }
 pub(super) fn fake_adapter_with_health(
-    reply: Option<Reply>,
+    reply: Option<Result<Reply, ClientError>>,
 ) -> (
     RtcAdapter,
     mpsc::Receiver<Instant>,
@@ -74,7 +74,7 @@ pub(super) fn fake_adapter_with_health(
 }
 
 pub(super) fn fake_adapter_with_permit(
-    reply: Option<Reply>,
+    reply: Option<Result<Reply, ClientError>>,
     permit: WorkerPermit,
 ) -> (
     RtcAdapter,

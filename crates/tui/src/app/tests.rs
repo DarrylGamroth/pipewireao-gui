@@ -696,6 +696,54 @@ fn transaction_edits_proposed_values_in_their_table_cells() {
 }
 
 #[test]
+fn transaction_reload_and_graph_navigation_keep_drafts_on_their_original_graph() {
+    let (mut app, peer) = app();
+    app.target = None;
+    app.binding.as_mut().unwrap().graphs.push("other".into());
+    app.show_page(Page::Transaction);
+    app.poll();
+    assert_properties(&peer, 2);
+    app.poll();
+    click_transaction_text(&mut app, "Reload values");
+    app.poll();
+    assert_properties(&peer, 4);
+    app.poll();
+    open_scalar_proposal(&mut app);
+    assert!(matches!(&app.edit,Some(Edit::Property(input)) if input.text.text()=="4"));
+    app.key(KeyCode::Char('6'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('a'));
+    app.key(KeyCode::Right);
+    assert_eq!(app.transaction_graph(), Some(GRAPH));
+    assert!(app.transaction_has_drafts());
+    click_transaction_text(&mut app, "Discard transaction");
+    assert!(!app.transaction_has_drafts());
+    app.key(KeyCode::Right);
+    assert_eq!(app.transaction_graph(), Some("other"));
+    app.poll();
+    let read = peer.take_request().unwrap();
+    assert_eq!(
+        read.command,
+        RtcCommand::Properties {
+            graph: "other".into()
+        }
+    );
+    reply(
+        &peer,
+        read,
+        RtcResult::Properties {
+            graph: "other".into(),
+            values: Default::default(),
+        },
+    );
+    app.poll();
+    app.key(KeyCode::Left);
+    assert_eq!(app.transaction_graph(), Some(GRAPH));
+    assert!(!app.transaction_has_drafts());
+    assert!(peer.take_request().is_none());
+}
+
+#[test]
 fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -728,7 +776,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
         .unwrap();
     assert!(mouse.handle(&mut app, click(*target)));
     assert!(matches!(app.edit, Some(Edit::TransactionTarget(0))));
-    app.key(KeyCode::Enter);
+    click_transaction_text(&mut app, "Scalar");
     app.key(KeyCode::Enter);
     assert!(matches!(&app.edit, Some(Edit::Property(input)) if input.text.text() == "2"));
     app.key(KeyCode::Enter);
@@ -792,7 +840,8 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     assert!(app.transaction_conflicts());
     app.key(KeyCode::Char('u'));
     assert!(app.edit.is_none());
-    app.key(KeyCode::Char('k'));
+    expect_screen_text(&mut app, "Observed values changed");
+    click_transaction_text(&mut app, "Keep proposed values");
     assert!(!app.transaction_conflicts());
     app.key(KeyCode::Up);
     app.key(KeyCode::Enter);
@@ -1976,6 +2025,51 @@ fn mouse_and_keyboard_share_settings_across_panel_types() {
     assert!(peer.take_request().is_none());
 }
 
+fn render_screen(app: &mut App) -> (Vec<String>, crate::mouse::MouseTargets) {
+    let mut terminal = Terminal::new(TestBackend::new(148, 32)).unwrap();
+    let mut mouse = crate::mouse::MouseTargets::default();
+    let frame = terminal
+        .draw(|frame| mouse = crate::view::draw(frame, app))
+        .unwrap();
+    let lines = frame
+        .buffer
+        .content
+        .chunks(148)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect();
+    (lines, mouse)
+}
+
+fn click_transaction_text(app: &mut App, label: &str) {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let (lines, mouse) = render_screen(app);
+    let (row, column) = lines
+        .iter()
+        .enumerate()
+        .find_map(|(row, text)| text.find(label).map(|i| (row, text[..i].chars().count())))
+        .unwrap_or_else(|| panic!("Missing {label} in {lines:#?}"));
+    assert!(
+        mouse.handle(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: column as u16,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            }
+        ),
+        "inactive {label}"
+    );
+}
+
+fn expect_screen_text(app: &mut App, label: &str) {
+    let (lines, _) = render_screen(app);
+    assert!(
+        lines.iter().any(|line| line.contains(label)),
+        "Missing {label} in {lines:#?}"
+    );
+}
+
 #[test]
 fn imported_calibration_follows_the_scalar_receipt() {
     catalog_transaction(CatalogScenario::ImportAfterScalar);
@@ -1991,7 +2085,31 @@ fn catalog_artifact_submits_without_a_scalar() {
     catalog_transaction(CatalogScenario::ArtifactOnly);
 }
 
+#[test]
+fn rejected_scalar_does_not_send_the_staged_artifact() {
+    catalog_transaction(CatalogScenario::RejectScalar);
+}
+
+#[test]
+fn changing_the_binding_closes_the_artifact_picker_without_dispatch() {
+    catalog_transaction(CatalogScenario::BindingChange);
+}
+
+#[test]
+fn replacing_and_removing_staged_rows_never_dispatches_an_update() {
+    catalog_transaction(CatalogScenario::EditAndRemove);
+}
+
+#[test]
+fn acknowledged_scalar_cannot_authorize_an_artifact_after_its_declaration_changes() {
+    catalog_transaction(CatalogScenario::UndeclaredAfterScalar);
+}
+
 enum CatalogScenario {
+    UndeclaredAfterScalar,
+    BindingChange,
+    EditAndRemove,
+    RejectScalar,
     ImportAfterScalar,
     DisconnectAfterScalar,
     ArtifactOnly,
@@ -1999,7 +2117,6 @@ enum CatalogScenario {
 
 fn catalog_transaction(scenario: CatalogScenario) {
     use pipewireao_gui::artifact::{ArrayLayout, ParameterBinding};
-    use pipewireao_gui_native::configuration_service::ConfigurationService;
     use serde_json::{Value, json};
     use std::{
         fs,
@@ -2009,6 +2126,29 @@ fn catalog_transaction(scenario: CatalogScenario) {
         time::Duration,
     };
 
+    // Each actual TUI has its own import permit and management socket.
+    // Never change those process-wide settings underneath other tests.
+    const CHILD: &str = "PIPEWIREAO_TUI_CATALOG_TEST";
+    const SOCKET: &str = "PIPEWIREAO_MANAGEMENT_SOCKET";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread = thread::current();
+        let name = thread.name().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .current_dir(dir.path())
+            .env(CHILD, "1")
+            .env(SOCKET, dir.path().join("catalog.sock"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let parameter = ParameterBinding {
         title: "Calibration".into(),
         graph: GRAPH.into(),
@@ -2020,7 +2160,12 @@ fn catalog_transaction(scenario: CatalogScenario) {
     };
 
     let import = matches!(scenario, CatalogScenario::ImportAfterScalar);
-    let mixed = !matches!(scenario, CatalogScenario::ArtifactOnly);
+    let binding_change = matches!(scenario, CatalogScenario::BindingChange);
+    let replace = matches!(scenario, CatalogScenario::EditAndRemove);
+    let mixed = !matches!(
+        scenario,
+        CatalogScenario::ArtifactOnly | CatalogScenario::BindingChange
+    );
     let disconnect = matches!(scenario, CatalogScenario::DisconnectAfterScalar);
     let (mut app, peer) = app();
     app.target = None;
@@ -2031,7 +2176,7 @@ fn catalog_transaction(scenario: CatalogScenario) {
     app.poll();
 
     let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("catalog.sock");
+    let socket = std::path::PathBuf::from(std::env::var_os(SOCKET).unwrap());
     let payload = directory.path().join("prepared.bin");
     fs::write(&payload, 0.25_f32.to_le_bytes()).unwrap();
     fs::set_permissions(&payload, fs::Permissions::from_mode(0o400)).unwrap();
@@ -2071,7 +2216,6 @@ fn catalog_transaction(scenario: CatalogScenario) {
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let service = ConfigurationService::connect(socket, "pipewireao.configuration/1").unwrap();
     let mock_payload = payload.clone();
     let owner = thread::spawn(move || {
         let artifact = json!({
@@ -2086,7 +2230,7 @@ fn catalog_transaction(scenario: CatalogScenario) {
         let mut foreign = artifact.clone();
         foreign["manifest"]["scope"]["session_label"] = "different-owner".into();
         foreign["sequence"] = 1.into();
-        let responses = [
+        let mut responses = vec![
             (
                 "list",
                 Some(0),
@@ -2106,10 +2250,14 @@ fn catalog_transaction(scenario: CatalogScenario) {
                 }),
             ),
         ];
-        for (op, cursor, result) in responses
-            .into_iter()
-            .filter(|(op, _, _)| import || *op != "register")
-        {
+        if replace {
+            responses.push(("list", Some(0), json!({"items":[artifact]})));
+            responses.push(responses[3].clone());
+        }
+        for (op, cursor, result) in responses {
+            if (op == "register" && !import) || (op == "get" && binding_change) {
+                continue;
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut stream = loop {
                 match listener.accept() {
@@ -2163,15 +2311,13 @@ fn catalog_transaction(scenario: CatalogScenario) {
         app.key(KeyCode::Enter);
         app.key(KeyCode::Char('a'));
     }
-    app.edit = Some(Edit::Artifact(Box::new(
-        ArtifactPicker::with_service(
-            parameter.clone(),
-            app.rtc.snapshot_ref(),
-            "fixture",
-            service,
-        )
-        .unwrap(),
-    )));
+    app.key(KeyCode::Char('t'));
+    expect_screen_text(&mut app, "Calibration");
+    click_transaction_text(&mut app, "Artifact");
+    expect_screen_text(&mut app, "Select artifact");
+    assert!(!app.can_add_transaction_proposal());
+    app.key(KeyCode::Enter);
+    expect_screen_text(&mut app, "Loading artifacts");
     fn poll_until(app: &mut App, ready: impl Fn(&App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !ready(app) {
@@ -2184,22 +2330,51 @@ fn catalog_transaction(scenario: CatalogScenario) {
         matches!(&app.edit, Some(Edit::Artifact(picker))
                 if picker.message() == "No compatible artifacts on this page.")
     });
+    expect_screen_text(&mut app, "No compatible artifacts on this page.");
     app.key(KeyCode::PageDown);
     poll_until(&mut app, |app| {
         matches!(&app.edit, Some(Edit::Artifact(picker)) if {
             picker.items().len() == 1 && picker.items()[0].id == "fixture-artifact"
         })
     });
+    if binding_change {
+        owner.join().unwrap();
+        app.resolved_parameters = Some(vec![].into());
+        app.poll();
+        assert!(app.edit.is_none());
+        assert!(app.status.contains("RTC binding changed"), "{}", app.status);
+        assert!(app.transaction.artifacts.is_empty() && peer.take_request().is_none());
+        return;
+    }
     if import {
-        app.key(KeyCode::Char('i'));
-        app.key(KeyCode::Esc);
+        click_transaction_text(&mut app, "Import FITS");
+        click_transaction_text(&mut app, "Catalog");
         assert!(matches!(&app.edit, Some(Edit::Artifact(picker)) if picker.items().len() == 1));
         app.key(KeyCode::Char('i'));
+        click_transaction_text(&mut app, "Enter path");
+        expect_screen_text(&mut app, "FITS file or directory");
+        click_transaction_text(&mut app, "Back");
         app.key(KeyCode::Char('p'));
-        for ch in directory.path().to_str().unwrap().chars() {
+        for ch in "missing.fits".chars() {
             app.key(KeyCode::Char(ch));
         }
         app.key(KeyCode::Enter);
+        poll_until(&mut app, |app| {
+            !app.status.is_empty()
+                && matches!(&app.edit, Some(Edit::Artifact(picker))
+                    if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
+        });
+        assert!(peer.take_request().is_none());
+        // Returning to the parent must retain the picker, not cancel the proposal.
+        let nested = directory.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        app.key(KeyCode::Char('p'));
+        for ch in nested.to_str().unwrap().chars() {
+            app.key(KeyCode::Char(ch));
+        }
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Backspace);
+        expect_screen_text(&mut app, "calibration.fits");
         app.key(KeyCode::End);
         app.key(KeyCode::Enter);
         poll_until(&mut app, |app| {
@@ -2208,15 +2383,19 @@ fn catalog_transaction(scenario: CatalogScenario) {
                     if matches!(picker.import_view(), Some(ArtifactImportView::Files(_))))
         });
         app.key(KeyCode::Home);
+        app.key(KeyCode::Down);
         app.key(KeyCode::Enter);
         poll_until(&mut app, |app| {
             matches!(&app.edit, Some(Edit::Artifact(picker))
                     if matches!(picker.import_view(), Some(ArtifactImportView::Hdu(_, datasets))
                         if datasets.len() == 1 && datasets[0].index == 1))
         });
+        expect_screen_text(&mut app, "HDU 2");
         app.key(KeyCode::Enter);
+        expect_screen_text(&mut app, "Registering FITS artifact");
     } else {
-        app.key(KeyCode::Enter);
+        click_transaction_text(&mut app, "fixture-artifact");
+        expect_screen_text(&mut app, "Preparing artifact");
     }
     poll_until(&mut app, |app| app.edit.is_none());
     assert!(app.transaction.artifacts.is_empty());
@@ -2224,17 +2403,62 @@ fn catalog_transaction(scenario: CatalogScenario) {
     assert!(peer.take_request().is_none());
     app.key(KeyCode::Char('a'));
     assert_eq!(app.transaction.artifacts.len(), 1);
+    if replace {
+        let original = std::sync::Arc::downgrade(&app.transaction.artifacts[0].prepared.file);
+        app.key(KeyCode::Up);
+        app.key(KeyCode::Enter);
+        poll_until(
+            &mut app,
+            |app| matches!(&app.edit,Some(Edit::Artifact(picker)) if picker.items().len()==1),
+        );
+        app.key(KeyCode::Enter);
+        poll_until(&mut app, |app| app.edit.is_none());
+        owner.join().unwrap();
+        assert!(original.upgrade().is_none());
+        assert_eq!(app.transaction.artifacts.len(), 1);
+        assert_eq!(app.transaction_rows().len(), 2);
+        app.key(KeyCode::Char('x'));
+        assert!(app.transaction.artifacts.is_empty());
+        assert_eq!(app.transaction_rows().len(), 1);
+        app.key(KeyCode::Home);
+        app.key(KeyCode::Char('x'));
+        assert!(!app.transaction_has_drafts());
+        app.key(KeyCode::Char('u'));
+        assert!(peer.take_request().is_none());
+        return;
+    }
     owner.join().unwrap();
     assert!(peer.take_request().is_none());
 
     app.key(KeyCode::Char('u'));
     if mixed {
+        assert_eq!(app.transaction_rows().len(), 2);
         assert_properties(&peer, 2);
         app.poll();
         let scalar = peer.take_request().expect("scalar comes before artifact");
         assert!(matches!(scalar.command, RtcCommand::PropertiesSet { .. }));
         app.poll();
         assert!(peer.take_request().is_none());
+        if matches!(scenario, CatalogScenario::RejectScalar) {
+            peer.send(RtcEvent::Reply {
+                generation: scalar.generation,
+                reply: RtcReply {
+                    accepted: Some(false),
+                    id: scalar.id,
+                    session_id: scalar.session_id,
+                    state: None,
+                    response: Err(pipewireao_gui::rtc::RtcRejection {
+                        field: PROPERTY.into(),
+                        message: "rejected calibration gain".into(),
+                    }),
+                },
+            });
+            app.poll();
+            assert!(app.status.contains("0 of 2"), "{}", app.status);
+            app.poll();
+            assert!(peer.take_request().is_none());
+            return;
+        }
         reply(
             &peer,
             scalar,
@@ -2244,6 +2468,18 @@ fn catalog_transaction(scenario: CatalogScenario) {
                 active_adoption_observed: false,
             },
         );
+        if matches!(scenario, CatalogScenario::UndeclaredAfterScalar) {
+            app.resolved_parameters = Some(vec![].into());
+            app.poll();
+            assert!(
+                app.status.contains("1 of 2") && app.status.contains("declaration changed"),
+                "{}",
+                app.status
+            );
+            app.poll();
+            assert!(peer.take_request().is_none());
+            return;
+        }
         app.poll();
     }
     let artifact = peer
@@ -2909,4 +3145,106 @@ fn simulator_workspace_navigation_and_commands_stay_bound_to_the_verified_sessio
         peer.take_request().unwrap().command,
         RtcCommand::SessionStop
     );
+}
+
+#[test]
+fn simulator_poll_handles_idle_expiry_removal_and_reconnection_without_stale_rates() {
+    use pipewireao_gui::{
+        client::{ObservedPropertyValue, PropertyValue},
+        simulated_adapter::SimulatedAdapter,
+    };
+    use std::time::Duration;
+    let (mut app, _) = simulator_app();
+    Panel::Simulator(0).focus(&mut app);
+    let mut adapter = SimulatedAdapter::default();
+    let now = Instant::now();
+    let graph = |generation, revision, sample: Option<(i64, i64)>| {
+        let generation = ConnectionGeneration(generation);
+        let nodes = sample
+            .into_iter()
+            .map(|(token, sequence)| {
+                let mut props = BTreeMap::new();
+                for (key, value) in [
+                    ("instance", PropertyValue::Integer(5)),
+                    ("result", PropertyValue::Integer(0)),
+                    ("completed-token", PropertyValue::Integer(token)),
+                    ("generation", PropertyValue::Integer(1)),
+                    ("sequence", PropertyValue::Integer(sequence)),
+                    ("completed", PropertyValue::Boolean(false)),
+                    ("running", PropertyValue::Boolean(true)),
+                ] {
+                    props.insert(
+                        format!("pipewireao.source-snapshot.{key}"),
+                        ObservedPropertyValue::Value(value),
+                    );
+                }
+                NodeSnapshot {
+                    identity: Some(NodeIdentity::with_object_serial(generation, 12, Some(23))),
+                    name: GRAPH.into(),
+                    media_name: "fixture".into(),
+                    props_params: Some(Arc::new(props)),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        AdapterEvent::Graph {
+            generation,
+            revision,
+            snapshot: GraphSnapshot {
+                connection_status: ConnectionStatus::Connected,
+                nodes,
+                ..Default::default()
+            },
+        }
+    };
+    let poll = |app: &mut App, adapter: &mut SimulatedAdapter, at| {
+        poll_sources(
+            adapter,
+            &mut app.graph,
+            &mut app.mirrors,
+            &mut app.measurements,
+            &mut app.simulators,
+            &[],
+            at,
+        )
+    };
+    let no_rate = |app: &mut App| {
+        assert!(
+            !render_screen(app)
+                .0
+                .iter()
+                .any(|row| row.contains("frames/s"))
+        );
+    };
+    adapter.push_event(graph(2, 1, Some((1, 10))));
+    assert!(poll(&mut app, &mut adapter, now - Duration::from_secs(2)));
+    expect_screen_text(&mut app, "Acquisition running");
+    no_rate(&mut app);
+    adapter.push_event(graph(2, 2, Some((2, 40))));
+    assert!(poll(&mut app, &mut adapter, now));
+    expect_screen_text(&mut app, "15.0 frames/s");
+    let later = now + Duration::from_secs(11);
+    assert!(poll(&mut app, &mut adapter, later));
+    no_rate(&mut app);
+    assert!(!poll(&mut app, &mut adapter, later));
+    // A matching final snapshot must not hide the intervening removal.
+    adapter.push_event(graph(2, 3, None));
+    adapter.push_event(graph(2, 4, Some((3, 41))));
+    assert!(poll(&mut app, &mut adapter, later));
+    expect_screen_text(&mut app, "Simulator unavailable");
+    adapter.push_event(graph(3, 1, Some((4, 42))));
+    assert!(poll(&mut app, &mut adapter, later));
+    expect_screen_text(&mut app, "Acquisition running");
+    no_rate(&mut app);
+    adapter.push_event(graph(3, 2, Some((5, 62))));
+    assert!(poll(&mut app, &mut adapter, later + Duration::from_secs(1)));
+    expect_screen_text(&mut app, "20.0 frames/s");
+    adapter.push_event(AdapterEvent::Disconnected {
+        generation: ConnectionGeneration(3),
+        diagnostic: None,
+    });
+    assert!(poll(&mut app, &mut adapter, later + Duration::from_secs(2)));
+    expect_screen_text(&mut app, "Simulator unavailable");
+    no_rate(&mut app);
+    assert_eq!(adapter.request_count(), 0);
 }

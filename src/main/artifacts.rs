@@ -323,6 +323,10 @@ impl PipeWireAoApp {
             return;
         };
         self.artifact_import.job = None;
+        self.accept_import_result(result);
+    }
+
+    fn accept_import_result(&mut self, result: Result<ImportResult, String>) {
         if !self
             .artifact_import
             .binding
@@ -608,8 +612,7 @@ mod tests {
         assert!(app.rtc_model.snapshot().pending.is_none());
         assert!(app.rtc_session.active.is_none());
     }
-    #[test]
-    fn mixed_preflight_rejects_a_missing_second_payload_without_sending_the_first() {
+    fn staged_transaction() -> (PipeWireAoApp, CatalogSelection) {
         use pipewireao_gui::{
             client::{AdapterEvent, ConnectionGeneration, ConnectionStatus, GraphSnapshot},
             operator_view::SessionBinding,
@@ -680,8 +683,8 @@ mod tests {
             binding: binding.clone(),
         };
         app.artifact_import.declared = vec![binding.clone()];
-        let file =
-            crate::artifact_loader::stage_parameter_values(&binding, &[0.0, 0.0, 0.0]).unwrap();
+        // These cases verify routing. Avoid the process-wide cache used by real imports.
+        let file = crate::artifact_loader::StagedFile::test_file();
         app.artifact_import.staged.push(StagedCatalogArtifact {
             identity: (generation, "session-a".into()),
             selection: selection.clone(),
@@ -699,6 +702,39 @@ mod tests {
             },
         });
         assert!(app.prepared_update(&selection).is_ok());
+        (app, selection)
+    }
+
+    #[test]
+    fn late_preparation_for_a_previous_session_releases_the_payload_without_staging_it() {
+        let (mut app, selection) = staged_transaction();
+        let staged = app.artifact_import.staged.pop().unwrap();
+        let path = staged.prepared.file.path().to_owned();
+        assert!(path.exists());
+        app.artifact_import.identity = Some((staged.identity.0, "previous-session".into()));
+        app.artifact_import.binding = Some(selection.binding);
+        app.accept_import_result(Ok(ImportResult::Prepared(Box::new(staged.prepared))));
+        assert!(!path.exists());
+        assert!(app.artifact_import.identity.is_none());
+        assert!(app.artifact_import.binding.is_none());
+        assert!(app.artifact_import.staged.is_empty());
+        assert!(app.rtc_model.snapshot().pending.is_none());
+    }
+
+    fn scalar(graph: &str) -> RtcCommand {
+        RtcCommand::PropertiesSet {
+            graph: graph.into(),
+            values: [(
+                "filter:closed".into(),
+                pipewireao_gui::rtc::RtcScalar::Bool(true),
+            )]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn mixed_preflight_rejects_a_missing_second_payload_without_sending_the_first() {
+        let (mut app, selection) = staged_transaction();
         let mut missing = selection.clone();
         missing.binding.parameter = "second-parameter".into();
         missing.id = "missing".into();
@@ -716,6 +752,119 @@ mod tests {
         assert!(app.update_batch.is_none());
         assert_eq!(app.rtc_model.snapshot(), before);
     }
+    #[test]
+    fn transaction_admission_stops_before_dispatch_if_scope_or_transport_is_lost() {
+        let (mut app, selection) = staged_transaction();
+        app.rtc_selected_status_fresh = false;
+        assert!(app.prepare_updates(None, vec![selection.clone()]).is_err());
+        app.rtc_selected_status_fresh = true;
+        assert!(
+            matches!(app.prepare_updates(Some(scalar("other")), vec![]), Err(e) if e.contains("not declared"))
+        );
+        app.artifact_import.declared.clear();
+        assert!(
+            matches!(app.prepared_update(&selection), Err(e) if e.contains("declaration changed"))
+        );
+        app.submit_updates(None, vec![selection]);
+        assert!(app.rtc_model.snapshot_ref().pending.is_none());
+        // No adapter. Local admission must not leave a batch waiting for a receipt.
+        app.submit_updates(Some(scalar("processing")), vec![]);
+        assert!(app.update_batch.is_none());
+        assert!(app.rtc_model.snapshot_ref().pending.is_none());
+        assert!(app.rtc_queries.is_empty());
+    }
+
+    #[test]
+    fn mixed_desktop_submission_waits_for_receipts_and_revalidates_the_artifact() {
+        use pipewireao_gui::rtc::{RtcEvent, RtcOutcome, RtcReply, RtcResult, RtcState};
+        enum AfterScalar {
+            Complete,
+            Redeclare,
+            LoseReceipt,
+        }
+        for next in [
+            AfterScalar::Complete,
+            AfterScalar::Redeclare,
+            AfterScalar::LoseReceipt,
+        ] {
+            let (mut app, selection) = staged_transaction();
+            let generation = app.rtc_model.snapshot_ref().generation;
+            let (adapter, peer) = crate::rtc_adapter::RtcAdapter::test_peer(generation);
+            app.rtc_session.active = Some(adapter);
+            let context = egui::Context::default();
+            let receipt = |id, result| RtcEvent::Reply {
+                generation,
+                reply: RtcReply {
+                    accepted: Some(true),
+                    id,
+                    session_id: Some("session-a".into()),
+                    state: Some(RtcState::Running),
+                    response: Ok((RtcOutcome::Submitted, result)),
+                },
+            };
+            let graph = selection.binding.graph.clone();
+            let command = scalar(&graph);
+            app.submit_updates(Some(command.clone()), vec![selection.clone()]);
+            let first = peer.take_request().unwrap();
+            assert_eq!(first.command, command);
+            app.poll_rtc(&context);
+            assert!(peer.take_request().is_none());
+            assert!(
+                matches!(app.prepare_updates(None, vec![selection.clone()]), Err(e) if e.contains("already running"))
+            );
+            if matches!(next, AfterScalar::Redeclare) {
+                app.artifact_import.declared[0].shape = vec![2, 3];
+            }
+            if matches!(next, AfterScalar::LoseReceipt) {
+                peer.send(RtcEvent::ConnectionLost {
+                    generation,
+                    detail: "lost scalar receipt".into(),
+                });
+            } else {
+                peer.send(receipt(
+                    first.id,
+                    RtcResult::PropertiesSet {
+                        graph: graph.clone(),
+                        generations: Default::default(),
+                        active_adoption_observed: false,
+                    },
+                ));
+            }
+            app.poll_rtc(&context);
+            if matches!(next, AfterScalar::Complete) {
+                let second = peer.take_request().unwrap();
+                assert_eq!(
+                    second.command,
+                    app.artifact_import.staged[0].prepared.command()
+                );
+                assert!(app.rtc_queries.is_empty());
+                peer.send(receipt(
+                    second.id,
+                    RtcResult::Parameter {
+                        graph: graph.clone(),
+                        parameter: selection.binding.parameter,
+                        generation: None,
+                        active_adoption_observed: false,
+                    },
+                ));
+                app.poll_rtc(&context);
+                assert!(app.artifact_import.staged.is_empty());
+                assert_eq!(
+                    peer.take_request().unwrap().command,
+                    RtcCommand::Properties { graph }
+                );
+            }
+            assert!(app.update_batch.is_none());
+            app.poll_rtc(&context);
+            if let Some(request) = peer.take_request() {
+                assert!(
+                    !request.command.is_mutation(),
+                    "unexpected dispatch or replay: {request:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn declared_catalog_scope_does_not_require_a_live_rtc() {
         let mut app = PipeWireAoApp::new(crate::tests::example_config(), None, true);

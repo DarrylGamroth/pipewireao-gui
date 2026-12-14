@@ -113,15 +113,7 @@ pub struct ArtifactPicker {
 
 impl ArtifactPicker {
     pub fn new(binding: ParameterBinding, rtc: &RtcSnapshot, label: &str) -> Result<Self, String> {
-        Self::with_service(binding, rtc, label, ConfigurationService::configured()?)
-    }
-
-    pub(in crate::app) fn with_service(
-        binding: ParameterBinding,
-        rtc: &RtcSnapshot,
-        label: &str,
-        service: ConfigurationService,
-    ) -> Result<Self, String> {
+        let service = ConfigurationService::configured()?;
         binding.validate()?;
         let mut picker = Self {
             binding,

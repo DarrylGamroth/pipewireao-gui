@@ -194,7 +194,7 @@ fn guarded_completion_is_published_only_after_admission_is_released() {
     let _lock = WORKER_TEST.lock().unwrap();
     for reply in [Some(status_completion()), None] {
         let success = reply.is_some();
-        let (mut adapter, arrival, release, commands, _) = fake_adapter_with_health(reply);
+        let (mut adapter, arrival, release, commands, _) = fake_adapter_with_health(reply.map(Ok));
         adapter.join_on_drop();
         wait_for(|| adapter.poll_session()).unwrap();
         let busy = Arc::new(AtomicBool::new(false));
@@ -243,7 +243,8 @@ fn idle_transport_loss_waits_behind_reply_and_detach_cancels_full_event_slot() {
     wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
     for (detach, joined) in [(false, false), (true, false), (true, true)] {
         let reply = status_completion();
-        let (mut adapter, arrival, release, commands, lost) = fake_adapter_with_health(Some(reply));
+        let (mut adapter, arrival, release, commands, lost) =
+            fake_adapter_with_health(Some(Ok(reply)));
         if joined {
             adapter.join_on_drop();
         }
@@ -297,14 +298,7 @@ fn detached_native_operation_keeps_global_admission_until_worker_finishes() {
     wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
 }
 
-#[test]
-fn detached_parameter_keeps_immutable_file_until_unknown_native_work_finishes() {
-    let _lock = WORKER_TEST.lock().unwrap();
-    wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
-    let (adapter, arrival, release, commands) = fake_adapter();
-    wait_for(|| adapter.poll_session()).unwrap();
-    let staged = crate::artifact_loader::StagedFile::test_file();
-    let path = staged.path().to_owned();
+fn parameter_request(path: &std::path::Path) -> RtcRequest {
     let mut parameter = request();
     parameter.command = RtcCommand::Parameter {
         graph: "graph".into(),
@@ -314,6 +308,80 @@ fn detached_parameter_keeps_immutable_file_until_unknown_native_work_finishes() 
         schema: crate::schemas::PDM_ENGINEERING_OFFSET_V1.into(),
         path: path.to_string_lossy().into_owned(),
     };
+    parameter
+}
+
+#[test]
+fn failed_parameter_transport_retires_once_and_preserves_only_uncertain_payloads() {
+    use crate::native_rtc::session::protocol::AdministrativeCompletion;
+    let _lock = WORKER_TEST.lock().unwrap();
+    let wrong_reply = Reply::SessionAdministrativeCompletion(AdministrativeCompletion {
+        header: status_completion().header(),
+        lifecycle: LifecycleState::Ready,
+        warmed: Some(true),
+        error: None,
+    });
+    for outcome in [
+        Err(ClientError::BeforeSend("controller absent".into())),
+        Ok(wrong_reply),
+    ] {
+        let before_send = outcome.is_err();
+        let (mut adapter, arrival, release, commands, _) = fake_adapter_with_health(Some(outcome));
+        adapter.join_on_drop();
+        wait_for(|| adapter.poll_session()).unwrap();
+        let staged = crate::artifact_loader::StagedFile::test_file();
+        let path = staged.path().to_owned();
+        let busy = Arc::new(AtomicBool::new(false));
+        adapter
+            .submit_guarded(
+                parameter_request(&path),
+                Some(staged),
+                Some(OperationPermit::reserve(busy.clone()).unwrap()),
+            )
+            .unwrap();
+        arrival.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(busy.load(Ordering::Acquire) && path.exists());
+        release.send(()).unwrap();
+        match wait_for(|| adapter.poll()) {
+            RtcEvent::NotSent {
+                generation: 7,
+                id,
+                detail,
+            } if before_send => {
+                assert_eq!(id, "test");
+                assert_eq!(detail, "controller absent");
+            }
+            RtcEvent::Unknown {
+                generation: 7,
+                id,
+                detail,
+            } if !before_send => {
+                assert_eq!(id, "test");
+                assert!(detail.contains("administrative reply"));
+            }
+            event => panic!("wrong transport disposition {event:?}"),
+        }
+        assert!(!busy.load(Ordering::Acquire));
+        assert!(!adapter.is_verified());
+        assert!(adapter.submit_guarded(request(), None, None).is_err());
+        drop(adapter);
+        assert_eq!(commands.load(Ordering::Acquire), 1);
+        assert_eq!(path.exists(), !before_send);
+        if !before_send {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn detached_parameter_keeps_immutable_file_until_unknown_native_work_finishes() {
+    let _lock = WORKER_TEST.lock().unwrap();
+    wait_for(|| (ACTIVE_WORKERS.load(Ordering::Acquire) == 0).then_some(()));
+    let (adapter, arrival, release, commands) = fake_adapter();
+    wait_for(|| adapter.poll_session()).unwrap();
+    let staged = crate::artifact_loader::StagedFile::test_file();
+    let path = staged.path().to_owned();
+    let parameter = parameter_request(&path);
     let busy = Arc::new(AtomicBool::new(false));
     adapter
         .submit_guarded(

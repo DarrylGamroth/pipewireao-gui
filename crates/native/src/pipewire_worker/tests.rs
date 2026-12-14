@@ -859,3 +859,61 @@ fn engineering_source_command_retention_requires_the_exact_core_barrier() {
     retire_engineering_barrier(&mut pending, AsyncSeq::from_seq(9));
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+#[ignore = "requires the disposable registry fixture and its idle driver"]
+fn source_commands_reject_replaced_nodes_and_release_retained_resources() {
+    let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
+    let worker = PipeWireWorker::start(Arc::new(|| {}), remote).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let source = loop {
+        let graph = worker.snapshot();
+        if let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|node| node.name == "gui-idle-video-source" && node.object_serial.is_some())
+        {
+            break NodeIdentity::with_object_serial(
+                pipewireao_gui::client::ConnectionGeneration(graph.generation),
+                node.id.into(),
+                node.object_serial,
+            );
+        }
+        assert!(Instant::now() < deadline, "fixture driver not published");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let stale = NodeIdentity {
+        object_serial: source.object_serial.map(|n| n ^ 1),
+        ..source
+    };
+    for (id, target) in [(1, stale), (2, source)] {
+        let resource = Arc::new(());
+        let weak = Arc::downgrade(&resource);
+        let request = LocalRequestId(id);
+        worker
+            .invoke_source_command_retaining(
+                request,
+                target,
+                SourceCommand::PauseAcquisition,
+                Some(resource),
+            )
+            .unwrap();
+        let mut outcome = None;
+        while outcome.is_none() || weak.upgrade().is_some() {
+            for event in worker.request_results() {
+                assert_eq!(event.request, request);
+                assert!(outcome.replace(event.result).is_none());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing result or retained command {id}: {outcome:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        if target == stale {
+            assert!(outcome.unwrap().unwrap_err().contains("replaced"));
+        } else {
+            outcome.unwrap().unwrap();
+        }
+    }
+}

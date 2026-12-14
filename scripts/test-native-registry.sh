@@ -57,6 +57,7 @@ fi
 
 for test in \
     connects_and_receives_the_initial_registry \
+    source_commands_reject_replaced_nodes_and_release_retained_resources \
     observer_survives_transient_client_globals \
     shared_sources_retire_without_stopping_registry_peers \
     sample_socket_keeps_reading_registry_across_subscription_changes

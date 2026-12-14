@@ -98,3 +98,52 @@ focused and still eligible when the read completes.
   tools project resolved separately to preserve the existing local manifest.
   Copper and GPI2 CPU exports both bound the operator view to
   `simulator-wfs`. The sealed GPI2 export passed all 13 detector checks.
+
+## Control and transaction coverage
+
+The follow-up started from a clean GUI `main` at `c959331` in
+`~/.codex/worktrees/control-coverage/pipewireao-gui-public` on
+`codex/control-coverage`. It covers five areas.
+
+| Area | Evidence |
+| --- | --- |
+| RTC control and recovery | Stale replies leave newer requests intact. The operator sees “Waiting for reference” until the same evidence that permits release confirms the hold. The old label failed the new advancing-frame test. |
+| Desktop and TUI transactions | Mixed batches verify scalar acknowledgement before artifact dispatch. Rejection, lost receipts, owner changes and missing payloads cannot send the remaining updates. |
+| Browser and native boundaries | Check invalid intents, expired requests, stale graph identities, single-use artifact tokens, DM payload bytes and the different file lifetimes after a refusal or an unknown outcome. |
+| Simulator and PipeWire lifecycle | Exercise stalled rates, node replacement, reconnect and a real source command against a private idle driver. The driver verifies routing and resource release only. |
+| Test isolation | At least one catalog case failed in 19 of 25 concurrent runs. The same cases passed 25 parallel repeats in separate processes with private management sockets. Each test now opens the real TUI picker. |
+
+With four test threads, the standard suite passed 1,817 tests. Unit-only
+coverage in the 24 control and transaction files rose from 8,768/9,653
+(90.83%) to 9,293/9,829 (94.55%). The [full native run](../tools/module-review/README.md#workspace-coverage)
+with the live fixtures covered 9,386/9,829 (95.49%) in those files and 82,166/89,541 (91.76%)
+across the workspace. The workspace gate stays at 90.01%.
+
+LLVM reported one profile mismatch in the bridge module test executable.
+The warning reproduced with that object alone. A diagnostic report without
+it gave 91.74%. The results above use the complete report and the original
+gate. A separate count of distinct LCOV source lines outside inline
+`#[cfg(test)]` modules found 7,193 hits in 7,572 lines (94.99%) in the
+control and transaction files.
+
+To repeat the whole-file calculation, run this on the retained `lcov.info`. It sums
+line counts across the selected files, including inline test helpers that
+LLVM attributes to those files. It measures the aggregate. Individual files can fall below 95%. The run
+provides software evidence only.
+
+```sh
+awk -F: '
+  /^SF:/ {
+    track = $2 ~ /(^|\/)crates\/client\/src\/(browser_adapter\/controls|browser_rtc|dm_control(\/.*)?|property_editor\/rtc(_controls)?|rtc(\/.*|_bridge)?)\.rs$/ ||
+            $2 ~ /(^|\/)crates\/(native\/src\/rtc_session|tui\/src\/app\/transaction(\/.*)?|bridge\/src\/(backend\/control(s|_validation)|rtc))\.rs$/ ||
+            $2 ~ /(^|\/)src\/main\/rtc_updates\.rs$/
+    files += track
+  }
+  track && /^LH:/ { hit += $2 }
+  track && /^LF:/ { total += $2 }
+  END {
+    if (!total) exit 1
+    printf "%d files, %d/%d lines (%.2f%%)\n", files, hit, total, 100 * hit / total
+  }
+' lcov.info
+```

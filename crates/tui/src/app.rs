@@ -584,33 +584,15 @@ impl App {
                 }
                 charts = self.measurements.observed_plots(charts);
             }
-            let events = adapter.poll();
-            changed |= !events.is_empty();
-            for event in events {
-                let source_changed = matches!(
-                    &event,
-                    AdapterEvent::Graph { .. } | AdapterEvent::Disconnected { .. }
-                );
-                let requests = reduce_observation_event(
-                    &mut self.graph,
-                    event,
-                    None,
-                    false,
-                    &mut self.mirrors.views,
-                );
-                submit_observations(&mut self.graph, adapter, requests);
-                self.measurements.ingest(self.graph.snapshot(), &charts);
-                if source_changed {
-                    // Observe removal even if a replacement arrives in the same poll.
-                    for view in &mut self.simulators {
-                        view.update_sources(self.graph.snapshot());
-                    }
-                }
-            }
-            let now = Instant::now();
-            for view in &mut self.simulators {
-                changed |= view.expire_simulator_progress(now);
-            }
+            changed |= poll_sources(
+                adapter,
+                &mut self.graph,
+                &mut self.mirrors,
+                &mut self.measurements,
+                &mut self.simulators,
+                &charts,
+                Instant::now(),
+            );
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
             let mut intents = self.mirrors.observe(self.graph.snapshot(), mirrors);
@@ -1741,6 +1723,39 @@ impl App {
         }
         false
     }
+}
+
+fn poll_sources(
+    adapter: &mut impl ClientAdapter,
+    graph: &mut ClientModel,
+    mirrors: &mut Mirrors,
+    measurements: &mut crate::measurements::Measurements,
+    simulators: &mut [pipewireao_gui::view_panel::ViewPanel],
+    charts: &[usize],
+    now: Instant,
+) -> bool {
+    let events = adapter.poll();
+    let mut changed = !events.is_empty();
+    for event in events {
+        let source_changed = matches!(
+            &event,
+            AdapterEvent::Graph { .. } | AdapterEvent::Disconnected { .. }
+        );
+        let requests = reduce_observation_event(graph, event, None, false, &mut mirrors.views);
+        submit_observations(graph, adapter, requests);
+        measurements.ingest(graph.snapshot(), charts);
+        if source_changed {
+            // Observe removal even if a replacement arrives in the same poll.
+            for view in &mut *simulators {
+                view.update_sources_at(graph.snapshot(), now);
+            }
+        }
+    }
+
+    for view in &mut *simulators {
+        changed |= view.expire_simulator_progress(now);
+    }
+    changed
 }
 
 fn submit_observations(

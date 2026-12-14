@@ -263,67 +263,151 @@ fn unknown_mutation_survives_later_status_and_missing_session_is_unknown() {
 }
 
 #[test]
-fn unavailable_generation_replaces_old_observation() {
+fn parameter_receipt_replaces_or_clears_the_previous_node_generation() {
+    for reported in [
+        Some(RtcGeneration {
+            requested: 3,
+            active: Some(2),
+        }),
+        None,
+    ] {
+        let mut model = RtcModel::new();
+        let generation = model.connect();
+        let first = model.request(RtcCommand::Status).unwrap();
+        model.apply(status(first.id, generation, "session"));
+        let query = model
+            .request(RtcCommand::ParameterGeneration {
+                graph: "g".into(),
+                node: "n".into(),
+            })
+            .unwrap();
+        model.apply(RtcEvent::Reply {
+            generation,
+            reply: RtcReply {
+                accepted: None,
+                id: query.id,
+                session_id: Some("session".into()),
+                state: Some(RtcState::Ready),
+                response: Ok((
+                    RtcOutcome::Observed,
+                    RtcResult::ParameterGeneration {
+                        graph: "g".into(),
+                        node: "n".into(),
+                        generation: RtcGeneration {
+                            requested: 2,
+                            active: Some(2),
+                        },
+                    },
+                )),
+            },
+        });
+        assert_eq!(model.snapshot().parameter_generations.len(), 1);
+        let mutation = model
+            .request(RtcCommand::Parameter {
+                graph: "g".into(),
+                parameter: "n:p".into(),
+                element_type: "F32_LE".into(),
+                dimensions: vec![1],
+                schema: "s".into(),
+                path: "/tmp/p".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            request_history::operation_label(&mutation.command),
+            "Parameter update"
+        );
+        assert_eq!(
+            request_history::command_target(&mutation.command),
+            "g / n:p"
+        );
+        assert_eq!(
+            request_history::request_values(&mutation.command),
+            ["g / n:p", "F32_LE [1] · s", "/tmp/p"]
+        );
+        model.apply(RtcEvent::Reply {
+            generation,
+            reply: RtcReply {
+                accepted: None,
+                id: mutation.id,
+                session_id: Some("session".into()),
+                state: Some(RtcState::Ready),
+                response: Ok((
+                    RtcOutcome::Submitted,
+                    RtcResult::Parameter {
+                        graph: "g".into(),
+                        parameter: "n:p".into(),
+                        generation: reported,
+                        active_adoption_observed: false,
+                    },
+                )),
+            },
+        });
+        let generations = &model.snapshot_ref().parameter_generations;
+        assert_eq!(generations.len(), usize::from(reported.is_some()));
+        assert_eq!(
+            generations.get(&("g".into(), "n".into())).copied(),
+            reported
+        );
+    }
+}
+
+#[test]
+fn group_admission_requires_new_status_even_after_a_positive_readback() {
     let mut model = RtcModel::new();
     let generation = model.connect();
-    let first = model.request(RtcCommand::Status).unwrap();
-    model.apply(status(first.id, generation, "session"));
-    let query = model
-        .request(RtcCommand::ParameterGeneration {
-            graph: "g".into(),
-            node: "n".into(),
-        })
-        .unwrap();
-    model.apply(RtcEvent::Reply {
+    let request = model.request(RtcCommand::Status).unwrap();
+    model.apply(status(request.id, generation, "session"));
+    let reply = |id, result| RtcEvent::Reply {
         generation,
         reply: RtcReply {
-            accepted: None,
-            id: query.id,
+            accepted: Some(true),
+            id,
             session_id: Some("session".into()),
             state: Some(RtcState::Ready),
-            response: Ok((
-                RtcOutcome::Observed,
-                RtcResult::ParameterGeneration {
-                    graph: "g".into(),
-                    node: "n".into(),
-                    generation: RtcGeneration {
-                        requested: 2,
-                        active: Some(2),
-                    },
-                },
-            )),
+            response: Ok((RtcOutcome::Observed, result)),
         },
-    });
-    assert_eq!(model.snapshot().parameter_generations.len(), 1);
-    let mutation = model
-        .request(RtcCommand::Parameter {
-            graph: "g".into(),
-            parameter: "n:p".into(),
-            element_type: "F32_LE".into(),
-            dimensions: vec![1],
-            schema: "s".into(),
-            path: "/tmp/p".into(),
+    };
+    let query = model.request(RtcCommand::Groups).unwrap();
+    model.apply(reply(
+        query.id,
+        RtcResult::Groups([("science".into(), RtcGroupState::Stopped)].into()),
+    ));
+    assert_eq!(
+        model.snapshot_ref().groups.as_ref().unwrap()["science"],
+        RtcGroupState::Stopped
+    );
+    let start = model
+        .request(RtcCommand::StartGroup {
+            group: "science".into(),
         })
         .unwrap();
-    model.apply(RtcEvent::Reply {
-        generation,
-        reply: RtcReply {
-            accepted: None,
-            id: mutation.id,
-            session_id: Some("session".into()),
-            state: Some(RtcState::Ready),
-            response: Ok((
-                RtcOutcome::Submitted,
-                RtcResult::Parameter {
-                    graph: "g".into(),
-                    parameter: "n:p".into(),
-                    generation: None,
-                    active_adoption_observed: false,
-                },
-            )),
+    model.apply(reply(
+        start.id,
+        RtcResult::Group {
+            group: "science".into(),
+            requested: RtcGroupState::Running,
+            observed: Some(RtcGroupState::Running),
         },
-    });
-    assert!(model.snapshot().parameter_generations.is_empty());
+    ));
+    let snapshot = model.snapshot_ref();
+    assert!(!snapshot.fresh_status && snapshot.groups.is_none());
+    assert!(matches!(
+        &snapshot.last,
+        Some(RtcLastOutcome::Accepted {
+            result: RtcResult::Group {
+                observed: Some(RtcGroupState::Running),
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(
+        model
+            .request(RtcCommand::StopGroup {
+                group: "science".into()
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -738,4 +822,103 @@ fn automatic_observation_failures_remain_in_operator_history() {
         model.snapshot().history.last(),
         Some(RtcLastOutcome::Unknown { .. })
     ));
+}
+
+#[test]
+fn scalar_editing_round_trips_native_types_without_coercion_or_overflow() {
+    for scalar in [
+        RtcScalar::Bool(false),
+        RtcScalar::Int(i32::MIN),
+        RtcScalar::Long(i64::MAX),
+        RtcScalar::Float(f32::MIN_POSITIVE),
+        RtcScalar::Double(-1.25e-90),
+        RtcScalar::Id(u32::MAX),
+        RtcScalar::String("00012.30".into()),
+    ] {
+        assert_eq!(
+            RtcScalar::parse(scalar.type_name(), &scalar.value_text()),
+            Ok(scalar)
+        );
+    }
+    for (kind, text) in [
+        ("float", "1e40"),
+        ("float", "NaN"),
+        ("double", "inf"),
+        ("int", "2147483648"),
+        ("long", "9223372036854775808"),
+        ("id", "-1"),
+        ("bool", "2"),
+        ("other", "0"),
+    ] {
+        assert!(
+            RtcScalar::parse(kind, text).is_err(),
+            "{kind} accepted {text}"
+        );
+    }
+}
+
+#[test]
+fn stale_read_receipts_cannot_overwrite_newer_generation_evidence() {
+    let mut model = RtcModel::new();
+    let generation = model.connect();
+    let query = model.request(RtcCommand::Status).unwrap();
+    model.apply(status(query.id, generation, "owner"));
+    let observed = RtcGeneration {
+        requested: 3,
+        active: Some(2),
+    };
+    let key = ("science".to_owned(), "controller".to_owned());
+    let receipt = |id, outcome, result| RtcEvent::Reply {
+        generation,
+        reply: RtcReply {
+            accepted: Some(true),
+            id,
+            session_id: Some("owner".into()),
+            state: Some(RtcState::Ready),
+            response: Ok((outcome, result)),
+        },
+    };
+    let read = model
+        .request(RtcCommand::PropertyGeneration {
+            graph: key.0.clone(),
+            node: key.1.clone(),
+        })
+        .unwrap();
+    let old = receipt(
+        read.id,
+        RtcOutcome::Observed,
+        RtcResult::PropertyGeneration {
+            graph: key.0.clone(),
+            node: key.1.clone(),
+            generation: observed,
+        },
+    );
+    model.apply(old.clone());
+    assert_eq!(model.snapshot_ref().property_generations[&key], observed);
+    let set = model
+        .request(RtcCommand::PropertiesSet {
+            graph: key.0.clone(),
+            values: [("controller:gain".into(), RtcScalar::Float(0.5))].into(),
+        })
+        .unwrap();
+    model.apply(old.clone());
+    assert_eq!(model.snapshot_ref().pending.as_ref(), Some(&set));
+    let new = RtcGeneration {
+        requested: 4,
+        active: Some(2),
+    };
+    model.apply(receipt(
+        set.id,
+        RtcOutcome::Submitted,
+        RtcResult::PropertiesSet {
+            graph: key.0.clone(),
+            generations: [(key.1.clone(), Some(new)), ("unavailable".into(), None)].into(),
+            active_adoption_observed: false,
+        },
+    ));
+    model.apply(old);
+    assert_eq!(
+        model.snapshot_ref().property_generations,
+        [(key, new)].into()
+    );
 }

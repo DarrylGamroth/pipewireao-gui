@@ -345,6 +345,15 @@ fn held_recovery_restart_requires_new_reference_and_explicit_release() {
     let mut owner = Owner::new();
     owner.holding();
     owner.running(false);
+    assert_eq!(
+        owner
+            .panel
+            .loops
+            .recovery_label(&owner.binding.id, owner.now)
+            .unwrap()
+            .0,
+        "Recovery paused"
+    );
     assert!(owner.action(true).is_none());
     assert!(!owner.can_close());
     owner.running(true);
@@ -448,6 +457,31 @@ fn stopped_readback_retains_genuine_faults_and_operation_identity() {
         assert!(owner.action(true).is_none());
         assert!(!owner.can_close());
     }
+}
+
+#[test]
+fn recovery_guidance_tracks_adoption_and_never_offers_close_during_release() {
+    let mut owner = Owner::new();
+    let check = |owner: &Owner, expected, can_release, can_close| {
+        let (label, _) = owner
+            .panel
+            .loops
+            .recovery_label(&owner.binding.id, owner.now)
+            .unwrap();
+        assert_eq!(label, expected);
+        assert_eq!(owner.action(true).is_some(), can_release);
+        assert_eq!(owner.can_close(), can_close);
+    };
+    owner.request();
+    check(&owner, "Restoring reference…", false, false);
+    owner.reference(41);
+    check(&owner, "Waiting for reference", false, false);
+    owner.reference(42);
+    check(&owner, "Flat held", true, false);
+    owner.release();
+    check(&owner, "Releasing…", false, false);
+    owner.released();
+    check(&owner, "Ready to close", false, true);
 }
 
 #[test]
@@ -1726,6 +1760,15 @@ fn reconciliation_requires_explicit_read_then_advancing_post_intent_reference() 
     let mut owner = Owner::new();
     owner.holding();
     reconnect_held_owner(&mut owner);
+    assert_eq!(
+        owner
+            .panel
+            .loops
+            .recovery_label(&owner.binding.id, owner.now)
+            .unwrap()
+            .0,
+        "Recovery needs reconciliation"
+    );
     assert!(owner.action(true).is_none());
     let context = egui::Context::default();
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
@@ -1742,6 +1785,15 @@ fn reconciliation_requires_explicit_read_then_advancing_post_intent_reference() 
         |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Reconcile")
     ));
     begin_reconciliation(&mut owner);
+    assert_eq!(
+        owner
+            .panel
+            .loops
+            .recovery_label(&owner.binding.id, owner.now)
+            .unwrap()
+            .0,
+        "Waiting for reference"
+    );
     owner.now += 1_000_000;
     owner.status();
     owner.read();

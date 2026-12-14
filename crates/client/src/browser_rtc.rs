@@ -725,6 +725,57 @@ mod tests {
     }
 
     #[test]
+    fn expiry_retires_the_browser_and_distinguishes_reads_from_unknown_writes() {
+        let mut waiting = Correlation::new(0.0);
+        let drain = |connection: &mut Correlation, at| {
+            connection.drain(
+                crate::rtc_bridge::Profile::Full,
+                Default::default(),
+                None,
+                at,
+            )
+        };
+        assert!(
+            drain(&mut waiting, TIMEOUT_SECONDS)
+                .unwrap_err()
+                .contains("before verified selection")
+        );
+        assert!(waiting.retired);
+
+        let mut mutation = command();
+        let Action::Command(request) = &mut mutation else {
+            unreachable!()
+        };
+        request.command = RtcCommand::SessionStop;
+        request.session_id = Some("owner".into());
+        for (action, reason) in [
+            (Action::Enable(true), "enablement timed out"),
+            (command(), "read timed out"),
+            (mutation, "outcome is unknown"),
+        ] {
+            let mut connection = Correlation::new(0.);
+            connection.receive(&selected(), 1.).unwrap();
+            let (_, id) = connection.next(&action).unwrap();
+            connection.sent(id, &action, 2.);
+            assert!(
+                drain(&mut connection, 1. + TIMEOUT_SECONDS)
+                    .unwrap()
+                    .is_empty()
+            );
+            let loss = drain(&mut connection, 2. + TIMEOUT_SECONDS).unwrap();
+            assert!(matches!(loss.as_slice(), [Response {
+                generation:19,id:0,event:Event::Rtc(RtcEvent::ConnectionLost{generation:19, detail})
+            }] if detail.contains(reason)));
+            assert!(connection.next(&action).is_err());
+            assert!(
+                drain(&mut connection, 3. + TIMEOUT_SECONDS)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn initial_rejection_keeps_its_reason_without_verifying_a_session() {
         let mut correlation = Correlation::new(0.0);
         let detail = "RTC attachment timed out waiting for another RTC operation";

@@ -61,6 +61,45 @@ mod tests {
     use crate::rtc::RtcCommand;
 
     #[test]
+    fn mismatched_reply_cannot_take_the_pending_slot_or_be_replayed() {
+        let mut adapter = RtcSimulatedAdapter::new();
+        let mut reply = RtcReply {
+            id: "stale".into(),
+            session_id: Some("owner".into()),
+            accepted: Some(false),
+            state: None,
+            response: Err(crate::rtc::RtcRejection {
+                field: "group".into(),
+                message: "unavailable".into(),
+            }),
+        };
+        assert!(adapter.respond(reply.clone()).is_err());
+        adapter
+            .submit(RtcRequest {
+                generation: 9,
+                id: "current".into(),
+                session_id: reply.session_id.clone(),
+                command: RtcCommand::StartGroup {
+                    group: "processing".into(),
+                },
+            })
+            .unwrap();
+        assert!(adapter.respond(reply.clone()).is_err());
+        assert!(adapter.poll().is_none());
+        reply.id = "current".into();
+        adapter.respond(reply.clone()).unwrap();
+        assert!(adapter.respond(reply.clone()).is_err());
+        assert_eq!(
+            adapter.poll(),
+            Some(RtcEvent::Reply {
+                generation: 9,
+                reply
+            })
+        );
+        assert!(adapter.poll().is_none());
+    }
+
+    #[test]
     fn single_slot_and_unknown_preserve_identity() {
         let mut adapter = RtcSimulatedAdapter::new();
         let request = RtcRequest {

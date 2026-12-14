@@ -1061,7 +1061,7 @@ impl Recovery {
                 "Restoring reference…",
                 "Closure remains inhibited until the owner confirms the reference.",
             )),
-            "applied" if e.fresh(now, self.reference_after_sequence) => Some((
+            "applied" if self.holding(now) => Some((
                 "Flat held",
                 "Release hold permits manual edits while correction remains open; Close is a separate action.",
             )),

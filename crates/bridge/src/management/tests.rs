@@ -3,7 +3,7 @@ use pipewireao_gui::artifact::ArtifactPreview;
 use super::*;
 use pipewireao_gui::rtc::{RtcSessionLifecycle, RtcSessionRecord};
 use std::time::{Duration, Instant};
-fn document() -> OperatorViewDocument {
+pub(crate) fn document() -> OperatorViewDocument {
     pipewireao_gui::operator_view::parse_and_validate("schema_version: 11\nsession: {label: configured, graphs: [graph]}\nparameter: [{title: Matrix, graph: graph, parameter: 'node:matrix', shape: [1], layout: row-major, schema: test/matrix/1}]\nview: []\n",pipewireao_gui::operator_view::ConfigLimits {max_views:std::num::NonZeroUsize::new(64).unwrap(),max_identifier_bytes:std::num::NonZeroUsize::new(96).unwrap(),max_title_bytes:std::num::NonZeroUsize::new(160).unwrap()}).unwrap()
 }
 fn selected() -> RtcSelectedSession {
@@ -42,7 +42,7 @@ fn setup() -> (Arc<PreparedRegistry>, OperatorViewDocument, SessionFence) {
         },
     )
 }
-fn command(binding: &ParameterBinding) -> RtcCommand {
+pub(crate) fn command(binding: &ParameterBinding) -> RtcCommand {
     RtcCommand::Parameter {
         graph: binding.graph.clone(),
         parameter: binding.parameter.clone(),
@@ -52,7 +52,7 @@ fn command(binding: &ParameterBinding) -> RtcCommand {
         path: String::new(),
     }
 }
-fn insert(
+pub(crate) fn insert(
     registry: &PreparedRegistry,
     fence: &SessionFence,
     binding: ParameterBinding,
