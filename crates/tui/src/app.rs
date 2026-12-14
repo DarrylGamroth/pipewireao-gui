@@ -18,7 +18,9 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use pipewireao_gui::{
-    client::{AdapterConfiguration, AdapterRequest, ClientAdapter, ClientModel, PropertyKey},
+    client::{
+        AdapterConfiguration, AdapterEvent, AdapterRequest, ClientAdapter, ClientModel, PropertyKey,
+    },
     event_log::EventLog,
     operator_view::{CorrectionLoopBinding, SessionBinding},
     property_editor::{RtcPropertyDrafts, rtc_graph_controls},
@@ -103,6 +105,7 @@ struct Write {
 pub enum Page {
     #[default]
     Sessions,
+    Simulator(usize),
     Transaction,
     Mirrors,
     Measurements,
@@ -122,6 +125,8 @@ pub struct App {
     pub log_scroll: LogScroll,
     pub history: RequestHistory,
     pub mirrors: Mirrors,
+    pub simulators: Vec<pipewireao_gui::view_panel::ViewPanel>,
+    pub simulator_scroll: u16,
     pub measurements: crate::measurements::Measurements,
     pub wfs: crate::wfs::Wfs,
     pub session_row: usize,
@@ -172,6 +177,8 @@ impl App {
             log_scroll: LogScroll::default(),
             history: RequestHistory::default(),
             mirrors: Mirrors::default(),
+            simulators: Vec::new(),
+            simulator_scroll: 0,
             measurements: crate::measurements::Measurements::default(),
             wfs: crate::wfs::Wfs::default(),
             session_row: 0,
@@ -205,6 +212,15 @@ impl App {
         }
     }
 
+    pub fn configure_simulators(&mut self) {
+        use pipewireao_gui::{operator_view::OperatorViewSpec, view_panel::ViewPanel};
+        self.simulators = self.mirrors.document().into_iter()
+            .flat_map(|doc| doc.views())
+            .filter(|spec| matches!(spec, OperatorViewSpec::NodeProperties(view) if view.is_simulator()))
+            .cloned().map(ViewPanel::new).collect();
+        self.simulator_scroll = 0;
+    }
+
     pub fn busy(&self) -> bool {
         self.session_work_pending() || self.rtc.snapshot_ref().pending.is_some()
     }
@@ -221,6 +237,7 @@ impl App {
         self.workspace.clear_retained_tiles();
         if self.page != page {
             self.settings_focus = false;
+            self.simulator_scroll = 0;
         }
         if page != Page::Sessions {
             self.session_settings = None;
@@ -402,6 +419,7 @@ impl App {
         self.observed_remote = None;
         self.graph = ClientModel::default();
         self.mirrors.reset();
+        self.configure_simulators();
         self.measurements.disconnect();
         self.wfs.configure(self.mirrors.document());
         self.log.observe_pipewire(self.graph.snapshot());
@@ -569,6 +587,10 @@ impl App {
             let events = adapter.poll();
             changed |= !events.is_empty();
             for event in events {
+                let source_changed = matches!(
+                    &event,
+                    AdapterEvent::Graph { .. } | AdapterEvent::Disconnected { .. }
+                );
                 let requests = reduce_observation_event(
                     &mut self.graph,
                     event,
@@ -578,6 +600,16 @@ impl App {
                 );
                 submit_observations(&mut self.graph, adapter, requests);
                 self.measurements.ingest(self.graph.snapshot(), &charts);
+                if source_changed {
+                    // Observe removal even if a replacement arrives in the same poll.
+                    for view in &mut self.simulators {
+                        view.update_sources(self.graph.snapshot());
+                    }
+                }
+            }
+            let now = Instant::now();
+            for view in &mut self.simulators {
+                changed |= view.expire_simulator_progress(now);
             }
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
@@ -631,7 +663,10 @@ impl App {
         changed |= self.dispatch_pending_session_action();
         let rtc = self.rtc.snapshot_ref();
         let refresh_status = !rtc.fresh_status && self.selected_owner_matches();
-        let session_visible = self.page == Page::Sessions || panels.contains(&Panel::Session);
+        let session_visible = matches!(self.page, Page::Sessions | Page::Simulator(_))
+            || panels
+                .iter()
+                .any(|panel| matches!(panel, Panel::Session | Panel::Simulator(_)));
         let refresh_loops = (refresh_status || session_visible && self.graph_matches())
             && !self.busy()
             && self.edit.is_none()
@@ -927,7 +962,8 @@ impl App {
 
     fn session_controls_available(&self) -> bool {
         let rtc = self.rtc.snapshot_ref();
-        self.page == Page::Sessions
+        (self.page == Page::Sessions
+            || (matches!(self.page, Page::Simulator(_)) && self.graph_matches()))
             && rtc.connected
             && self.session.active.is_some()
             && !self.session_work_pending()
@@ -950,7 +986,8 @@ impl App {
     }
 
     pub fn loop_controls_available(&self) -> bool {
-        self.session_controls_available()
+        self.page == Page::Sessions
+            && self.session_controls_available()
             && self.rtc.snapshot_ref().state == Some(RtcState::Running)
     }
 
@@ -1579,7 +1616,7 @@ impl App {
             KeyCode::Char('a') => self.show_page(Page::Transaction),
             KeyCode::Char(key)
                 if press
-                    && self.page == Page::Sessions
+                    && matches!(self.page, Page::Sessions | Page::Simulator(_))
                     && let Some(control) = SessionControl::ALL
                         .into_iter()
                         .find(|&control| Self::session_shortcut(control).starts_with(key)) =>
@@ -1608,6 +1645,23 @@ impl App {
             {
                 self.mirrors
                     .switch_panel(matches!(key, KeyCode::Right | KeyCode::Char(']')));
+            }
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+                if matches!(self.page, Page::Simulator(_)) =>
+            {
+                self.simulator_scroll = match key {
+                    KeyCode::Up => self.simulator_scroll.saturating_sub(1),
+                    KeyCode::Down => self.simulator_scroll.saturating_add(1),
+                    KeyCode::PageUp => self.simulator_scroll.saturating_sub(8),
+                    KeyCode::PageDown => self.simulator_scroll.saturating_add(8),
+                    KeyCode::Home => 0,
+                    _ => u16::MAX,
+                };
             }
             KeyCode::Left if self.page == Page::Sessions => {
                 self.loop_row = self.loop_row.saturating_sub(1);

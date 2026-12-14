@@ -167,6 +167,14 @@ impl PanelRenderer<'_> {
                     }
                     return;
                 };
+                if view.is_simulator() && !settings && !self.panel_preview {
+                    ui.label("RTC session");
+                    ui.add_enabled_ui(self.graph_session_matches, |ui| {
+                        self.rtc_panel
+                            .show_controls(ui, self.rtc_snapshot, self.rtc_actions);
+                    });
+                    ui.separator();
+                }
                 match role {
                     ViewRole::Primary => view.show_content(
                         ui,

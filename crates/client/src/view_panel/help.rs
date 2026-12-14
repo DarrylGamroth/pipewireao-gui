@@ -19,6 +19,10 @@ pub(crate) fn show_controls(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
 impl ViewPanel {
     /// Contextual help uses the same renderer for previews and live samples.
     pub fn show_help(&self, ui: &mut egui::Ui) {
+        if self.is_simulator() {
+            ui.label(super::SimulatorSummary::HELP);
+            return;
+        }
         if let super::ViewState::TimeSeries { spec, panel } = &self.state {
             const NAVIGATION: &str = "Drag to pan, scroll to zoom, or double-click to reset";
             if spec.is_spectrum() {

@@ -2777,3 +2777,74 @@ fn session_settings_switch_and_reload_declared_graphs() {
     assert!(render(&mut app).contains("Waiting for a verified RTC session."));
     assert!(peer.take_request().is_none());
 }
+
+#[test]
+fn simulator_workspace_navigation_and_commands_stay_bound_to_the_verified_session() {
+    use pipewireao_gui::operator_view::parse_and_validate;
+    let (mut app, peer) = app();
+    app.target = None;
+    let document = parse_and_validate(
+        r#"
+schema_version: 11
+view:
+- id: "lab-plant"
+  title: "Test plant"
+  kind: "node_properties"
+  source: { node_name: "fixture-graph", media_name: "fixture" }
+  properties:
+    - {name: "pipewireao.source-snapshot.generation", title: "Generation"}
+    - {name: "pipewireao.source-snapshot.sequence", title: "Sequence"}
+    - {name: "pipewireao.source-snapshot.running", title: "Running"}
+  settings_properties:
+    - {name: "aos.simulation.package", title: "Plant"}
+    - {name: "aos.simulation.profile", title: "Profile"}
+    - {name: "aos.simulation.calibration-identity", title: "Calibration"}
+"#,
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    app.mirrors = Mirrors::new(Some(document));
+    app.configure_simulators();
+    let panel = Panel::Simulator(0);
+    panel.focus(&mut app);
+    assert_eq!(focused_panel(&app), Some(panel));
+    assert!(
+        crate::workspace::groups(&app, &[panel])
+            .iter()
+            .flat_map(|group| &group.panels)
+            .any(|item| item.id == panel && item.visible)
+    );
+    assert!(app.session_control_available(SessionControl::Stop));
+    assert!(!app.loop_controls_available());
+    app.key(KeyCode::End);
+    let mut terminal = Terminal::new(TestBackend::new(100, 17)).unwrap();
+    let rendered = terminal
+        .draw(|frame| {
+            crate::view::draw(frame, &mut app);
+        })
+        .unwrap();
+    let text = rendered
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(
+        text.contains("Test plant") && text.contains("Calibration"),
+        "{text}"
+    );
+    app.key(KeyCode::Home);
+    assert_eq!(app.simulator_scroll, 0);
+    app.key(KeyCode::Char('f'));
+    status_reply(&peer, RtcState::Running);
+    app.poll();
+    app.observed_remote = Some("different".into());
+    app.key(KeyCode::Char('T'));
+    assert!(peer.take_request().is_none());
+    app.observed_remote = Some("fixture-remote".into());
+    app.key(KeyCode::Char('T'));
+    assert_eq!(
+        peer.take_request().unwrap().command,
+        RtcCommand::SessionStop
+    );
+}

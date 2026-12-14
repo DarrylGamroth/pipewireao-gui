@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.measurements = measurements::Measurements::new(document.as_ref());
     app.wfs.configure(document.as_ref());
     app.mirrors = mirrors::Mirrors::new(document);
+    app.configure_simulators();
     arrange::restore(&mut app, arrange::storage_path(config.as_deref()));
     ratatui::run(|terminal| {
         let _capture = TerminalEvents;

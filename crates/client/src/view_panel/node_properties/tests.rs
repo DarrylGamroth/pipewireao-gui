@@ -488,3 +488,274 @@ fn node_properties_settings_fields_render_only_beside_status_and_keep_identity_d
     }
     assert!(model.reconcile_observations().is_empty());
 }
+
+fn simulator() -> ViewPanel {
+    let config = CONFIG.replace(
+        "  properties: [",
+        r#"  simulator_settings: true
+  settings_properties:
+  - { name: "aos.simulation.configuration-sha256", title: "Configuration" }
+  properties: [
+  { name: "pipewireao.source-snapshot.generation", title: "Generation" },
+  { name: "pipewireao.source-snapshot.sequence", title: "Sequence" },"#,
+    );
+    ViewPanel::from_document(&parse_and_validate(&config, limits()).unwrap()).remove(0)
+}
+
+fn simulator_source() -> NodeSnapshot {
+    let mut source = node(1, 20);
+    let info = Arc::make_mut(&mut source.info_properties);
+    for (key, value) in [
+        ("backend", "cpu"),
+        ("model-period-ns", "500000"),
+        ("exposure-ns", "250000"),
+    ] {
+        info.insert(format!("aos.simulation.{key}"), value.into());
+    }
+    let params = Arc::make_mut(source.props_params.as_mut().unwrap());
+    for (key, value) in [
+        ("instance", 123),
+        ("result", 0),
+        ("generation", 2),
+        ("sequence", 25),
+        ("completed-token", 5),
+    ] {
+        params.insert(
+            format!("{SNAPSHOT_PREFIX}{key}"),
+            ObservedPropertyValue::Value(PropertyValue::Integer(value)),
+        );
+    }
+    params.insert(
+        format!("{SNAPSHOT_PREFIX}completed"),
+        ObservedPropertyValue::Value(PropertyValue::Boolean(false)),
+    );
+    source
+}
+
+#[test]
+fn simulator_projects_a_single_read_only_snapshot_and_scales_model_time() {
+    let mut panel = simulator();
+    assert!(panel.is_simulator());
+    assert!(panel.simulator_settings_mut().is_none());
+    assert!(!view().is_simulator());
+    let mut model = ClientModel::default();
+    assert_eq!(
+        panel.simulator_summary(model.snapshot()).unwrap().status,
+        "Simulator unavailable"
+    );
+    graph(&mut model, 1, 1, vec![simulator_source()]);
+    panel.update(model.snapshot());
+    let summary = panel.simulator_summary(model.snapshot()).unwrap();
+    assert_eq!(summary.status, "Acquisition running");
+    assert_eq!(
+        summary.rows,
+        [
+            ("Sequence", "25".into()),
+            ("Generation", "2".into()),
+            ("Model time", "12.5 ms".into()),
+            ("Model rate", "2 kHz".into()),
+            ("Model period", "500 µs".into()),
+            ("Exposure", "250 µs".into()),
+            ("Backend", "cpu".into())
+        ]
+    );
+    let text = rendered(&mut panel, model.snapshot(), PanelContent::Display);
+    for expected in [
+        summary.status,
+        super::simulator::SimulatorSummary::NOTE,
+        "12.5 ms",
+        "2 kHz",
+        "Source diagnostics",
+    ] {
+        assert!(text.iter().any(|line| line == expected), "{text:?}");
+    }
+    assert!(!text.iter().any(|line| line == "Observed node properties"));
+    graph(&mut model, 1, 2, vec![node(1, 21)]);
+    panel.update(model.snapshot());
+    assert_eq!(
+        panel.simulator_summary(model.snapshot()).unwrap().status,
+        "Simulator unavailable"
+    );
+}
+
+#[test]
+fn simulator_uses_sparse_metadata_and_never_reports_a_failed_request_as_running() {
+    let mut panel = simulator();
+    let mut model = ClientModel::default();
+    let mut source = simulator_source();
+    Arc::make_mut(&mut source.info_properties)
+        .insert("aos.simulation.model-period-ns".into(), "0".into());
+    for (revision, key, value, expected) in [
+        (
+            1,
+            "running",
+            PropertyValue::Boolean(false),
+            "Acquisition paused",
+        ),
+        (
+            2,
+            "completed",
+            PropertyValue::Boolean(true),
+            "Acquisition complete",
+        ),
+        (
+            3,
+            "result",
+            PropertyValue::Integer(-5),
+            "Source request failed",
+        ),
+        (
+            4,
+            "version",
+            PropertyValue::Integer(2),
+            "Acquisition unavailable",
+        ),
+    ] {
+        Arc::make_mut(source.props_params.as_mut().unwrap()).insert(
+            format!("{SNAPSHOT_PREFIX}{key}"),
+            ObservedPropertyValue::Value(value),
+        );
+        graph(&mut model, 1, revision, vec![source.clone()]);
+        panel.update(model.snapshot());
+        let summary = panel.simulator_summary(model.snapshot()).unwrap();
+        assert_eq!(summary.status, expected);
+        assert!(
+            !summary
+                .rows
+                .iter()
+                .any(|(k, _)| k.starts_with("Model ") || k.starts_with("Est."))
+        );
+    }
+}
+
+#[test]
+fn simulator_rate_expires_without_a_new_event_and_does_not_return_on_repaint() {
+    use crate::view_panel::ViewState;
+    use web_time::{Duration, Instant};
+    let mut view = simulator();
+    let mut model = ClientModel::default();
+    let mut source = simulator_source();
+    graph(&mut model, 1, 1, vec![source.clone()]);
+    let ViewState::NodeProperties { panel, spec, .. } = &mut view.state else {
+        unreachable!()
+    };
+    panel.update(model.snapshot(), &spec.source);
+    let now = Instant::now();
+    panel.observe_progress(model.snapshot(), spec, now - Duration::from_secs(2));
+    let params = Arc::make_mut(source.props_params.as_mut().unwrap());
+    for (name, value) in [("sequence", 45), ("completed-token", 6)] {
+        params.insert(
+            format!("{SNAPSHOT_PREFIX}{name}"),
+            ObservedPropertyValue::Value(PropertyValue::Integer(value)),
+        );
+    }
+    graph(&mut model, 1, 2, vec![source]);
+    panel.observe_progress(model.snapshot(), spec, now);
+    let text = rendered(&mut view, model.snapshot(), PanelContent::Display);
+    assert!(text.contains(&"10.0 frames/s".into()));
+    assert!(text.contains(&"0.005×".into()));
+    let later = now + Duration::from_secs(11);
+    assert!(view.expire_simulator_progress(later));
+    assert!(!view.expire_simulator_progress(later));
+    view.update(model.snapshot());
+    let summary = view.simulator_summary(model.snapshot()).unwrap();
+    assert!(
+        !summary
+            .rows
+            .iter()
+            .any(|(label, _)| label.starts_with("Est."))
+    );
+    assert!(summary.rows.contains(&("Sequence", "45".into())));
+    assert!(self::view().simulator_summary(model.snapshot()).is_none());
+}
+
+#[test]
+fn simulator_stop_click_requires_a_matching_session_and_uses_the_rtc_route() {
+    use crate::{
+        rtc::{RtcCommand, RtcSnapshot, RtcState},
+        view_panel::{RtcPanel, RtcPanelAction},
+        workspace::{PanelTab, panel_routing::PanelRenderer},
+    };
+    for verified in [false, true] {
+        let mut view = simulator();
+        let mut model = ClientModel::default();
+        graph(&mut model, 1, 1, vec![simulator_source()]);
+        view.update(model.snapshot());
+        let tab = PanelTab::View(view.id().into());
+        let context = egui::Context::default();
+        let rtc_snapshot = RtcSnapshot {
+            connected: true,
+            session_id: Some("lab".into()),
+            state: Some(RtcState::Running),
+            fresh_status: true,
+            ..Default::default()
+        };
+        let mut rtc_panel = RtcPanel::default();
+        rtc_panel.set_lifecycle_controls(true);
+        let mut actions = Vec::new();
+        let mut intents = Vec::new();
+        let mut frame = |events| {
+            context.run_test_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    PanelRenderer {
+                        event_log: &Default::default(),
+                        fits_inspection: &mut Default::default(),
+                        inspection_actions: &mut Vec::new(),
+                        graph_panel: &mut Default::default(),
+                        views: std::slice::from_mut(&mut view),
+                        snapshot: model.snapshot(),
+                        intents: &mut intents,
+                        show_source_control_tooltips: true,
+                        direct_engineering_access: true,
+                        panel_preview: false,
+                        rtc_panel: &mut rtc_panel,
+                        rtc_graph_controls_panel: &mut Default::default(),
+                        rtc_snapshot: &rtc_snapshot,
+                        session_matches: true,
+                        graph_session_matches: verified,
+                        rtc_graphs: &[],
+                        rtc_actions: &mut actions,
+                    }
+                    .show(ui, &tab, PanelContent::Display);
+                    view.show_help(ui);
+                },
+            )
+        };
+        frame(vec![]);
+        let output = frame(vec![]);
+        let stop = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Stop" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(stop),
+                egui::Event::PointerButton {
+                    pos: stop,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(intents.is_empty());
+        if verified {
+            assert!(matches!(
+                actions.as_slice(),
+                [RtcPanelAction::Command(RtcCommand::SessionStop)]
+            ));
+        } else {
+            assert!(actions.is_empty());
+        }
+    }
+}

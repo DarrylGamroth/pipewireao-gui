@@ -300,6 +300,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
             pinned: app.workspace.pinned(panel),
         };
         match panel {
+            Panel::Simulator(index) => draw_simulator(frame, cell, app, index, mouse, style),
             Panel::Session => draw_sessions(
                 frame,
                 cell,
@@ -439,6 +440,16 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("/", "Search"),
             ("Esc", "Close"),
         ],
+        (_, Page::Simulator(_)) => {
+            loop_hints = vec![
+                ("↑↓", "Scroll"),
+                ("Home/End", "Summary/Details"),
+                ("c", "Session"),
+            ];
+            loop_hints.extend(session_shortcuts(app));
+            loop_hints.push(("q", "Quit"));
+            &loop_hints
+        }
         (_, Page::Sessions) => {
             loop_hints = vec![
                 ("↑↓", "Session"),
@@ -461,12 +472,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
                     Some((App::loop_shortcut(&intent), label))
                 }));
             }
-            loop_hints.extend(
-                SessionControl::ALL
-                    .into_iter()
-                    .filter(|&control| app.session_control_available(control))
-                    .map(|control| (App::session_shortcut(control), control.label())),
-            );
+            loop_hints.extend(session_shortcuts(app));
             if app.selected.is_some() {
                 loop_hints.push(("d", "Disconnect"));
             }
@@ -808,6 +814,88 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     }
 }
 
+fn session_shortcuts(app: &App) -> impl Iterator<Item = (&'static str, &'static str)> {
+    SessionControl::ALL
+        .into_iter()
+        .filter(|&control| app.session_control_available(control))
+        .map(|control| (App::session_shortcut(control), control.label()))
+}
+
+fn draw_session_controls(
+    frame: &mut Frame<'_>,
+    controls: Rect,
+    mouse: &mut MouseTargets,
+    app: &App,
+) {
+    draw_actions(
+        frame,
+        controls,
+        mouse,
+        SessionControl::ALL.map(|control| {
+            (
+                control.label(),
+                Button::Session(control),
+                app.session_control_available(control),
+            )
+        }),
+    );
+}
+
+fn draw_simulator(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    index: usize,
+    mouse: &mut MouseTargets,
+    style: PanelStyle,
+) {
+    use pipewireao_gui::view_panel::SimulatorSummary;
+    let view = &app.simulators[index];
+    let Some(summary) = view.simulator_summary(app.graph.snapshot()) else {
+        return;
+    };
+    let block = style.block(view.title());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [title, controls, body] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    frame.render_widget("RTC session".bold(), title);
+    draw_session_controls(frame, controls, mouse, app);
+    let width = usize::from(body.width);
+    let mut lines = vec![Line::from(summary.status.bold())];
+    lines.extend(crate::settings::wrapped_lines(
+        SimulatorSummary::NOTE.into(),
+        width,
+    ));
+    for (label, value) in summary.rows {
+        lines.extend(crate::settings::setting_text(label.into(), value, width, true).lines);
+    }
+    for (heading, fields) in [
+        ("Source diagnostics", summary.details),
+        ("Configuration", summary.configuration),
+    ] {
+        if !fields.is_empty() {
+            lines.push(Line::from(heading.bold()));
+            for (label, value) in fields {
+                lines.extend(crate::settings::setting_text(label, value, width, false).lines);
+            }
+        }
+    }
+    let scroll = if app.page == Page::Simulator(index) {
+        let max = lines.len().saturating_sub(body.height as usize);
+        app.simulator_scroll = app.simulator_scroll.min(max as u16);
+        app.simulator_scroll
+    } else {
+        0
+    };
+    let paragraph = Paragraph::new(lines);
+    frame.render_widget(paragraph.scroll((scroll, 0)), body);
+}
+
 fn draw_sessions(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -835,18 +923,7 @@ fn draw_sessions(
         Constraint::Length(loop_height),
     ])
     .areas(area);
-    draw_actions(
-        frame,
-        controls,
-        mouse,
-        SessionControl::ALL.map(|control| {
-            (
-                control.label(),
-                Button::Session(control),
-                app.session_control_available(control),
-            )
-        }),
-    );
+    draw_session_controls(frame, controls, mouse, app);
     let rows = app
         .entries
         .iter()

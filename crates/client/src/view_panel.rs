@@ -9,6 +9,7 @@ pub(crate) mod layout;
 pub(crate) mod metadata;
 mod ndarray;
 mod node_properties;
+pub use node_properties::simulator::SimulatorSummary;
 mod readout_envelope;
 mod rtc;
 pub(crate) mod rtc_graph_controls;
@@ -407,7 +408,8 @@ impl ViewPanel {
             }
             OperatorViewSpec::ComponentStatus(spec) => ViewState::ComponentStatus(spec),
             OperatorViewSpec::NodeProperties(spec) => ViewState::NodeProperties {
-                simulator_settings: spec.simulator_settings.then(Box::default),
+                simulator_settings: (spec.simulator_settings && !spec.is_simulator())
+                    .then(Box::default),
                 panel: node_properties::NodePropertiesPanel::default(),
                 spec,
             },
@@ -790,7 +792,12 @@ impl ViewPanel {
     /// Hosts gate chart ingestion separately by displayed state and background-history opt-in.
     pub fn update_sources(&mut self, snapshot: &ClientSnapshot) {
         match &mut self.state {
-            ViewState::NodeProperties { spec, panel, .. } => panel.update(snapshot, &spec.source),
+            ViewState::NodeProperties { spec, panel, .. } => {
+                panel.update(snapshot, &spec.source);
+                if spec.is_simulator() {
+                    panel.observe_progress(snapshot, spec, web_time::Instant::now());
+                }
+            }
             ViewState::VideoSource { spec, panel } => panel.update_observation(snapshot, &spec.id),
             ViewState::NdArray { spec, panel } => panel.update_observation(snapshot, &spec.id),
             ViewState::DeformableMirror { spec, panel } => panel.update_native(snapshot, &spec.id),
@@ -1160,7 +1167,7 @@ impl ViewPanel {
         if self.show_instrument_unavailable(ui, options.content) {
             return;
         }
-        if options.content != PanelContent::Settings {
+        if options.content != PanelContent::Settings && !self.is_simulator() {
             self.show_header(ui, self.status(snapshot), options.direct_engineering_access);
         }
         let details = self.details();

@@ -495,7 +495,7 @@ impl<G: Clone + Eq + Hash, F: Clone + Eq + Hash, T> Settings<G, F, T> {
     }
 }
 
-fn wrapped_lines(text: String, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn wrapped_lines(text: String, width: usize) -> Vec<Line<'static>> {
     if Line::raw(&text).width() <= width {
         return vec![Line::raw(text)];
     }
@@ -516,7 +516,12 @@ fn wrapped_lines(text: String, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn setting_text(label: String, value: String, width: usize, editable: bool) -> Text<'static> {
+pub(crate) fn setting_text(
+    label: String,
+    value: String,
+    width: usize,
+    editable: bool,
+) -> Text<'static> {
     if value.is_empty() {
         let text = Text::raw(label);
         return if editable { text } else { text.dim() };

@@ -1,5 +1,7 @@
 //! Owned scalar observations and optional cold simulator startup settings.
 
+pub(super) mod simulator;
+
 use crate::settings_search::Section;
 use crate::{
     client::{
@@ -23,6 +25,7 @@ pub(super) struct NodePropertiesPanel {
     generation: Option<ConnectionGeneration>,
     source: Option<NodeIdentity>,
     invalidated: bool,
+    progress: simulator::Progress,
 }
 
 impl NodePropertiesPanel {
@@ -31,6 +34,7 @@ impl NodePropertiesPanel {
             self.generation = snapshot.connection_generation;
             self.source = None;
             self.invalidated = false;
+            self.progress = Default::default();
         }
         if snapshot.connection_status != ConnectionStatus::Connected {
             return;
@@ -73,6 +77,37 @@ impl NodePropertiesPanel {
             content,
             ui.scope_id(),
             |area, ui| match area {
+                PanelArea::Display if view.is_simulator() => {
+                    let summary = self.summary(snapshot, view);
+                    if self.progress.rate(web_time::Instant::now()).is_some() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt(("simulator", &view.id))
+                        .show(ui, |ui| {
+                            ui.strong(summary.status);
+                            ui.weak(simulator::SimulatorSummary::NOTE);
+                            show_settings_grid(ui, "simulator-summary", |ui| {
+                                for (title, value) in summary.rows {
+                                    ui.label(title);
+                                    settings_value(ui, &value);
+                                    ui.end_row();
+                                }
+                            });
+                            if !summary.details.is_empty() {
+                                ui.collapsing("Source diagnostics", |ui| {
+                                    show_settings_grid(ui, "simulator-details", |ui| {
+                                        for (title, value) in summary.details {
+                                            ui.label(title);
+                                            settings_value(ui, &value);
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                }
                 PanelArea::Display => {
                     show_properties(ui, snapshot, node, &view.properties, "node-properties")
                 }

@@ -186,6 +186,38 @@ cargo run --locked -p pipewireao-tui -- --view-config views.yaml --edit GRAPH NO
 If the connection drops before the reply, reconnect and read the value
 before deciding whether to submit another change.
 
+## Simulator
+
+Open the simulator source from **Workspace**. The panel uses the same declared
+source in egui and the terminal. **Start**, **Stop**, **Reset** and **Refresh**
+operate on the attached RTC session, including its other sources. In the TUI
+use `S`, `T`, `R` and `f`. Stop the RTC before resetting. Existing verification,
+write access and lifecycle rules still apply.
+
+**Acquisition** describes the last acknowledged source snapshot. Use Refresh
+to request RTC status. **Sequence** counts completed steps in the current
+generation. Model time equals sequence times model period. Model rate is the
+reciprocal of that period. Exposure is shown independently. An estimate of
+wall-clock progress uses the change in sequence between distinct successful
+running replies 0.1 to 10 seconds apart. The real-time factor is the estimated
+number of simulated seconds per wall-clock second. Query delays affect these
+estimates. They disappear after 10 seconds without a new reply, on a pause,
+or when the source or generation changes.
+
+Expand **Source diagnostics** for control and report details. Configuration
+and identity are in Settings. In the TUI scroll with the arrows or Page Up and
+Page Down, and use Home and End to move between the summary and details.
+
+For a new instrument, declare a schema 11 `node_properties` view with the
+exact source control node and media names. Include `pipewireao.source-snapshot`
+fields `running`, `generation` and `sequence`, and at least one `aos.simulation.*`
+field in the display or settings. Keep the view ID stable for saved layouts.
+The clients recognize the contract independently of the instrument name.
+The full source acknowledgement supplies the progress identity and timing
+metadata enables derived quantities. Sparse optical sources can still show
+their published state. See the [live control proposal](simulator-controls.md)
+for planned plant settings.
+
 ## Live vibration spectra
 
 With the optional GPI2 vibration analysis running, open **Workspace → Correction**.

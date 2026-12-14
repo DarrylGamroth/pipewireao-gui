@@ -30,6 +30,7 @@ enum Item {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Panel {
     Session,
+    Simulator(usize),
     Transaction,
     RequestHistory,
     Graph,
@@ -49,6 +50,7 @@ impl Panel {
     fn reveal(self, app: &mut App) {
         match self {
             Self::Session => app.show_page(Page::Sessions),
+            Self::Simulator(index) => app.show_page(Page::Simulator(index)),
             Self::Transaction => app.show_page(Page::Transaction),
             Self::RequestHistory => app.show_page(Page::RequestHistory),
             Self::Graph => app.show_page(Page::Graph),
@@ -481,6 +483,9 @@ fn catalog_groups(app: &App) -> Vec<Group<PanelTab>> {
             .and_then(|doc| doc.views().iter().find(|spec| spec.id() == id))
             .and_then(|spec| spec.group())
     };
+    for view in &app.simulators {
+        views.add_view(view, authored_group(view.id()), |_| Some(false), |_| "");
+    }
     for view in app.measurements.views() {
         views.add_view(
             view,
@@ -543,7 +548,9 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
         PanelTab::Graph => Panel::Graph,
         PanelTab::EventLog => Panel::EventLog,
         PanelTab::View(id) => {
-            if let Some(index) = app.wfs.sensor_index(id) {
+            if let Some(index) = app.simulators.iter().position(|view| view.id() == id) {
+                Panel::Simulator(index)
+            } else if let Some(index) = app.wfs.sensor_index(id) {
                 Panel::Wfs(index)
             } else {
                 Panel::Chart(
@@ -600,6 +607,7 @@ pub fn focused_panel(app: &App) -> Option<Panel> {
     let index = app.mirrors.selected();
     match app.page {
         Page::Sessions => Some(Panel::Session),
+        Page::Simulator(index) if index < app.simulators.len() => Some(Panel::Simulator(index)),
         Page::Transaction => Some(Panel::Transaction),
         Page::RequestHistory => Some(Panel::RequestHistory),
         Page::Graph => Some(Panel::Graph),
@@ -714,6 +722,7 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
             break;
         }
         let valid = match panel {
+            Panel::Simulator(index) => index < app.simulators.len(),
             Panel::Mirror(index) => index < app.mirrors.panel_count(),
             Panel::Wfs(index) => app.wfs.has_sensor(index),
             Panel::Chart(index) => app.measurements.panel_open(index),
