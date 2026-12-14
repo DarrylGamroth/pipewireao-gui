@@ -2778,8 +2778,7 @@ fn session_settings_switch_and_reload_declared_graphs() {
     assert!(peer.take_request().is_none());
 }
 
-#[test]
-fn simulator_workspace_navigation_and_commands_stay_bound_to_the_verified_session() {
+fn simulator_app() -> (App, TestRtcPeer) {
     use pipewireao_gui::operator_view::parse_and_validate;
     let (mut app, peer) = app();
     app.target = None;
@@ -2805,6 +2804,69 @@ view:
     .unwrap();
     app.mirrors = Mirrors::new(Some(document));
     app.configure_simulators();
+    (app, peer)
+}
+
+#[test]
+fn simulator_buttons_use_their_own_graph_check_when_session_is_focused() {
+    use crate::mouse::{Button, MouseTargets};
+    let (mut app, _peer) = simulator_app();
+    app.workspace.toggle_pin(Panel::Simulator(0));
+    let mut terminal = Terminal::new(TestBackend::new(180, 36)).unwrap();
+    for (remote, enabled) in [("different", false), ("fixture-remote", true)] {
+        app.observed_remote = Some(remote.into());
+        let mut targets = MouseTargets::default();
+        terminal
+            .draw(|frame| targets = crate::view::draw(frame, &mut app))
+            .unwrap();
+        let can_stop = |panel| {
+            let (_, tile) = targets.tiles.iter().find(|(p, _)| *p == panel).unwrap();
+            targets.buttons.iter().any(|(rect, button)| {
+                tile.contains(rect.as_position())
+                    && matches!(button, Button::Session(SessionControl::Stop))
+            })
+        };
+        assert!(can_stop(Panel::Session));
+        assert_eq!(can_stop(Panel::Simulator(0)), enabled);
+    }
+}
+
+#[test]
+fn queued_simulator_command_cannot_inherit_session_permissions_after_focus_changes() {
+    let (mut app, peer) = simulator_app();
+    Panel::Simulator(0).focus(&mut app);
+    app.submit_request(
+        RtcCommand::Properties {
+            graph: GRAPH.into(),
+        },
+        true,
+    )
+    .unwrap();
+    let read = peer.take_request().unwrap();
+    app.key(KeyCode::Char('T'));
+    assert!(app.pending_session_action.is_some());
+    app.observed_remote = Some("different".into());
+    Panel::Session.focus(&mut app);
+    reply(
+        &peer,
+        read,
+        RtcResult::Properties {
+            graph: GRAPH.into(),
+            values: Default::default(),
+        },
+    );
+    app.poll();
+    assert!(app.pending_session_action.is_none());
+    assert_eq!(peer.take_request().map(|r| r.command), None);
+    assert_eq!(
+        app.status,
+        "Session controls changed. Select the action again."
+    );
+}
+
+#[test]
+fn simulator_workspace_navigation_and_commands_stay_bound_to_the_verified_session() {
+    let (mut app, peer) = simulator_app();
     let panel = Panel::Simulator(0);
     panel.focus(&mut app);
     assert_eq!(focused_panel(&app), Some(panel));

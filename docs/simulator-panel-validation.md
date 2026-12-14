@@ -73,3 +73,28 @@ physical hardware test.
 
 See the [operator guide](gui-guide.md#simulator) and
 [live controls proposal](simulator-controls.md).
+
+## Integration review
+
+Review of `b9d9228` reproduced two problems with both Session and Simulator
+visible. Simulator's Stop button inherited the focused Session tile's enabled
+state on a graph mismatch. A Stop queued behind an automatic property read
+could reach the mock RTC when focus moved to Session and the simulator graph
+no longer matched. Both tests failed before the fix. Each tile now checks its
+own control state, and a queued command requires the originating page to be
+focused and still eligible when the read completes.
+
+- The workspace run with four test threads passed 1,794 tests with 25 ignored.
+  The standalone TUI run passed 105 tests. Formatting and TUI Clippy passed.
+  One artifact receipt test failed during an earlier parallel run. It passed
+  three isolated repeats and both complete runs.
+- LLVM reported 57 function profile mismatches in the combined local run
+  (87.32% workspace lines, 359 of 381 changed production lines). Treat these
+  figures as provisional. A fresh, separate TUI profile had no warnings and
+  covered all 16 production lines changed by the review fix.
+- With simulations main at `2087bd3` and the changes from `2f1db2e`, fresh
+  registered resolutions selected RTC 0.8.0 and HIL 0.6.0. All 38 binding
+  checks and 240 calibration checks passed. The formatter used the declared
+  tools project resolved separately to preserve the existing local manifest.
+  Copper and GPI2 CPU exports both bound the operator view to
+  `simulator-wfs`. The sealed GPI2 export passed all 13 detector checks.

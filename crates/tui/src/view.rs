@@ -826,6 +826,7 @@ fn draw_session_controls(
     controls: Rect,
     mouse: &mut MouseTargets,
     app: &App,
+    page: Page,
 ) {
     draw_actions(
         frame,
@@ -835,7 +836,7 @@ fn draw_session_controls(
             (
                 control.label(),
                 Button::Session(control),
-                app.session_control_available(control),
+                app.session_control_available_on(page, control),
             )
         }),
     );
@@ -864,7 +865,7 @@ fn draw_simulator(
     ])
     .areas(inner);
     frame.render_widget("RTC session".bold(), title);
-    draw_session_controls(frame, controls, mouse, app);
+    draw_session_controls(frame, controls, mouse, app, Page::Simulator(index));
     let width = usize::from(body.width);
     let mut lines = vec![Line::from(summary.status.bold())];
     lines.extend(crate::settings::wrapped_lines(
@@ -923,7 +924,7 @@ fn draw_sessions(
         Constraint::Length(loop_height),
     ])
     .areas(area);
-    draw_session_controls(frame, controls, mouse, app);
+    draw_session_controls(frame, controls, mouse, app, Page::Sessions);
     let rows = app
         .entries
         .iter()

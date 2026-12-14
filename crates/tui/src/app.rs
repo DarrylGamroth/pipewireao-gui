@@ -74,7 +74,7 @@ pub struct Submission {
 }
 
 enum SessionAction {
-    Control(SessionControl),
+    Control { page: Page, control: SessionControl },
     Loop { row: usize, intent: LoopIntent },
 }
 
@@ -960,10 +960,9 @@ impl App {
             })
     }
 
-    fn session_controls_available(&self) -> bool {
+    fn session_controls_available(&self, page: Page) -> bool {
         let rtc = self.rtc.snapshot_ref();
-        (self.page == Page::Sessions
-            || (matches!(self.page, Page::Simulator(_)) && self.graph_matches()))
+        (page == Page::Sessions || (matches!(page, Page::Simulator(_)) && self.graph_matches()))
             && rtc.connected
             && self.session.active.is_some()
             && !self.session_work_pending()
@@ -973,8 +972,12 @@ impl App {
     }
 
     pub fn session_control_available(&self, control: SessionControl) -> bool {
+        self.session_control_available_on(self.page, control)
+    }
+
+    pub fn session_control_available_on(&self, page: Page, control: SessionControl) -> bool {
         let rtc = self.rtc.snapshot_ref();
-        self.session_controls_available()
+        self.session_controls_available(page)
             && (control == SessionControl::Refresh
                 || (self.selected_owner_matches()
                     && rtc.fresh_status
@@ -982,12 +985,15 @@ impl App {
     }
 
     pub fn session_control(&mut self, control: SessionControl) {
-        self.request_session_action(SessionAction::Control(control));
+        self.request_session_action(SessionAction::Control {
+            page: self.page,
+            control,
+        });
     }
 
     pub fn loop_controls_available(&self) -> bool {
         self.page == Page::Sessions
-            && self.session_controls_available()
+            && self.session_controls_available(self.page)
             && self.rtc.snapshot_ref().state == Some(RtcState::Running)
     }
 
@@ -1012,7 +1018,9 @@ impl App {
 
     fn session_action_available(&self, action: &SessionAction) -> bool {
         match action {
-            SessionAction::Control(control) => self.session_control_available(*control),
+            SessionAction::Control { page, control } => {
+                self.page == *page && self.session_control_available(*control)
+            }
             SessionAction::Loop { row, intent } => self.loop_action_available(*row, intent),
         }
     }
@@ -1058,7 +1066,7 @@ impl App {
 
     fn dispatch_session_action(&mut self, action: SessionAction) {
         match action {
-            SessionAction::Control(control) => {
+            SessionAction::Control { control, .. } => {
                 self.status.clear();
                 if let Err(error) = self.submit(control.command()) {
                     self.error(error);
