@@ -1,6 +1,6 @@
 //! Observation lifetime for mirror products and engineering-offset readback.
 
-use super::{DeformableMirrorPanel, DeformableMirrorValues, clipping::ClippingEnvelope};
+use super::{DeformableMirrorPanel, DeformableMirrorValues};
 use crate::client::{ClientIntent, ObservationKind};
 use crate::view_panel::{request_observation_intent, stop_observation_intent};
 
@@ -54,7 +54,6 @@ impl DeformableMirrorPanel {
             && let Some(feedback) = &mut self.native_feedback
         {
             feedback.hide(view_id, intents);
-            self.demanded.clipping = ClippingEnvelope::default();
         }
         intents.push(stop_observation_intent(
             view_id,

@@ -214,7 +214,7 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         ]);
         assert_eq!(apply_intents(&mut mirrors, &mut model, true).len(), 3);
         let actuator = count - 1;
-        let mut publish = |mirrors: &mut Mirrors, revision, residual| {
+        let publish = |mirrors: &mut Mirrors, model: &mut ClientModel, revision, residual| {
             let header = Some(SampleHeader {
                 sequence: revision,
                 timestamp_nanoseconds: Some(revision as i64 * 20_000_000),
@@ -248,17 +248,9 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
                     floats(constraint),
                 ),
             ] {
-                publish_array(
-                    &mut model,
-                    source,
-                    schema,
-                    revision,
-                    header,
-                    element_type,
-                    bytes,
-                );
+                publish_array(model, source, schema, revision, header, element_type, bytes);
             }
-            apply_intents(mirrors, &mut model, true);
+            apply_intents(mirrors, model, true);
         };
         let level = |mirrors: &Mirrors| {
             mirrors
@@ -288,16 +280,16 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         };
 
         mirrors.set_actuator(mirrors.selected(), actuator);
-        publish(&mut mirrors, 1, 0.0);
+        publish(&mut mirrors, &mut model, 1, 0.0);
         assert!(!mirrors.update_clipping(0.0));
-        publish(&mut mirrors, 2, 0.25);
+        publish(&mut mirrors, &mut model, 2, 0.25);
         assert!(mirrors.update_clipping(0.04));
         assert!((level(&mirrors) - 0.5).abs() < 1e-5);
         assert!(painted(&mirrors, Color::Rgb(255, 128, 128)));
         assert!(mirrors.update_clipping(0.08));
         assert_eq!(level(&mirrors), 1.0);
         assert!(painted(&mirrors, Color::Rgb(255, 0, 255)));
-        publish(&mut mirrors, 3, 0.0);
+        publish(&mut mirrors, &mut model, 3, 0.0);
         assert_eq!(
             mirrors
                 .sample(mirrors.selected())
@@ -321,13 +313,26 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         assert!(!mirrors.update_clipping(1.76));
         assert!(painted(&mirrors, Color::Rgb(255, 255, 0)));
 
-        publish(&mut mirrors, 4, 0.25);
+        publish(&mut mirrors, &mut model, 4, 0.25);
         assert!(mirrors.update_clipping(1.8));
         apply_intents(&mut mirrors, &mut model, false);
         assert!(mirrors.update_clipping(1.81));
         assert!(!mirrors.clipping_animating());
         apply_intents(&mut mirrors, &mut model, true);
         assert!(!mirrors.update_clipping(1.82));
+        // The first fresh unclipped acquisition must not replay an event
+        // from the previous subscription, even if the node is unchanged.
+        publish(&mut mirrors, &mut model, 5, 0.0);
+        assert_eq!(
+            mirrors.sample(mirrors.selected()).unwrap().clipped_count(),
+            Some(0)
+        );
+        assert!(!mirrors.update_clipping(1.83));
+        assert!(!mirrors.update_clipping(1.87));
+        assert_eq!(level(&mirrors), 0.0);
+        publish(&mut mirrors, &mut model, 6, 0.25);
+        assert!(mirrors.update_clipping(1.91));
+        assert!(level(&mirrors) > 0.0);
     }
 }
 

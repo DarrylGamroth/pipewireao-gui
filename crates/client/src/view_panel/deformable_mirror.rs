@@ -728,8 +728,13 @@ impl DeformableMirrorPanel {
     pub(super) fn clear_native_product(&mut self, product: DeformableMirrorValues) {
         if let Some(data) = self.native_product_mut(product) {
             data.clear();
+            // Retire the last clip sequences with their animation. A new
+            // subscription must not treat an old sequence as a missed clip.
+            data.clipping.clear();
         }
-        self.surface_mut(product).reset_readouts();
+        let surface = self.surface_mut(product);
+        surface.clipping = clipping::ClippingEnvelope::default();
+        surface.reset_readouts();
         // Sibling product tabs share this selection. Retiring one observation
         // leaves the declared geometry and the other tabs' selection intact.
     }

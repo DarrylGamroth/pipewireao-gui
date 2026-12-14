@@ -166,7 +166,7 @@ pub fn draw_panel(
         lines.push(horizontal_colorbar(limit, details.width, &lower, &upper));
     }
     let mut legend = vec![Span::raw("■ Selected").fg(rgb(SELECTED))];
-    if feedback_available || mirrors.clipping_animating() {
+    if feedback_available || (sample.feedback_declared() && mirrors.clipping_animating()) {
         legend.push(Span::raw("  ■ Clipped").fg(rgb(CLIPPED)));
     }
     lines.push(Line::from(legend));
