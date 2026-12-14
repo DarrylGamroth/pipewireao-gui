@@ -29,6 +29,17 @@ pub(in crate::view_panel) fn paint_overlays(
     data: &dyn ShackHartmannData,
     presentation: &ShackHartmannPresentation,
 ) {
+    paint_layers(painter, canvas, viewport, data, presentation, true);
+}
+
+pub(in crate::view_panel) fn paint_layers(
+    painter: &egui::Painter,
+    canvas: Rect,
+    viewport: Viewport,
+    data: &dyn ShackHartmannData,
+    presentation: &ShackHartmannPresentation,
+    mark_valid_centres: bool,
+) {
     let Some(rect) = image_canvas(canvas, viewport) else {
         return;
     };
@@ -97,6 +108,9 @@ pub(in crate::view_panel) fn paint_overlays(
             && let Some(valid) = data.validity(index)
         {
             if valid {
+                if !mark_valid_centres {
+                    continue;
+                }
                 painter.circle_stroke(
                     center,
                     2.5,
@@ -187,7 +201,9 @@ pub(in crate::view_panel) fn image_canvas(canvas: Rect, viewport: Viewport) -> O
     ))
 }
 
-fn subaperture_region(subaperture: impl Into<SubapertureGeometry>) -> Option<ImageRegion> {
+pub(in crate::view_panel) fn subaperture_region(
+    subaperture: impl Into<SubapertureGeometry>,
+) -> Option<ImageRegion> {
     let subaperture = subaperture.into();
     ImageRegion::from_center_and_half_extent(subaperture.center, subaperture.half_extent)
 }

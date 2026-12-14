@@ -1,7 +1,8 @@
 use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
-    view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsReadout},
+    view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsDetector, WfsReadout},
+    workspace::WfsProduct,
 };
 use ratatui::{
     Frame,
@@ -19,49 +20,61 @@ const INVALID: Color = {
 const UNAVAILABLE: Color = Color::DarkGray;
 const FLUX_LABEL_WIDTH: usize = 10;
 
-pub(super) fn draw(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    readout: &WfsReadout,
-    layout: &NativeShackHartmannLayout,
-    samples: Option<&[SubapertureMeasurement]>,
-    selected: usize,
-    scale: MapScale,
-) -> Rect {
-    let [details, map_area] = crate::view::map_regions(area, 11);
-    let flux_range = samples.and_then(flux_range);
+pub(super) struct Display<'a> {
+    pub readout: &'a WfsReadout,
+    pub layout: &'a NativeShackHartmannLayout,
+    pub samples: Option<&'a [SubapertureMeasurement]>,
+    pub detector: Option<WfsDetector<'a>>,
+    pub product: Option<WfsProduct>,
+    pub scale: MapScale,
+}
+
+pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> Rect {
+    let Display {
+        readout,
+        layout,
+        samples,
+        detector,
+        product,
+        scale,
+    } = display;
+    let selected = readout.selected();
+    // An arrow needs a whole character row. Retain the six common fields
+    // before spending additional rows on units and the legend.
+    let slope_rows = map_rows(layout) / layout.subaperture_shape[0];
+    let ideal_rows = u16::try_from(slope_rows).unwrap_or(u16::MAX);
+    let slopes = product == Some(WfsProduct::Slopes);
+    let details_height = if slopes {
+        area.height.saturating_sub(ideal_rows).clamp(6, 11)
+    } else {
+        11
+    };
+    let [details, map_area] = crate::view::map_regions(area, details_height);
+    let flux_range = samples
+        .filter(|_| product == Some(WfsProduct::Flux))
+        .and_then(flux_range);
     let labels = flux_range
         .filter(|[low, high]| low < high)
         .map(|[low, high]| (flux_label(low), flux_label(high)));
     // Reserve a fixed width so changing flux values cannot change map scale.
-    let colorbar = crate::view::side_colorbar_width(FLUX_LABEL_WIDTH as u16);
+    let colorbar = if product == Some(WfsProduct::Flux) {
+        crate::view::side_colorbar_width(FLUX_LABEL_WIDTH as u16)
+    } else {
+        0
+    };
     let mut map = fit_map(map_area, layout, scale, colorbar);
+    if slopes && !map.is_empty() && map.height < ideal_rows {
+        map.height = ideal_rows.min(map_area.height);
+        map.y = map_area.y + (map_area.height - map.height) / 2;
+    }
     let side_colorbar = labels.as_ref().is_some_and(|(low, high)| {
         crate::view::side_colorbar(frame, map_area, &mut map, low, high, |from_top| {
             flux_color(1.0 - f64::from(from_top))
         })
     });
-    if let Some(&[row, column]) = layout.subaperture_origins.get(selected) {
+    if !layout.subaperture_origins.is_empty() {
         let values = samples.and_then(|rows| rows.get(selected));
-        let slopes = values.and_then(|sample| sample.slope);
-        let flux = values
-            .and_then(|sample| sample.flux)
-            .map_or_else(|| "—".into(), |value| format!("{value:.3}"));
-        let valid = values.map_or("—", |sample| if sample.valid { "Yes" } else { "No" });
-        let mut details_text = crate::view::readout_rows(
-            [
-                (
-                    "Subaperture",
-                    format!("{} / {}", selected + 1, layout.subaperture_origins.len()),
-                ),
-                ("Origin", format!("({column}, {row})")),
-                ("Slope X", super::slope_number(slopes.map(|s| s[0]), false)),
-                ("Slope Y", super::slope_number(slopes.map(|s| s[1]), false)),
-                ("Flux", flux),
-                ("Valid", valid.into()),
-            ],
-            0,
-        );
+        let mut details_text = crate::view::readout_rows(readout.compact(values), 0);
         if !side_colorbar && let Some([low, high]) = flux_range {
             details_text.push(flux_legend(low, high));
         }
@@ -75,7 +88,7 @@ pub(super) fn draw(
         }
         details_text.push(Line::from(format!("Flux ({})", readout.flux_units())));
         let mut key = vec![Span::raw("■ Selected").fg(SELECTED)];
-        if samples.is_some() {
+        if samples.is_some() && product.is_some() {
             key.push(Span::raw("  ■ Invalid").fg(INVALID));
         }
         details_text.push(Line::from(key));
@@ -86,9 +99,118 @@ pub(super) fn draw(
     }
 
     if !map.is_empty() {
-        draw_flux(frame, map, layout, samples, selected, flux_range);
+        match product {
+            Some(WfsProduct::Flux) => draw_flux(frame, map, layout, samples, selected, flux_range),
+            Some(WfsProduct::Slopes) => draw_slopes(frame, map, readout, layout, samples),
+            None => match detector {
+                Some(image) => draw_detector(frame, map, layout, image, selected),
+                None => draw_flux(frame, map, layout, None, selected, None),
+            },
+        }
     }
     map
+}
+
+fn direction([x, y]: [f32; 2]) -> char {
+    if x == 0.0 && y == 0.0 {
+        return '·';
+    }
+    let octant = (y.atan2(x) / std::f32::consts::FRAC_PI_4).round() as i32;
+    ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'][octant.rem_euclid(8) as usize]
+}
+
+fn draw_slopes(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    readout: &WfsReadout,
+    layout: &NativeShackHartmannLayout,
+    samples: Option<&[SubapertureMeasurement]>,
+) {
+    let [height, width] = layout.subaperture_shape;
+    let rows = map_rows(layout);
+    let columns = layout.detector_shape[1];
+    let cells = frame.buffer_mut();
+    let selected = readout.selected();
+    // Paint the selected glyph last if two lenslets share a terminal cell.
+    for index in (0..layout.subaperture_origins.len())
+        .filter(|&i| i != selected)
+        .chain([selected])
+    {
+        let Some(&[y, x]) = layout.subaperture_origins.get(index) else {
+            continue;
+        };
+        let center = |start: u32, size: u32, extent: u32, length: u16| {
+            ((f64::from(start) + f64::from(size) * 0.5) * f64::from(length) / f64::from(extent))
+                as u16
+        };
+        let pos = Position::new(
+            area.x + center(x, width, columns, area.width),
+            area.y + center(y, height, rows, area.height),
+        );
+        let (glyph, color) = match samples.and_then(|s| s.get(index)) {
+            Some(sample) if !sample.valid => ('×', INVALID),
+            Some(sample) if let Some(vector) = readout.slope_display(sample) => {
+                (direction(vector), Color::LightGreen)
+            }
+            _ => ('·', UNAVAILABLE),
+        };
+        cells[pos]
+            .set_char(glyph)
+            .set_fg(if selected == index { SELECTED } else { color });
+    }
+}
+
+fn draw_detector(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    layout: &NativeShackHartmannLayout,
+    image: WfsDetector<'_>,
+    selected: usize,
+) {
+    let rows = map_rows(layout);
+    let columns = layout.detector_shape[1];
+    let [height, width] = layout.subaperture_shape;
+    let region = layout.subaperture_origins.get(selected);
+    // Peak binning preserves small lenslet spots at terminal resolution.
+    let bins = |extent: u32, count: u32| {
+        (0..count).map(move |i| {
+            let edge = |n: u32| (u64::from(n) * u64::from(extent) / u64::from(count)) as u32;
+            edge(i)..edge(i + 1).max(edge(i) + 1)
+        })
+    };
+    let mut pixels = Vec::with_capacity(usize::from(area.width) * usize::from(area.height) * 2);
+    let mut peak = 0.0_f64;
+    for (j, ys) in bins(rows, u32::from(area.height) * 2).enumerate() {
+        for (i, xs) in bins(columns, u32::from(area.width)).enumerate() {
+            let selected_edge = region.is_some_and(|&[y, x]| {
+                xs.start < x + width
+                    && xs.end > x
+                    && ys.start < y + height
+                    && ys.end > y
+                    && (xs.contains(&x)
+                        || xs.contains(&(x + width - 1))
+                        || ys.contains(&y)
+                        || ys.contains(&(y + height - 1)))
+            });
+            let value = ys
+                .clone()
+                .flat_map(|row| xs.clone().filter_map(move |col| image.value(row, col)))
+                .fold(0.0, f64::max);
+            peak = peak.max(value);
+            pixels.push((i, j, selected_edge, value));
+        }
+    }
+    let cells = frame.buffer_mut();
+    for (i, j, selected_edge, value) in pixels {
+        let pos = Position::new(area.x + i as u16, area.y + (j / 2) as u16);
+        let color = if selected_edge {
+            SELECTED
+        } else {
+            let gray = (255.0 * (value / peak.max(f64::MIN_POSITIVE)).sqrt()).round() as u8;
+            Color::Rgb(gray, gray, gray)
+        };
+        crate::view::paint_half(&mut cells[pos], j % 2 == 0, color);
+    }
 }
 
 fn flux_label(value: f64) -> String {
@@ -252,6 +374,57 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn compact_slopes_use_a_character_per_lenslet_row_and_keep_the_readout() {
+        let mut views = super::super::tests::views().overlays()[0].clone();
+        let pipewireao_gui::operator_view::OverlaySpec::ShackHartmannWavefrontSensor(sh) =
+            &mut views
+        else {
+            unreachable!()
+        };
+        let layout = sh.native_layout.as_mut().unwrap();
+        layout.detector_shape = [352, 352];
+        layout.subaperture_shape = [22, 22];
+        layout.subaperture_origins = (0..16).map(|i| [22 * i, 0]).collect();
+        let readout = WfsReadout::new(&views).unwrap();
+        let samples = (0..16)
+            .map(|_| SubapertureMeasurement {
+                valid: true,
+                slope: Some([0.25, -0.5]),
+                flux: Some(2001.0),
+            })
+            .collect::<Vec<_>>();
+        let mut terminal = Terminal::new(TestBackend::new(40, 22)).unwrap();
+        terminal
+            .draw(|frame| {
+                let map = draw(
+                    frame,
+                    frame.area(),
+                    Display {
+                        readout: &readout,
+                        layout: readout.shack_hartmann_layout().unwrap(),
+                        samples: Some(&samples),
+                        product: Some(WfsProduct::Slopes),
+                        scale: MapScale::Compact,
+                        detector: None,
+                    },
+                );
+                assert_eq!(map.height, 16);
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(text.matches('↗').count(), 16);
+        for label in WfsReadout::LABELS {
+            assert!(text.contains(label), "{label}");
+        }
+    }
+
+    #[test]
     fn flux_map_colors_valid_subapertures_and_keeps_selection_clickable() {
         let layout = NativeShackHartmannLayout {
             expected_schema: "test".into(),
@@ -317,11 +490,14 @@ mod tests {
                 map = draw(
                     frame,
                     frame.area(),
-                    &readout,
-                    &layout,
-                    Some(&samples),
-                    0,
-                    MapScale::Compact,
+                    Display {
+                        readout: &readout,
+                        layout: &layout,
+                        samples: Some(&samples),
+                        detector: None,
+                        product: Some(WfsProduct::Flux),
+                        scale: MapScale::Compact,
+                    },
                 );
             })
             .unwrap();

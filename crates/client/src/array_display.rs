@@ -34,6 +34,24 @@ pub(crate) struct AdditionalScale<'a> {
 const COLORBAR_HELP: &str = "Left drag vertically for brightness and horizontally for contrast. Double-click to reset levels.";
 
 impl AdditionalScale<'_> {
+    pub(crate) fn show(&self, ui: &egui::Ui, rect: egui::Rect, id: egui::Id) {
+        let title = match self.units {
+            Some(units) => format!("{} ({units})", self.title),
+            None => self.title.to_owned(),
+        };
+        let response = ui
+            .interact(rect, id, egui::Sense::click_and_drag())
+            .on_hover_text(format!("{title}\n{COLORBAR_HELP}"));
+        let levels = self.update(&response);
+        crate::scalar_viewport::paint_colorbar_with(
+            ui,
+            rect,
+            levels.map(|levels| (levels.black, levels.white)),
+            egui::Align::Min,
+            self.color,
+        );
+    }
+
     fn update(&self, response: &egui::Response) -> Option<DisplayLevels> {
         if response.double_clicked_by(egui::PointerButton::Primary) {
             self.levels.set(None);
@@ -467,25 +485,7 @@ impl ArrayDisplay {
         );
 
         if let (Some(rect), Some(scale)) = (layout.secondary_colorbar, scale) {
-            let title = match scale.units {
-                Some(units) => format!("{} ({units})", scale.title),
-                None => scale.title.to_owned(),
-            };
-            let response = ui
-                .interact(
-                    rect,
-                    response.id.with("additional-scale"),
-                    egui::Sense::click_and_drag(),
-                )
-                .on_hover_text(format!("{title}\n{COLORBAR_HELP}"));
-            let levels = scale.update(&response);
-            crate::scalar_viewport::paint_colorbar_with(
-                ui,
-                rect,
-                levels.map(|levels| (levels.black, levels.white)),
-                egui::Align::Min,
-                scale.color,
-            );
+            scale.show(ui, rect, response.id.with("additional-scale"));
         }
 
         if self.update_colorbar(&colorbar_response, frame) {

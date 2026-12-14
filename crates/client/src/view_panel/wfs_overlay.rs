@@ -2,6 +2,7 @@
 
 pub(super) mod frame;
 mod native;
+mod products;
 mod pyramid;
 pub(super) mod readout;
 
@@ -54,6 +55,7 @@ impl WfsFixture {
 
 pub(super) struct WfsOverlay {
     spec: OverlaySpec,
+    readout: Option<readout::WfsReadout>,
     model: Rc<OnceCell<WfsFixture>>,
     presentation: WfsOverlayPresentation,
     preview: bool,
@@ -101,6 +103,8 @@ impl WfsOverlay {
             _ => None,
         };
         Self {
+            readout: crate::workspace::wfs_products(Some(&spec))
+                .and_then(|_| readout::WfsReadout::new(&spec)),
             spec,
             native,
             native_pyramid,
@@ -251,6 +255,9 @@ impl WfsOverlay {
                     .default_open(true)
                     .show(ui, |ui| {
                         show_settings_grid(ui, "wfs-overlay-layers-grid", |ui| {
+                            if let Some(readout) = &self.readout {
+                                products::selection_control(ui, readout);
+                            }
                             settings_checkbox(ui, &mut layers.show_subapertures, "Subapertures");
                             settings_checkbox(ui, &mut layers.show_slope_vectors, "Slope vectors");
                             settings_checkbox(ui, &mut layers.show_flux, "Subaperture flux");
@@ -300,20 +307,29 @@ impl WfsOverlay {
             };
             (flux_scale(fixture), None)
         };
-        Some(AdditionalScale {
+        Some(Self::flux_bar(layers, &self.flux_drag_start, scale, units))
+    }
+
+    fn flux_bar<'a>(
+        layers: &'a ShackHartmannPresentation,
+        drag: &'a std::cell::Cell<Option<(f64, f64)>>,
+        scale: Option<ShackHartmannFluxScale>,
+        units: Option<&'a str>,
+    ) -> AdditionalScale<'a> {
+        AdditionalScale {
             automatic_levels: scale.map(|scale| DisplayLevels {
                 black: scale.low,
                 white: scale.high,
             }),
             levels: &layers.flux_levels,
-            drag_start: &self.flux_drag_start,
+            drag_start: drag,
             color: |value| {
                 let [red, green, blue] = ShackHartmannFluxScale::gradient(f64::from(value) / 255.0);
                 egui::Color32::from_rgb(red, green, blue)
             },
             title: "Subaperture flux",
             units,
-        })
+        }
     }
 
     pub(super) fn paint(
@@ -343,7 +359,7 @@ impl WfsOverlay {
                 && [frame.columns(), frame.rows()] == dimensions
                 && let Some(input) = native.input(frame)
             {
-                return paint_shack_hartmann(
+                let hovered = paint_shack_hartmann(
                     ui,
                     response,
                     viewport,
@@ -352,6 +368,10 @@ impl WfsOverlay {
                     layers,
                     native.units(),
                 );
+                if let Some(readout) = &self.readout {
+                    products::select_and_outline(ui, response, viewport, &input, readout);
+                }
+                return hovered;
             }
             return false;
         }
@@ -446,7 +466,10 @@ impl WfsOverlay {
             available_width,
             self.summary_labels(),
             value_lines,
-        )
+        ) + self
+            .readout
+            .as_ref()
+            .map_or(0.0, |_| products::compact_height(ui, available_width))
     }
 
     pub(super) fn show_summary(&self, ui: &mut egui::Ui, frame: &dyn ScalarFrame) {
@@ -465,6 +488,9 @@ impl WfsOverlay {
         if let Some(native) = &self.native {
             if let Some(input) = native.input(frame) {
                 self.show_shack_hartmann_summary(ui, frame, &input);
+                if let Some(readout) = &self.readout {
+                    products::show_compact(ui, readout, &input);
+                }
             } else {
                 self.show_unavailable_summary(ui);
             }

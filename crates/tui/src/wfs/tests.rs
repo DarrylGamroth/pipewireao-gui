@@ -143,9 +143,13 @@ fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
 fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
+    let flux_panel = wfs
+        .panel_index(&PanelTab::Wfs("shwfs".into(), WfsProduct::Flux))
+        .unwrap();
+    wfs.select_sensor(flux_panel);
     assert!(wfs.showing_map());
     wfs.toggle_view();
-    wfs.sensors[0].scale = crate::view::MapScale::Compact;
+    wfs.sensors[flux_panel].scale = crate::view::MapScale::Compact;
     let (mut model, [slopes, flux, validity, detector]) = model_with_sources([
         ("slopes", "slopes"),
         ("flux", "flux"),
@@ -439,4 +443,107 @@ fn two_visible_sensors_observe_independently_and_keep_their_selection() {
     assert!(!wfs.showing_map());
     assert_eq!(wfs.sensors[0].rows.selected(), Some(1));
     assert_eq!(wfs.sensors[1].rows.selected(), Some(2));
+}
+
+#[test]
+fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let [detector, flux, slopes] = [
+        PanelTab::View("shwfs".into()),
+        PanelTab::Wfs("shwfs".into(), WfsProduct::Flux),
+        PanelTab::Wfs("shwfs".into(), WfsProduct::Slopes),
+    ]
+    .map(|tab| wfs.panel_index(&tab).unwrap());
+    let (mut model, [image, vectors, light, flags]) = model_with_sources([
+        ("detector", "pixels"),
+        ("slopes", "slopes"),
+        ("flux", "flux"),
+        ("validity", "validity"),
+    ]);
+    let manage = |wfs: &mut Wfs, model: &mut ClientModel, visible| {
+        let mut requests = Vec::new();
+        for intent in wfs.observe(model.snapshot(), visible) {
+            for request in model.reduce_intent(intent) {
+                model.adapter_submission_succeeded(&request);
+                requests.push(request);
+            }
+        }
+        requests
+    };
+    assert_eq!(
+        manage(&mut wfs, &mut model, vec![flux, detector, slopes]).len(),
+        4
+    );
+    let floats = |v: &[f32]| v.iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut frames = vec![
+        frame(
+            image,
+            "raw-u16",
+            vec![4, 4],
+            NdArrayElementType::U16Le,
+            (1u16..=16).flat_map(u16::to_le_bytes).collect(),
+        ),
+        frame(
+            vectors,
+            SHACK_HARTMANN_SLOPES_V1,
+            vec![2, 2],
+            NdArrayElementType::F32Le,
+            floats(&[0., 0., -0.25, 0.25]),
+        ),
+        frame(
+            light,
+            SHACK_HARTMANN_FLUX_V1,
+            vec![2],
+            NdArrayElementType::F32Le,
+            floats(&[23., 35.]),
+        ),
+        frame(
+            flags,
+            SHACK_HARTMANN_VALIDITY_V1,
+            vec![2],
+            NdArrayElementType::Bool8,
+            vec![0, 1],
+        ),
+    ];
+    let group = |frames| AdapterEvent::NdArrayObservationGroup {
+        generation: image.connection_generation,
+        view_id: "shwfs".into(),
+        frames,
+    };
+    model.reduce_event(group(frames.clone()));
+    let sensor = &wfs.sensors[detector];
+    let pixels = sensor
+        .readout
+        .as_ref()
+        .unwrap()
+        .detector(model.snapshot(), "shwfs", &sensor.source)
+        .unwrap();
+    assert_eq!(pixels.value(0, 2), Some(3.));
+    assert_eq!(pixels.value(4, 0), None);
+    wfs.select_sensor(flux);
+    wfs.navigate_rows(KeyCode::Down);
+    for i in [slopes, detector, flux] {
+        wfs.select_sensor(i);
+        let screen = render(&mut wfs, model.snapshot());
+        for text in ["2 / 2", "(0, 2)", "-0.25000", " 0.25000", "35.000", "Yes"] {
+            assert!(screen.contains(text), "missing {text}");
+        }
+        if i == slopes {
+            assert!(screen.contains('↙') && screen.contains('×'));
+        }
+    }
+    let stops = manage(&mut wfs, &mut model, vec![flux, slopes]);
+    assert_eq!(stops.len(), 1);
+    assert!(matches!(stops[0], AdapterRequest::StopObservation { .. }));
+    frames.remove(0);
+    model.reduce_event(group(frames));
+    assert!(manage(&mut wfs, &mut model, vec![slopes]).is_empty());
+    wfs.select_sensor(slopes);
+    wfs.toggle_view();
+    wfs.navigate_rows(KeyCode::Home);
+    wfs.select_sensor(flux);
+    let screen = render(&mut wfs, model.snapshot());
+    assert!(screen.contains("1 / 2") && screen.contains("23.000"));
+    assert_eq!(manage(&mut wfs, &mut model, vec![]).len(), 3);
 }

@@ -40,7 +40,8 @@ pub use time_series::{
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{
-    SubapertureMeasurement, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages,
+    SubapertureMeasurement, WfsDetector, WfsReadout, WfsSamples, pupil_color,
+    pupil_flux_percentages,
 };
 
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc};

@@ -41,12 +41,59 @@ pub enum PanelTab {
     /// Read old workspace files; removed from the registry and pruned on restore.
     ActuatorLayoutStudy,
     View(String),
+    Wfs(String, WfsProduct),
     DmControl(String),
     DmApplied(String),
     DmOffset(String),
     DmResidual(String),
     /// Read old workspace files; removed from the registry and pruned on restore.
     PyramidDifferentialSignalPreview,
+}
+
+/// Independent maps for a configured Shack-Hartmann detector.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum WfsProduct {
+    Flux,
+    Slopes,
+}
+
+impl WfsProduct {
+    pub const ALL: [Self; 2] = [Self::Flux, Self::Slopes];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flux => "Flux",
+            Self::Slopes => "Slopes",
+        }
+    }
+
+    pub fn binding(
+        self,
+        products: &crate::operator_view::NativeShackHartmannProducts,
+    ) -> &crate::operator_view::SourceBinding {
+        match self {
+            Self::Flux => &products.flux.source,
+            Self::Slopes => &products.slopes.source,
+        }
+    }
+}
+
+pub fn wfs_products(
+    overlay: Option<&crate::operator_view::OverlaySpec>,
+) -> Option<&crate::operator_view::NativeShackHartmannProducts> {
+    match overlay? {
+        crate::operator_view::OverlaySpec::ShackHartmannWavefrontSensor(spec) => {
+            spec.native_products.as_deref()
+        }
+        _ => None,
+    }
+}
+
+pub fn wfs_title(title: &str, product: Option<WfsProduct>) -> String {
+    format!(
+        "{title} · {}",
+        product.map_or("Detector", WfsProduct::label)
+    )
 }
 
 impl PanelTab {
@@ -66,6 +113,12 @@ impl PanelTab {
                         || format!("Unavailable view: {id}"),
                         |view| role.title(view),
                     ),
+                    ViewRole::Wfs(_) => view
+                        .filter(|view| wfs_products(view.overlay_spec()).is_some())
+                        .map_or_else(
+                            || format!("Unavailable WFS panel: {id}"),
+                            |view| role.title(view),
+                        ),
                     role => view.filter(|view| view.has_dm_panels()).map_or_else(
                         || format!("Unavailable DM panel: {id}"),
                         |view| role.title(view),
@@ -390,6 +443,7 @@ pub fn release_undisplayed_observations(
     release_observations(
         &open,
         |tab| open(tab) && observing.contains(tab),
+        snapshot,
         views,
         intents,
     );
@@ -401,12 +455,13 @@ fn release_closed_observations(
     views: &mut [ViewPanel],
     intents: &mut Vec<ClientIntent>,
 ) {
-    release_observations(&open, &open, views, intents);
+    release_observations(&open, &open, &Default::default(), views, intents);
 }
 
 fn release_observations(
     open: impl Fn(&PanelTab) -> bool,
     observing: impl Fn(&PanelTab) -> bool,
+    snapshot: &crate::client::ClientSnapshot,
     views: &mut [ViewPanel],
     intents: &mut Vec<ClientIntent>,
 ) {
@@ -431,7 +486,13 @@ fn release_observations(
                 intents,
             );
         } else if !observing(&PanelTab::View(view.id().into())) {
-            if open(&PanelTab::View(view.id().into())) {
+            if wfs_products(view.overlay_spec()).is_some()
+                && WfsProduct::ALL
+                    .into_iter()
+                    .any(|product| observing(&PanelTab::Wfs(view.id().into(), product)))
+            {
+                view.request_wfs_only(snapshot, intents);
+            } else if open(&PanelTab::View(view.id().into())) {
                 view.pause_observations(intents);
             } else {
                 view.hide(intents);
@@ -492,6 +553,9 @@ pub fn view_tabs(view: &ViewPanel) -> impl Iterator<Item = PanelTab> + '_ {
     ]
     .into_iter()
     .flatten()
+    .chain(WfsProduct::ALL.into_iter().filter_map(move |product| {
+        wfs_products(view.overlay_spec()).map(|_| PanelTab::Wfs(view.id().to_owned(), product))
+    }))
 }
 
 /// Closed panel registry, shared by menus, navigation and the browser fixture.

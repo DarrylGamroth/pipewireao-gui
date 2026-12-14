@@ -542,6 +542,9 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
     if let Some(index) = app.mirrors.panel_index(id) {
         return Some(Panel::Mirror(index));
     }
+    if let Some(index) = app.wfs.panel_index(id) {
+        return Some(Panel::Wfs(index));
+    }
     Some(match id {
         PanelTab::RtcSession => Panel::Session,
         PanelTab::RtcTransaction => Panel::Transaction,
@@ -550,8 +553,6 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
         PanelTab::View(id) => {
             if let Some(index) = app.simulators.iter().position(|view| view.id() == id) {
                 Panel::Simulator(index)
-            } else if let Some(index) = app.wfs.sensor_index(id) {
-                Panel::Wfs(index)
             } else {
                 Panel::Chart(
                     app.measurements

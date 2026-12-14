@@ -114,7 +114,9 @@ impl PanelFrame {
                             intents,
                         );
                     }
-                    ViewRole::ShapeControl => {}
+                    // Both maps share one observation group, reconciled across all
+                    // windows in release_undisplayed_observations.
+                    ViewRole::Wfs(_) | ViewRole::ShapeControl => {}
                 }
             }
         }

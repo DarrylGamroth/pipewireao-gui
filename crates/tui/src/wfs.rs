@@ -3,7 +3,7 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec, SourceBinding},
     view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages},
-    workspace::PanelTab,
+    workspace::{PanelTab, WfsProduct, wfs_products, wfs_title},
     workspace_navigation::ViewGroups,
 };
 use ratatui::{
@@ -13,6 +13,7 @@ use ratatui::{
     text::Line,
     widgets::{Paragraph, Row, Table, TableState},
 };
+use std::rc::Rc;
 
 use crate::{
     mouse::{List as MouseList, MouseTargets},
@@ -24,10 +25,11 @@ mod map;
 
 struct Sensor {
     id: String,
+    product: Option<WfsProduct>,
     title: String,
     source: SourceBinding,
     kind: &'static str,
-    readout: Option<WfsReadout>,
+    readout: Option<Rc<WfsReadout>>,
     scale: MapScale,
     rows: TableState,
     show_table: bool,
@@ -46,63 +48,86 @@ pub struct Wfs {
     sensors: Vec<Sensor>,
     selected: usize,
     observing: Vec<usize>,
+    detectors: Vec<usize>,
     settings: Option<Settings<&'static str, Field>>,
 }
 
 impl Wfs {
     pub fn configure(&mut self, document: Option<&OperatorViewDocument>) {
         let mut previous = std::mem::take(&mut self.sensors);
-        let selected = previous.get(self.selected).map(|sensor| sensor.id.clone());
+        let selected = previous.get(self.selected).map(Sensor::tab);
+        let mut maps = Vec::new();
         self.sensors = document
-            .into_iter()
-            .flat_map(|document| {
-                document.views().iter().filter_map(|view| {
-                    let overlay = document
-                        .overlays()
-                        .iter()
-                        .find(|overlay| Some(overlay.id()) == view.overlay())?;
-                    let products = match overlay {
-                        OverlaySpec::ShackHartmannWavefrontSensor(spec) => {
-                            spec.native_products.is_some()
+            .map(|document| {
+                document
+                    .views()
+                    .iter()
+                    .filter_map(|view| {
+                        let overlay = document
+                            .overlays()
+                            .iter()
+                            .find(|overlay| Some(overlay.id()) == view.overlay())?;
+                        let products = wfs_products(Some(overlay));
+                        if products.is_none() && !matches!(overlay, OverlaySpec::PyramidWavefrontSensor(spec) if spec.native_flux.is_some()) {
+                            return None;
                         }
-                        OverlaySpec::PyramidWavefrontSensor(spec) => spec.native_flux.is_some(),
-                    };
-                    if !products {
-                        return None;
-                    }
-                    let (title, source, kind) = match view {
-                        OperatorViewSpec::NdArray(spec) => (&spec.title, &spec.source, "ndarray"),
-                        OperatorViewSpec::VideoSource(spec) => {
-                            (&spec.title, &spec.source, "video_source")
+                        let (title, source, kind) = match view {
+                            OperatorViewSpec::NdArray(spec) => {
+                                (&spec.title, &spec.source, "ndarray")
+                            }
+                            OperatorViewSpec::VideoSource(spec) => {
+                                (&spec.title, &spec.source, "video_source")
+                            }
+                            _ => return None,
+                        };
+                        let readout = WfsReadout::new(overlay).map(Rc::new);
+                        let panel = |product: Option<WfsProduct>| Sensor {
+                            id: view.id().to_owned(),
+                            product,
+                            title: if products.is_some() {
+                                wfs_title(title, product)
+                            } else {
+                                title.clone()
+                            },
+                            source: products
+                                .zip(product)
+                                .map_or(source, |(bindings, product)| product.binding(bindings))
+                                .clone(),
+                            kind,
+                            readout: readout.clone(),
+                            scale: MapScale::default(),
+                            rows: TableState::default(),
+                            show_table: false,
+                        };
+                        if products.is_some() {
+                            maps.extend(WfsProduct::ALL.map(|product| panel(Some(product))));
                         }
-                        _ => return None,
-                    };
-                    Some(Sensor {
-                        id: view.id().to_owned(),
-                        title: title.clone(),
-                        source: source.clone(),
-                        kind,
-                        readout: WfsReadout::new(overlay),
-                        scale: MapScale::default(),
-                        rows: TableState::default(),
-                        show_table: false,
+                        Some(panel(None))
                     })
-                })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
+        self.sensors.extend(maps);
         self.observing.clear();
+        self.detectors.clear();
         self.settings = None;
         self.selected = selected
-            .as_deref()
-            .and_then(|id| self.sensor_index(id))
+            .as_ref()
+            .and_then(|tab| self.panel_index(tab))
             .unwrap_or_else(|| self.selected.min(self.sensors.len().saturating_sub(1)));
         for sensor in &mut self.sensors {
-            if let Some(old) = previous.iter_mut().find(|old| old.id == sensor.id) {
+            if let Some(old) = previous
+                .iter_mut()
+                .find(|old| old.id == sensor.id && old.product == sensor.product)
+            {
+                if let (Some(readout), Some(previous)) = (&sensor.readout, &old.readout) {
+                    readout.select(previous.selected());
+                }
                 sensor.rows = std::mem::take(&mut old.rows);
                 sensor.show_table = old.show_table;
                 sensor.scale = old.scale;
             }
-            sensor.select_row(sensor.rows.selected().unwrap_or_default());
+            sensor.sync_row();
         }
     }
 
@@ -113,12 +138,11 @@ impl Wfs {
     ) {
         for sensor in &self.sensors {
             groups.add_source_view(
-                &sensor.id,
+                sensor.tab(),
                 &sensor.title,
                 sensor.kind,
                 &sensor.source,
                 authored_group(&sensor.id),
-                false,
             );
         }
     }
@@ -127,8 +151,15 @@ impl Wfs {
         self.selected
     }
 
-    pub fn sensor_index(&self, id: &str) -> Option<usize> {
-        self.sensors.iter().position(|sensor| sensor.id == id)
+    pub fn panel_index(&self, tab: &PanelTab) -> Option<usize> {
+        let (id, product) = match tab {
+            PanelTab::View(id) => (id, None),
+            PanelTab::Wfs(id, product) => (id, Some(*product)),
+            _ => return None,
+        };
+        self.sensors
+            .iter()
+            .position(|sensor| &sensor.id == id && sensor.product == product)
     }
 
     pub fn has_sensors(&self) -> bool {
@@ -250,7 +281,7 @@ impl Wfs {
             } else {
                 "Pupil"
             },
-            (sensor.rows.selected().unwrap_or_default() + 1).to_string(),
+            (sensor.selected() + 1).to_string(),
         ));
         let mut metadata = vec![read_only("Flux units", readout.flux_units().to_owned())];
         if let Some(units) = readout.slope_units() {
@@ -260,7 +291,10 @@ impl Wfs {
             Section::new(
                 "Source",
                 "Source",
-                vec![read_only("Detector", sensor.source.node_name.clone())],
+                vec![read_only(
+                    sensor.product.map_or("Detector", WfsProduct::label),
+                    sensor.source.node_name.clone(),
+                )],
             ),
             Section::new("Display", "Display", display),
             Section::new("Metadata", "Metadata", metadata),
@@ -288,7 +322,7 @@ impl Wfs {
                 layout,
                 area,
                 position,
-                self.sensors[self.selected].rows.selected(),
+                Some(self.sensors[self.selected].selected()),
             )
         {
             self.select_row(index);
@@ -298,6 +332,7 @@ impl Wfs {
     pub fn select_sensor(&mut self, index: usize) {
         if index < self.sensors.len() && index != self.selected {
             self.selected = index;
+            self.sensors[index].sync_row();
             if self.settings.is_some() {
                 self.settings = None;
                 self.toggle_settings();
@@ -311,24 +346,23 @@ impl Wfs {
 
     pub fn select_row(&mut self, index: usize) {
         if let Some(sensor) = self.sensors.get_mut(self.selected) {
-            sensor.select_row(index);
+            if let Some(readout) = &sensor.readout {
+                readout.select(index);
+            }
+            sensor.sync_row();
         }
     }
 
     pub fn move_row(&mut self, forward: bool) {
         if let Some(sensor) = self.sensors.get(self.selected) {
-            self.select_row(step(sensor.rows.selected().unwrap_or_default(), forward));
+            self.select_row(step(sensor.selected(), forward));
         }
     }
 
     pub fn navigate_rows(&mut self, key: KeyCode) {
         if let Some(sensor) = self.sensors.get(self.selected)
             && let Some(readout) = &sensor.readout
-            && let Some(row) = list_row(
-                sensor.rows.selected().unwrap_or_default(),
-                readout.origins().len(),
-                key,
-            )
+            && let Some(row) = list_row(sensor.selected(), readout.origins().len(), key)
         {
             self.select_row(row);
         }
@@ -343,12 +377,44 @@ impl Wfs {
         snapshot: &ClientSnapshot,
         mut visible: Vec<usize>,
     ) -> Vec<ClientIntent> {
-        visible.retain(|&index| {
-            self.sensors
-                .get(index)
-                .is_some_and(|sensor| sensor.readout.is_some())
-        });
+        // All visible siblings use the same canonical observation identity.
+        // Only request the detector while its image (not its table) is shown.
+        let mut detectors = Vec::new();
+        visible = visible
+            .into_iter()
+            .filter_map(|index| {
+                let panel = self.sensors.get(index)?;
+                let readout = panel.readout.as_ref()?;
+                if panel.product.is_none()
+                    && readout.shack_hartmann_layout().is_some()
+                    && panel.kind == "ndarray"
+                    && !panel.show_table
+                {
+                    detectors.push(index);
+                }
+                self.sensors
+                    .iter()
+                    .position(|s| s.id == panel.id && s.product.is_none())
+            })
+            .collect();
+        visible.sort_unstable();
+        visible.dedup();
         let mut intents = Vec::new();
+        for &index in &self.detectors {
+            if !detectors.contains(&index) {
+                let sensor = &self.sensors[index];
+                if let Some(readout) = &sensor.readout {
+                    intents.push(readout.observe_detector(snapshot, &sensor.id, None));
+                }
+            }
+        }
+        for &index in &detectors {
+            let sensor = &self.sensors[index];
+            if let Some(readout) = &sensor.readout {
+                intents.push(readout.observe_detector(snapshot, &sensor.id, Some(&sensor.source)));
+            }
+        }
+        self.detectors = detectors;
         for &index in &self.observing {
             if !visible.contains(&index) {
                 let sensor = &self.sensors[index];
@@ -386,13 +452,24 @@ impl Wfs {
         style: PanelStyle,
     ) {
         let sensor = &mut self.sensors[index];
+        sensor.sync_row();
         let block = style.block(&sensor.title);
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;
         };
         let samples = readout.samples(snapshot, &sensor.id);
-        let block = if samples.is_none() {
+        let image = sensor.product.is_none()
+            && !sensor.show_table
+            && readout.shack_hartmann_layout().is_some();
+        let detector = if image {
+            readout.detector(snapshot, &sensor.id, &sensor.source)
+        } else {
+            None
+        };
+        let block = if image && detector.is_none() && samples.is_some() {
+            block.title_top(Line::from("Detector unavailable").dim().right_aligned())
+        } else if samples.is_none() {
             block.title_top(
                 Line::from(format!(
                     "{} · Geometry only",
@@ -412,14 +489,17 @@ impl Wfs {
             let map = map::draw(
                 frame,
                 inner,
-                readout,
-                layout,
-                samples.as_ref().and_then(|samples| match samples {
-                    WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
-                    WfsSamples::Pupils(_) => None,
-                }),
-                sensor.rows.selected().unwrap_or_default(),
-                sensor.scale,
+                map::Display {
+                    readout,
+                    layout,
+                    product: sensor.product,
+                    detector,
+                    samples: samples.as_ref().and_then(|samples| match samples {
+                        WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
+                        WfsSamples::Pupils(_) => None,
+                    }),
+                    scale: sensor.scale,
+                },
             );
             mouse.wfs_maps.push(map);
             return;
@@ -535,12 +615,22 @@ impl Wfs {
 }
 
 impl Sensor {
-    fn select_row(&mut self, index: usize) {
-        let last = self
-            .readout
+    fn tab(&self) -> PanelTab {
+        match self.product {
+            Some(product) => PanelTab::Wfs(self.id.clone(), product),
+            None => PanelTab::View(self.id.clone()),
+        }
+    }
+
+    fn selected(&self) -> usize {
+        self.readout
             .as_ref()
-            .and_then(|readout| readout.origins().len().checked_sub(1));
-        self.rows.select(last.map(|last| index.min(last)));
+            .map_or(0, |readout| readout.selected())
+    }
+
+    fn sync_row(&mut self) {
+        self.rows
+            .select(self.readout.as_ref().map(|readout| readout.selected()));
     }
 }
 

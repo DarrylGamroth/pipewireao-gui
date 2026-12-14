@@ -72,11 +72,22 @@ struct DetectorSample {
 pub(super) struct NativeShackHartmannData {
     layout: NativeShackHartmannLayout,
     products: Option<NativeShackHartmannProducts>,
-    geometry: Vec<SubapertureGeometry>,
+    pub(super) geometry: Vec<SubapertureGeometry>,
     detector: Option<NodeIdentity>,
     detector_samples: VecDeque<DetectorSample>,
     caches: [ProductCache; 4],
     explicit_group: bool,
+}
+
+pub(super) fn compatible_detector(
+    layout: &NativeShackHartmannLayout,
+    frame: &dyn ScalarFrame,
+) -> bool {
+    frame.validate().is_ok()
+        && frame.ndarray_schema() == Some(layout.expected_schema.as_str())
+        && frame.ndarray_element_type() == Some(NdArrayElementType::U16Le)
+        && frame.ndarray_rank() == Some(2)
+        && [frame.rows(), frame.columns()] == layout.detector_shape
 }
 
 impl NativeShackHartmannData {
@@ -384,11 +395,7 @@ impl NativeShackHartmannData {
             .then(|| Arc::clone(frame))
     }
     fn compatible(&self, frame: &dyn ScalarFrame) -> bool {
-        frame.validate().is_ok()
-            && frame.ndarray_schema() == Some(self.layout.expected_schema.as_str())
-            && frame.ndarray_element_type() == Some(NdArrayElementType::U16Le)
-            && frame.ndarray_rank() == Some(2)
-            && [frame.rows(), frame.columns()] == self.layout.detector_shape
+        compatible_detector(&self.layout, frame)
     }
     pub(super) fn input(&self, frame: &dyn ScalarFrame) -> Option<NativeInput<'_>> {
         if !self.compatible(frame) || frame.node_identity() != self.detector {
@@ -1288,20 +1295,24 @@ mod tests {
                     );
                 }
                 assert!(texts.iter().all(|text| !text.contains("Waiting for")));
+                // The selected subaperture has its own compact readout even
+                // with all optional whole-sensor measurements turned off.
+                assert!(texts.contains(&"Subaperture"));
+                assert_eq!(texts.contains(&"—"), sequence == 8);
                 assert_eq!(
-                    texts.contains(&"—"),
-                    sequence == 8 && !measurements.is_empty()
-                );
-                assert_eq!(
-                    texts.contains(&"2000.000"),
-                    sequence == 7 && measurements.contains(&ShackHartmannMeasurement::MeanFlux)
+                    texts.iter().filter(|&&text| text == "2000.000").count(),
+                    if sequence == 7 {
+                        1 + usize::from(measurements.contains(&ShackHartmannMeasurement::MeanFlux))
+                    } else {
+                        0
+                    }
                 );
                 heights.push(height);
             }
             assert_eq!(heights[0], heights[1]);
             assert_eq!(heights[1], heights[2]);
             if measurements.is_empty() {
-                assert_eq!(heights[0], 0.0);
+                assert!(heights[0] > 0.0);
             }
         }
     }

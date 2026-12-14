@@ -251,6 +251,205 @@ fn native_shwfs_flux_layers(output: &egui::FullOutput) -> usize {
 }
 
 #[test]
+fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
+    use crate::workspace::WfsProduct;
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    let context = egui::Context::default();
+    assert_eq!(panel.wfs_status(&snapshot), layout::DATA_AVAILABLE);
+    snapshot.ndarray_observation_groups.clear();
+    assert_eq!(panel.wfs_status(&snapshot), AWAITING_DATA);
+    for product in WfsProduct::ALL {
+        for content in [PanelContent::Display, PanelContent::Settings] {
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 510.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| panel.show_wfs_product(ui, product, &snapshot, content),
+            );
+            let has = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| shape_position(&shape.shape, label).is_some())
+            };
+            assert!(has("Subaperture"));
+            assert_eq!(
+                has("Display scale"),
+                content == PanelContent::Settings && product == WfsProduct::Slopes
+            );
+            if content == PanelContent::Display {
+                assert!(has("Awaiting data · Geometry only"));
+                assert!(has("1 / 1") && has("—"));
+                assert_eq!(native_shwfs_flux_layers(&output), 0);
+            }
+        }
+    }
+    snapshot.nodes.clear();
+    assert_eq!(panel.wfs_status(&snapshot), DATA_UNAVAILABLE);
+}
+
+#[test]
+fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
+    use crate::client::{NDARRAY_OBSERVATION_GROUP_ROLES, ObservationSnapshot, ObservationState};
+    use crate::workspace::{PanelTab, WfsProduct, release_undisplayed_observations, view_tabs};
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    let detector = PanelTab::View("wfs".into());
+    let [flux, slopes] = WfsProduct::ALL.map(|p| PanelTab::Wfs("wfs".into(), p));
+    assert_eq!(
+        view_tabs(&panel).collect::<Vec<_>>(),
+        [detector.clone(), flux.clone(), slopes.clone()]
+    );
+    for (tab, title) in [
+        (&detector, "WFS · Detector"),
+        (&flux, "WFS · Flux"),
+        (&slopes, "WFS · Slopes"),
+    ] {
+        assert_eq!(tab.title(std::slice::from_ref(&panel)), title);
+    }
+    let mut spec = panel.overlay_spec().unwrap().clone();
+    let OverlaySpec::ShackHartmannWavefrontSensor(sh) = &mut spec else {
+        unreachable!()
+    };
+    sh.native_layout
+        .as_mut()
+        .unwrap()
+        .subaperture_origins
+        .push([2, 2]);
+    panel.set_overlay(wfs_overlay::WfsOverlay::new(spec, Default::default()));
+    let group = snapshot.ndarray_observation_groups.get_mut("wfs").unwrap();
+    let values = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    for (i, bytes) in [
+        (1, values(&[0.25, -0.5, -0.75, 0.125])),
+        (2, values(&[2000., 3200.])),
+        (3, vec![1, 1]),
+    ] {
+        let frame = &mut group.frames[i];
+        frame.native_shape[0] = 2;
+        if i == 1 {
+            frame.rows = 2;
+        } else {
+            frame.columns = 2;
+        }
+        frame.bytes = std::sync::Arc::new(crate::client::SampleBytes::new(bytes));
+    }
+    snapshot.observations = group
+        .frames
+        .iter()
+        .zip(NDARRAY_OBSERVATION_GROUP_ROLES)
+        .map(|(frame, role)| ObservationSnapshot {
+            id: ObservationId::new("wfs", role),
+            source: frame.source,
+            kind: ObservationKind::NdArray,
+            state: ObservationState::Established,
+        })
+        .collect();
+    panel.update(&snapshot);
+    let context = egui::Context::default();
+    let draw = |panel: &mut ViewPanel, product, events| {
+        context.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(880., 630.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| panel.show_wfs_product(ui, product, &snapshot, PanelContent::Display),
+        )
+    };
+    let contains = |out: &egui::FullOutput, text| {
+        out.shapes
+            .iter()
+            .any(|shape| shape_position(&shape.shape, text).is_some())
+    };
+    let outline = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.stroke.color == egui::Color32::YELLOW => Some(r.rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let initial = draw(&mut panel, WfsProduct::Flux, vec![]);
+    assert!(contains(&initial, "1 / 2"));
+    let first = outline(&initial);
+    draw(
+        &mut panel,
+        WfsProduct::Flux,
+        primary_click(first.center() + first.size()),
+    );
+    let other = draw(&mut panel, WfsProduct::Slopes, vec![]);
+    for text in ["2 / 2", "(2, 2)", "-0.75000", "3200.000", "Yes"] {
+        assert!(contains(&other, text), "{text}");
+    }
+    let detector_output = native_shwfs_output(&context, &mut panel, &snapshot);
+    assert!(contains(&detector_output, "2 / 2"));
+    let second = outline(&detector_output);
+    panel_output(
+        &context,
+        &mut panel,
+        &snapshot,
+        egui::vec2(800., 600.),
+        primary_click(second.center() - second.size()),
+    );
+    assert!(contains(
+        &draw(&mut panel, WfsProduct::Slopes, vec![]),
+        "1 / 2"
+    ));
+
+    // Maps share the three products when the image is hidden. Releasing
+    // either map alone must not cancel the surviving map's subscriptions.
+    for visible in [
+        vec![flux.clone(), slopes.clone()],
+        vec![slopes],
+        vec![flux],
+        vec![],
+    ] {
+        let mut intents = Vec::new();
+        let tabs = visible
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        release_undisplayed_observations(
+            |tab| tabs.contains(tab),
+            &tabs,
+            &snapshot,
+            std::slice::from_mut(&mut panel),
+            &mut intents,
+        );
+        let mut requested = Vec::new();
+        for intent in intents {
+            match intent {
+                ClientIntent::RequestObservation { observation, .. } => {
+                    requested.push(observation.binding)
+                }
+                ClientIntent::StopObservation { observation, .. } => assert!(
+                    tabs.is_empty()
+                        || !crate::client::SHACK_HARTMANN_PRODUCT_ROLES
+                            .contains(&observation.binding)
+                ),
+                _ => panic!("unexpected intent"),
+            }
+        }
+        if tabs.is_empty() {
+            assert!(requested.is_empty());
+        } else {
+            assert_eq!(requested, crate::client::SHACK_HARTMANN_PRODUCT_ROLES);
+        }
+    }
+}
+
+#[test]
 fn native_shwfs_draws_the_declared_detector_and_explicit_group() {
     let (mut panel, mut snapshot) = native_shwfs_fixture();
     let header = snapshot.ndarray_observation_group("wfs").unwrap().frames[0].header;

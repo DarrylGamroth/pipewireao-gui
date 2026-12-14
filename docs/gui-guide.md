@@ -116,19 +116,27 @@ You can also enter limits before a sample arrives. Hiding a plot releases its
 subscription, and revealing it or reconnecting starts a fresh history.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
-For Shack–Hartmann sensors, the map colours each subaperture by flux.
-Invalid subapertures are red and the selected subaperture is yellow.
-Select a subaperture with the mouse or arrow keys to see its flux and
-slope values above the map. Press `v` or use **Table** and **Map** to switch
-views.
-Press `s` for **Settings** to enter a subaperture number or choose **Fit**
-or **1×** under **Map scale**.
+Use **Workspace** or **Arrange layout** to open **Detector**, **Flux** and
+**Slopes** side by side for a Shack–Hartmann sensor with native products.
+**Detector** shows peak-binned pixels in greyscale. **Flux** colours the
+subapertures by flux. **Slopes** shows the direction of each slope with an
+arrow. Read its X and Y components above the map. Red marks invalid
+subapertures on the product maps and yellow marks the selection.
+
+Click a subaperture or use the up and down arrows. All three panels and
+their tables follow the same selection for that sensor. The compact readout
+shows the subaperture number (starting at 1), its zero-based pixel origin
+`(x, y)`, X and Y slopes, flux and validity. A dash means the measurement
+is unavailable. Press `v` to switch the focused panel between **Table** and
+**Map**. Press `s` for **Settings** to enter a subaperture number or choose
+**Fit** or **1×** under **Map scale**.
+
 For pyramid sensors, each **Pupil** row shows its detector origin and raw
 flux in ADU per exposure. The percentage is that pupil’s share of the four-pupil
 total for the same sample. A missing or zero total has no percentage.
 Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and
-right arrows select a sensor when more than one is configured.
+right arrows switch between WFS panels.
 
 The connection and RTC status appear above the workspace. The session list
 shows the result of verification. Use **Reconnect** or `C` to verify and
@@ -367,11 +375,22 @@ duplicate overlay declarations, invalid bindings and missing references fail
 configuration validation. The former standalone Shack-Hartmann view kind and
 all earlier operator-view schemas are rejected.
 
-In the graphical SHWFS panel, **Layers → Subaperture flux** fills each
+In the graphical workspace, a native Shack–Hartmann view with declared
+products provides three panels. The original view remains **Detector** in
+saved layouts. Open **Flux** and **Slopes** independently from **Workspace**
+or **Arrange layout**. Click a subaperture in any panel or set its number
+in **Settings**. The yellow outline and compact readout follow that selection
+in all three panels for the same sensor in this client. **Display scale**
+changes arrow length in the Slopes panel. It leaves the measured values
+unchanged. The maps can stay open with Detector hidden, without streaming
+detector pixels.
+
+In **Detector**, **Layers → Subaperture flux** fills each
 subaperture with its flux colour. The flux bar sits beside the detector
 bar and initially spans the valid subapertures in the matched frame.
 Drag vertically for brightness or horizontally for contrast. Double-click
-the flux bar to restore its automatic range. With **Validity** enabled,
+the flux bar to restore its automatic range. The **Flux** panel shares
+these adjustments. With **Validity** enabled in Detector,
 invalid subapertures are red.
 
 There is no built-in pyramid Differential signal panel or configured

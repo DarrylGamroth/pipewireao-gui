@@ -144,6 +144,7 @@ impl PipeWireAoApp {
                 }
             }
             PanelTab::View(id)
+            | PanelTab::Wfs(id, _)
             | PanelTab::DmControl(id)
             | PanelTab::DmApplied(id)
             | PanelTab::DmOffset(id)
@@ -157,6 +158,7 @@ impl PipeWireAoApp {
                         }
                         PanelRoute::View(_, ViewRole::ShapeControl) => view
                             .dm_product_status(DeformableMirrorValues::EngineeringOffset, snapshot),
+                        PanelRoute::View(_, ViewRole::Wfs(_)) => view.wfs_status(snapshot),
                         _ => view.status(snapshot),
                     }
                 },

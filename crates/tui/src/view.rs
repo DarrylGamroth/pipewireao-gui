@@ -517,20 +517,20 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         ],
         (_, Page::Wfs) if app.wfs.showing_map() => &[
             ("v", "Table"),
-            ("←→", "Sensor"),
+            ("←→", "Panel"),
             ("↑↓", "Subaperture"),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
         (_, Page::Wfs) if app.wfs.has_map() => &[
             ("v", "Map"),
-            ("←→", "Sensor"),
+            ("←→", "Panel"),
             ("↑↓", "Row"),
             ("s", "Settings"),
             ("q", "Quit"),
         ],
         (_, Page::Wfs) => &[
-            ("←→", "Sensor"),
+            ("←→", "Panel"),
             ("↑↓", "Row"),
             ("s", "Settings"),
             ("t", "Measurements"),

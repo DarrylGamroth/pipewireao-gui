@@ -14,6 +14,7 @@ use super::PanelTab;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ViewRole {
     Primary,
+    Wfs(super::WfsProduct),
     ShapeControl,
     Values(DeformableMirrorValues),
 }
@@ -23,6 +24,7 @@ impl ViewRole {
         match self {
             Self::Primary | Self::Values(DeformableMirrorValues::Demanded) => "Demanded",
             Self::ShapeControl => "Shape control",
+            Self::Wfs(product) => product.label(),
             Self::Values(DeformableMirrorValues::Applied) => "Applied",
             Self::Values(DeformableMirrorValues::EngineeringOffset) => "Offset",
             Self::Values(DeformableMirrorValues::Residual) => "Residual",
@@ -30,6 +32,16 @@ impl ViewRole {
     }
 
     pub fn title(self, view: &ViewPanel) -> String {
+        if super::wfs_products(view.overlay_spec()).is_some() {
+            return super::wfs_title(
+                view.title(),
+                if let Self::Wfs(product) = self {
+                    Some(product)
+                } else {
+                    None
+                },
+            );
+        }
         if view.has_dm_panels() {
             format!("{} · {}", view.title(), self.label())
         } else {
@@ -66,6 +78,7 @@ impl PanelTab {
             Self::FitsInspection => PanelRoute::FitsInspection,
             Self::EventLog => PanelRoute::EventLog,
             Self::View(id) => PanelRoute::View(id, ViewRole::Primary),
+            Self::Wfs(id, product) => PanelRoute::View(id, ViewRole::Wfs(*product)),
             Self::DmControl(id) => PanelRoute::View(id, ViewRole::ShapeControl),
             Self::DmApplied(id) => {
                 PanelRoute::View(id, ViewRole::Values(DeformableMirrorValues::Applied))
@@ -176,6 +189,9 @@ impl PanelRenderer<'_> {
                     ui.separator();
                 }
                 match role {
+                    ViewRole::Wfs(product) => {
+                        view.show_wfs_product(ui, product, self.snapshot, content)
+                    }
                     ViewRole::Primary => view.show_content(
                         ui,
                         self.snapshot,
@@ -213,6 +229,13 @@ impl PanelRenderer<'_> {
                 if let Some(view) = self.views.iter().find(|view| view.id() == id) {
                     match role {
                         ViewRole::Primary => view.show_help(ui),
+                        ViewRole::Wfs(product) => {
+                            ui.label(match product {
+                                super::WfsProduct::Flux => "Colour shows subaperture flux. Red crosses indicate invalid measurements.",
+                                super::WfsProduct::Slopes => "Arrows show centroid displacements in detector coordinates. Red crosses indicate invalid measurements.",
+                            });
+                            ui.label("Click a subaperture or enter its number in Settings. The yellow outline follows the selection across this sensor’s detector, flux and slopes.");
+                        }
                         ViewRole::ShapeControl => view.show_dm_control_help(ui),
                         ViewRole::Values(values) => view.show_dm_values_help(ui, values),
                     }

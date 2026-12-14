@@ -188,6 +188,8 @@ impl ViewGroups<'_, PanelTab> {
                         view.dm_product_source_binding(DeformableMirrorValues::Demanded)
                     }
                     ViewRole::Primary => view.source_binding(),
+                    ViewRole::Wfs(product) => crate::workspace::wfs_products(view.overlay_spec())
+                        .map(|products| product.binding(products)),
                     ViewRole::Values(values) => view.dm_product_source_binding(values),
                     ViewRole::ShapeControl => {
                         view.dm_product_source_binding(DeformableMirrorValues::EngineeringOffset)
@@ -241,20 +243,22 @@ Preview {}: {} / {}",
     /// Add a source view represented by its metadata and a terminal readout.
     pub fn add_source_view(
         &mut self,
-        id: &str,
+        tab: PanelTab,
         title: &str,
         kind: &str,
         source: &SourceBinding,
         group: Option<&str>,
-        visible: bool,
     ) {
+        let PanelRoute::View(id, _) = tab.route() else {
+            return;
+        };
         self.parent(group, kind).panels.push(Panel {
-            id: PanelTab::View(id.into()),
             label: title.into(),
             title: title.into(),
             status: String::new(),
             details: view_details(id, kind, Some(source)),
-            visible,
+            visible: false,
+            id: tab,
         });
     }
 

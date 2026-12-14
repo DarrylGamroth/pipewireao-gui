@@ -1,4 +1,6 @@
-//! Read-only measurements from WFS products without acquiring detector pixels.
+//! Shared WFS selection, measurements and optional matched detector pixels.
+
+use crate::array_display::ScalarFrame;
 
 use crate::{
     client::{
@@ -12,6 +14,7 @@ use crate::{
 };
 
 /// One SHWFS subaperture in the order declared by the instrument.
+#[derive(Clone, Copy, Debug)]
 pub struct SubapertureMeasurement {
     pub slope: Option<[f32; 2]>,
     pub flux: Option<f32>,
@@ -53,6 +56,7 @@ enum Products {
 /// The native geometry and product bindings used by a WFS measurement readout.
 pub struct WfsReadout {
     products: Products,
+    selected: std::cell::Cell<usize>,
 }
 
 impl WfsReadout {
@@ -65,7 +69,61 @@ impl WfsReadout {
                 Products::Pyramid(spec.native_layout.clone()?, spec.native_flux.clone()?)
             }
         };
-        Some(Self { products })
+        Some(Self {
+            products,
+            selected: std::cell::Cell::default(),
+        })
+    }
+
+    /// Zero-based owner index, independent of layer visibility or frame arrival.
+    pub fn selected(&self) -> usize {
+        self.selected.get()
+    }
+
+    pub fn select(&self, index: usize) {
+        self.selected
+            .set(index.min(self.origins().len().saturating_sub(1)));
+    }
+
+    pub const LABELS: [&'static str; 6] = [
+        "Subaperture",
+        "Origin",
+        "Slope X",
+        "Slope Y",
+        "Flux",
+        "Validity",
+    ];
+
+    /// Use native scientific values here. Only the vector glyphs use slope_to_image.
+    pub fn compact(&self, sample: Option<&SubapertureMeasurement>) -> [(&'static str, String); 6] {
+        let index = self.selected();
+        let origin = self
+            .origins()
+            .get(index)
+            .map_or_else(|| "—".into(), |[row, col]| format!("({col}, {row})"));
+        let slope = |axis: usize| {
+            sample.and_then(|s| s.slope).map_or_else(
+                || "—".into(),
+                |v| {
+                    let pad = if v[axis].is_sign_negative() { "" } else { " " };
+                    format!("{pad}{:.5}", v[axis])
+                },
+            )
+        };
+        let values = [
+            format!("{} / {}", index + 1, self.origins().len()),
+            origin,
+            slope(0),
+            slope(1),
+            sample
+                .and_then(|s| s.flux)
+                .map_or_else(|| "—".into(), |v| format!("{v:.3}")),
+            sample
+                .map_or("—", |s| if s.valid { "Yes" } else { "No" })
+                .into(),
+        ];
+        let mut values = values.into_iter();
+        Self::LABELS.map(|label| (label, values.next().unwrap()))
     }
 
     /// Zero-based detector row and column for each subaperture or pupil.
@@ -178,6 +236,52 @@ impl WfsReadout {
         })
     }
 
+    pub fn observe_detector(
+        &self,
+        snapshot: &ClientSnapshot,
+        view_id: &str,
+        binding: Option<&SourceBinding>,
+    ) -> ClientIntent {
+        let observation = ObservationId::new(view_id, ViewBinding::Source);
+        let kind = ObservationKind::NdArray;
+        match binding
+            .and_then(|binding| snapshot.resolve_ndarray_source(binding))
+            .and_then(|node| node.identity)
+        {
+            Some(source) => ClientIntent::RequestObservation {
+                observation,
+                kind,
+                source,
+            },
+            None => ClientIntent::StopObservation { observation, kind },
+        }
+    }
+
+    /// Pixels must belong to the same admitted acquisition as the readouts.
+    pub fn detector<'a>(
+        &self,
+        snapshot: &'a ClientSnapshot,
+        view_id: &str,
+        binding: &SourceBinding,
+    ) -> Option<WfsDetector<'a>> {
+        let layout = self.shack_hartmann_layout()?;
+        let group = snapshot.ndarray_observation_group(view_id)?;
+        let ([pixels, _, _, _] | [pixels, _, _, _, _]) = group.frames.as_slice() else {
+            return None;
+        };
+        let source = snapshot.resolve_ndarray_source(binding)?.identity?;
+        let observation = snapshot.observation(
+            &ObservationId::new(view_id, ViewBinding::Source),
+            ObservationKind::NdArray,
+        )?;
+        (observation.source == source
+            && observation.state == crate::client::ObservationState::Established
+            && pixels.source == source
+            && pixels.native_shape == layout.detector_shape
+            && super::native::compatible_detector(layout, pixels))
+        .then_some(WfsDetector(pixels))
+    }
+
     pub fn hide(&self, view_id: &str) -> impl Iterator<Item = ClientIntent> {
         self.bindings()
             .map(move |(role, _, _)| ClientIntent::StopObservation {
@@ -202,11 +306,17 @@ impl WfsReadout {
         match &self.products {
             Products::ShackHartmann(layout, _) => {
                 let group = snapshot.ndarray_observation_group(view_id)?;
-                let [slopes, flux, validity] = group.frames.as_slice() else {
+                // The model admits only complete, sequence-matched groups in
+                // canonical role order. Detector and summary are optional.
+                let products = match group.frames.as_slice() {
+                    [_, _, _] => &group.frames[..],
+                    [_, _, _, _] | [_, _, _, _, _] => &group.frames[1..4],
+                    _ => return None,
+                };
+                let [slopes, flux, validity] = products else {
                     return None;
                 };
-                if !group
-                    .frames
+                if !products
                     .iter()
                     .zip(self.bindings())
                     .all(|(frame, (role, source, schema))| current(frame, role, source, schema))
@@ -242,6 +352,21 @@ impl WfsReadout {
                     .map(WfsSamples::Pupils)
             }
         }
+    }
+}
+
+/// A validated rank-two detector frame, in logical detector coordinates.
+#[derive(Clone, Copy)]
+pub struct WfsDetector<'a>(&'a NdArrayFrameSnapshot);
+
+impl WfsDetector<'_> {
+    pub fn value(self, row: u32, column: u32) -> Option<f64> {
+        let frame = self.0;
+        if row >= frame.rows || column >= frame.columns {
+            return None;
+        }
+        let value = frame.value(row as usize * frame.columns as usize + column as usize);
+        value.is_finite().then_some(value)
     }
 }
 

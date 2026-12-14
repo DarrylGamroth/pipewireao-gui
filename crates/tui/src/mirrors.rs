@@ -330,6 +330,7 @@ fn mirror_product(role: ViewRole) -> DeformableMirrorValues {
     match role {
         ViewRole::Primary => DeformableMirrorValues::Demanded,
         ViewRole::ShapeControl => DeformableMirrorValues::EngineeringOffset,
+        ViewRole::Wfs(_) => unreachable!("mirror panels only"),
         ViewRole::Values(product) => product,
     }
 }
