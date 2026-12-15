@@ -1,7 +1,8 @@
 """Exercise chart naming and time-window export through the production browser."""
 import csv
+import struct
 
-from browser_fixture import Fixture
+from browser_fixture import Fixture, envelope, pod
 from review import click, text_at
 
 CONFIG = """schema_version: 11
@@ -19,7 +20,8 @@ view:
 
 class MotionFixture(Fixture):
     def initial_sample(self, route, selection):
-        self.sample(route, 1, value=-0.25, timestamp_ns=123456789)
+        route.send(envelope(11, pod(9, struct.pack('<QqBf', 1, 23456789, 0, 0.5)), 2))
+        self.sample(route, 2, value=-0.25, timestamp_ns=123456789)
 
 
 def chart_analysis(page, url, attach):
@@ -33,15 +35,16 @@ def chart_analysis(page, url, attach):
     page.keyboard.type('Lenslet motion')
     page.keyboard.press('Enter')
     text_at(page, 'Lenslet motion', side='tree')
-    click(page, 'Analysis', side='settings', settled=True)
+    click(page, 'Inspect', side='display', settled=True)
     with page.expect_download(timeout=10000) as event:
-        click(page, 'Export window CSV…', side='settings', settled=True)
+        click(page, 'Export window CSV…', settled=True)
     download = event.value
     assert download.failure() is None and download.suggested_filename == 'measurements.csv'
     with download.path().open(encoding='utf-8', newline='') as stream:
-        header, row = csv.reader(stream)
+        header, old, row = csv.reader(stream)
     download.delete()
     assert header == ['timestamp_ns', 'elapsed_s', 'X (pixel)'], header
-    assert row == ['123456789', '0', '-0.25'], row
+    assert old == ['23456789', '0', '0.5'], old
+    assert row == ['123456789', '0.1', '-0.25'], row
     assert len(fixture.sample_routes) == 1
-    return dict(chart='Lenslet motion', samples=1)
+    return dict(chart='Lenslet motion', samples=2)

@@ -5,7 +5,7 @@ use std::{ffi::CString, fs::File, io::Read};
 pub const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
 
 /// Help text for the standalone launcher.
-pub const HELP: &str = "Usage: pipewireao-bridge (--token-file FILE | --no-auth) [--listen 127.0.0.1:8080] [--allow-insecure-network] [--remote NAME] [--origin http://127.0.0.1:8080] [--assets DIR] [--view-config FILE] [--allow-rtc-controls]\n       pipewireao-bridge --config FILE\nObservation bridge; loopback by default. --allow-insecure-network permits plain HTTP on a trusted network; tokens and samples are unencrypted. Binary /events and /samples WebSockets; RTC controls require --allow-rtc-controls. --config reads PipeWire module arguments from a file. No compression. Token file: 64 hexadecimal characters, readable only by its owner.";
+pub const HELP: &str = "Usage: pipewireao-bridge (--token-file FILE | --no-auth) [--listen 127.0.0.1:8080] [--allow-insecure-network] [--remote NAME] [--origin http://127.0.0.1:8080] [--assets DIR] [--view-config FILE] [--retain-chart-history] [--allow-rtc-controls]\n       pipewireao-bridge --config FILE\nObservation bridge; loopback by default. --allow-insecure-network permits plain HTTP on a trusted network; tokens and samples are unencrypted. Binary /events and /samples WebSockets; RTC controls require --allow-rtc-controls. --config reads PipeWire module arguments from a file. No compression. Token file: 64 hexadecimal characters, readable only by its owner.";
 
 /// CLI spelling and its corresponding module property, shared in both directions.
 const VALUES: &[(&str, &str)] = &[
@@ -18,6 +18,7 @@ const VALUES: &[(&str, &str)] = &[
 ];
 const FLAGS: &[(&str, &str)] = &[
     ("--allow-insecure-network", "server.allow-insecure-network"),
+    ("--retain-chart-history", "history.retain-charts"),
     ("--allow-rtc-controls", "rtc.allow-controls"),
 ];
 
@@ -100,13 +101,14 @@ mod tests {
             "http://localhost:8080",
             "--allow-insecure-network",
             "--allow-rtc-controls",
+            "--retain-chart-history",
         ])
         .unwrap()
         .unwrap();
         let value: serde_json::Value = serde_json::from_slice(encoded.as_bytes()).unwrap();
         assert_eq!(
             value,
-            serde_json::json!({"auth.mode":"none", "server.address":["tcp:[::1]:0"], "remote.name":"remote", "assets.path":"some \"quoted\" path", "view.config":"views.yaml", "server.origin":"http://localhost:8080", "server.allow-insecure-network":true, "rtc.allow-controls":true})
+            serde_json::json!({"auth.mode":"none", "server.address":["tcp:[::1]:0"], "remote.name":"remote", "assets.path":"some \"quoted\" path", "view.config":"views.yaml", "server.origin":"http://localhost:8080", "server.allow-insecure-network":true, "rtc.allow-controls":true,"history.retain-charts":true})
         );
         assert_eq!(args(&[]).unwrap().unwrap().to_str().unwrap(), "{}");
         assert!(args(&["--help"]).unwrap().is_none());

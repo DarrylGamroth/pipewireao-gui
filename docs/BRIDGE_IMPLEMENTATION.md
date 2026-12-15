@@ -30,7 +30,7 @@ configuration endpoints use the same authentication policy. `GET /events` and
 `GET /samples` upgrade to uncompressed binary WebSockets. The paths share a
 listener, but each connection is independent. `/events` supports `Hello`,
 `Registry`, `Parameters`, and `Error`; `/samples` additionally supports
-`Subscribe`, `Unsubscribe`, `Sample`, and `Ack`. Both observation endpoints
+`Subscribe`, `Unsubscribe`, `Sample`, optional `History`, and `Ack`. Both observation endpoints
 remain read-only. With host permission, `/rtc` uses the retained native session
 client for RTC lifecycle, declared scalar settings, DM offsets and prepared
 artifact updates. Property replies preserve native floating-point values,
@@ -49,6 +49,26 @@ supports gray 8-bit and little-endian gray 16-bit video, plus rank-one and
 rank-two ndarray outputs admitted by the existing PipeWireAO queue formats.
 The requested observation interval is 20–10,000 ms. Subscribe means requested,
 not proof that capture has become active.
+
+### Chart history
+
+Use `--retain-chart-history` with `--view-config` (module property
+`history.retain-charts=true`) to observe up to eight distinct configured
+chart bindings on the default remote before a client connects. This is
+opt-in. The recorder rechecks the live registry every 500 ms. Ambiguous,
+missing or unverified matches receive no lease. Each read-only lease uses
+the shared native reader at its minimum observation period of 20 ms.
+Selected sessions do not inherit the default remote's recorded samples.
+
+Each active raw source can retain up to 8,192 timestamped samples with an
+8 MiB budget for payload and estimated record size. The client caches up
+to 16 sources. Retention accepts vectors and one- or two-row or column
+arrays up to 4,096 bytes per frame. It excludes Welch spectra. Source,
+format and acquisition changes invalidate history. The recorder skips
+indicator, spectrum and classification-specific bindings. History contains
+only observed samples and never drives controls or grouped acquisition.
+
+### Observation metadata
 
 The bridge is optional sample observation. It preserves validated owner identity
 and independent optical/electrical classification facts without establishing
@@ -171,7 +191,7 @@ payload. The header layout is:
 | --- | ---: | --- |
 | 0 | 4 | ASCII magic `PWAO` |
 | 4 | 2 | Version (`5`); older versions are rejected |
-| 6 | 2 | Kind: Hello 1, Registry 2, Parameters 3, Subscribe 4, Unsubscribe 5, Ack 6, Sample 7, Error 8 |
+| 6 | 2 | Kind: Hello 1, Registry 2, Parameters 3, Subscribe 4, Unsubscribe 5, Ack 6, Sample 7, Error 8, History 11 |
 | 8 | 8 | Request ID |
 | 16 | 4 | POD payload byte length |
 | 20 | 4 | Reserved flags, must be zero |
@@ -256,12 +276,29 @@ omits that field. A producer-port proof issued without a Link identity is
 stale and requires a current browser bundle to resolve it. Either version may
 then append a bounded JSON String containing
 `NdArraySelection` (`optical_classification`, `trigger_state`); omitted or null
-fields mean no filter. Omission of the entire selection means raw latest only.
+fields mean no filter. Omission of the selection requests raw observations.
 Only Fringed/Unfringed optical and Low/High electrical filters are admitted;
 unknown fields and classified video requests are rejected. Subscriptions sharing
 an exact source and route share one native reader, whose demand is the union of
 active selectors. Each subscriber receives its latest matching sample. Closing
 the last subscriber for a selection retires that retained class.
+A raw ndarray subscriber without an exact port proof may append Bool true
+to request history. The browser retries without that extension only on
+the correlated legacy `Invalid ndarray selection` response. Without the
+flag a subscriber receives the existing latest-only delivery.
+
+Zero or more `History` envelopes precede their associated `Sample` and share
+its frame ID and credit. Each contains a SPA Bytes POD with at most 512 KiB
+of a concatenated prefix. Reassemble before parsing records. Each record
+contains a little-endian UInt64 sequence, little-endian Int64 timestamp in
+nanoseconds, a one-byte discontinuity flag (0 or 1) and exactly one raw
+array matching the following sample's format. Sequences and timestamps
+increase strictly up to the live sample. Prefixes exclude the previous
+delivery and the live sample itself. Reject mismatched IDs, invalid order,
+incomplete records and over-budget payloads. Only the live sample enters
+the current-frame store. Historical values carry no independent acquisition
+identity or classification.
+
 `Ack` uses the sample frame ID as its envelope request ID.
 Observation protocol 5 uses a fixed fourteen-field `Sample` POD Struct: node Id,
 object-serial Long, sample-revision Long, kind Id, shape Struct, element-type Id,

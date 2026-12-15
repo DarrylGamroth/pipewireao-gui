@@ -10,12 +10,16 @@ pub enum VideoPixelFormat {
 
 #[derive(Debug)]
 pub struct SampleBytes {
+    pub(super) backfill: Vec<u8>,
     bytes: Vec<u8>,
 }
 
 impl SampleBytes {
     pub fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes }
+        Self {
+            bytes,
+            backfill: vec![],
+        }
     }
 }
 

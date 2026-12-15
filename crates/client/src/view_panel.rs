@@ -41,9 +41,10 @@ pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessio
 pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
-    ChartKind, ChartSetting, ChartSettings, ChartSource, MeasurementAxes, MeasurementPlot,
-    SpectrumPlot, SpectrumSettings, TimeSeriesPresentation, TrailBand, channel_color,
-    measurement_grid, measurement_tick_label, series_color, spectrum_tick,
+    AnalysisGraph, ChartKind, ChartSetting, ChartSettings, ChartSource, MeasurementAxes,
+    MeasurementPlot, Operation, SpectrumPlot, SpectrumSettings, Statistics, TimeSeriesPresentation,
+    TrailBand, channel_color, measurement_grid, measurement_tick_label, series_color,
+    spectrum_tick,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{
@@ -788,6 +789,9 @@ impl ViewPanel {
     /// Whether this time-series or X–Y chart opts into history in an inactive open tab.
     ///
     /// The workspace must still exclude explicitly hidden and closed panels.
+    pub fn record_hidden(&self) -> bool {
+        matches!(&self.state, ViewState::TimeSeries {panel,..} if panel.presentation.record_hidden)
+    }
     pub fn background_history_enabled(&self) -> bool {
         matches!(&self.state, ViewState::TimeSeries { panel, .. } if panel.background_history_enabled())
     }

@@ -23,6 +23,8 @@ pub struct Config {
     pub(crate) view_document: Option<pipewireao_gui::operator_view::OperatorViewDocument>,
     /// Expose RTC and RTC-dependent management operations after per-client verification.
     pub allow_rtc_controls: bool,
+    /// Pre-observe the configured scalar and vector chart sources.
+    pub retain_chart_history: bool,
     /// Permit explicit direct engineering opt-in on the verified graph connection.
     pub allow_engineering_controls: bool,
 }
@@ -34,6 +36,7 @@ impl Default for Config {
             view_colormaps: Vec::new(),
             view_document: None,
             allow_rtc_controls: false,
+            retain_chart_history: false,
             allow_engineering_controls: false,
         }
     }
@@ -88,6 +91,7 @@ pub struct Backend {
     selected_target: Option<Arc<crate::sessions::SessionTarget>>,
     attachment: Option<String>,
     pub(crate) observations: Arc<SharedObservations>,
+    recorder: Option<Arc<crate::observation::Recorder>>,
 }
 impl Backend {
     fn unstarted(config: Config) -> Self {
@@ -104,6 +108,7 @@ impl Backend {
             selected_target: None,
             attachment: None,
             observations,
+            recorder: None,
         }
     }
     /// Validate options and start the configured native observers and controllers.
@@ -181,6 +186,12 @@ impl Backend {
                     .ok_or("Operator configuration is missing")?,
             },
         )?);
+        if service.config.retain_chart_history
+            && let Some(doc) = &service.config.view_document
+        {
+            service.recorder =
+                crate::observation::Recorder::start(service.observations.clone(), doc)?;
+        }
         Ok(Arc::new(service))
     }
     /// Resolve an attachment admitted by this backend's session selection handler.

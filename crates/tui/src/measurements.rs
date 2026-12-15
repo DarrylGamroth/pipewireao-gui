@@ -79,7 +79,7 @@ impl Measurements {
         self.panels.len()
     }
 
-    fn chart(&self, index: usize) -> &ViewPanel {
+    pub(crate) fn chart(&self, index: usize) -> &ViewPanel {
         let (view, copy) = self.panels[index];
         self.views[view].chart(copy).expect("registered chart")
     }
@@ -233,7 +233,7 @@ impl Measurements {
     pub fn set_open(&mut self, index: usize, visible: bool) {
         if let Some(open) = self.open.get_mut(index) {
             *open = visible;
-            if !visible && !self.observing.contains(&index) {
+            if !visible && !self.observing.contains(&index) && !self.chart(index).record_hidden() {
                 self.chart_mut(index).hide(&mut Vec::new());
             }
         }
@@ -312,7 +312,10 @@ impl Measurements {
 
     pub fn observed_plots(&self, mut active: Vec<usize>) -> Vec<usize> {
         for (index, &open) in self.open.iter().enumerate() {
-            if open && self.chart(index).background_history_enabled() && !active.contains(&index) {
+            if (self.chart(index).record_hidden()
+                || (open && self.chart(index).background_history_enabled()))
+                && !active.contains(&index)
+            {
                 active.push(index);
             }
         }
@@ -395,7 +398,41 @@ impl Measurements {
         let block = style.block(&title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        if let Some(spectrum) = view.spectrum_plot() {
+        if let Some(rows) = view.analysis_rows() {
+            use pipewireao_gui::view_panel::Statistics;
+            use ratatui::widgets::{Row, Table};
+            let [summary, body] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+            let status = view.measurement_status();
+            frame.render_widget(
+                Line::raw(format!(
+                    "{status} · {}",
+                    view.history_coverage().unwrap_or_default()
+                )),
+                summary,
+            );
+            if inner.width < 100 {
+                let lines = rows.iter().flat_map(|r| {
+                    std::iter::once(Row::new([r.channel.clone(), String::new()])).chain(
+                        (1..8)
+                            .map(move |i| Row::new([Statistics::HEADERS[i].to_owned(), r.cell(i)])),
+                    )
+                });
+                frame.render_widget(
+                    Table::new(lines, [Constraint::Fill(1), Constraint::Length(14)]),
+                    body,
+                );
+            } else {
+                let lines = rows.iter().map(|r| Row::new((0..8).map(|i| r.cell(i))));
+                let mut widths = [Constraint::Length(12); 8];
+                widths[0] = Constraint::Fill(1);
+                widths[1] = Constraint::Length(6);
+                frame.render_widget(
+                    Table::new(lines, widths).header(Row::new(Statistics::HEADERS)),
+                    body,
+                );
+            }
+        } else if let Some(spectrum) = view.spectrum_plot() {
             draw_spectrum(frame, inner, spectrum);
         } else if let Some(plot) = view.measurement_plot() {
             draw_plot(frame, inner, &plot);
@@ -544,6 +581,20 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             } => markers.push(((v[*x], v[*y]), Color::White)),
         }
     }
+    let gaps = plot.gaps();
+    let series = if !gaps.is_empty() && matches!(plot.axes, MeasurementAxes::Time { .. }) {
+        let mut parts = Vec::new();
+        for (name, color, points) in series {
+            let mut start = 0;
+            for end in gaps.iter().copied().chain([points.len()]) {
+                parts.push((name, color, points[start..end].to_vec()));
+                start = end;
+            }
+        }
+        parts
+    } else {
+        series
+    };
     let factors = display_units.map(|unit| unit.factor());
     draw_chart(
         frame,
@@ -667,7 +718,7 @@ fn draw_chart(frame: &mut Frame<'_>, content: Rect, data: ChartData<'_>) {
         .map(|(_, colour, points)| {
             Dataset::default()
                 .marker(Marker::Braille)
-                .graph_type(if scatter {
+                .graph_type(if scatter || points.len() == 1 {
                     GraphType::Scatter
                 } else {
                     GraphType::Line

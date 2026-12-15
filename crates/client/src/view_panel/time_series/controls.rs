@@ -17,6 +17,7 @@ pub enum ChartSetting {
     TimeWindow,
     Persistence,
     Background,
+    RecordHidden,
     Pause,
     RetainedFrames,
     Clear,
@@ -24,10 +25,11 @@ pub enum ChartSetting {
 
 impl ChartSetting {
     pub const PLOT_RANGE: [Self; 3] = [Self::Autoscale, Self::CenterOnZero, Self::EqualAxes];
-    const HISTORY: [Self; 6] = [
+    const HISTORY: [Self; 7] = [
         Self::TimeWindow,
         Self::Persistence,
         Self::Background,
+        Self::RecordHidden,
         Self::Pause,
         Self::RetainedFrames,
         Self::Clear,
@@ -51,6 +53,7 @@ impl ChartSetting {
             }
             Self::Persistence => "Persistence (%)",
             Self::TimeWindow => "Time window (s)",
+            Self::RecordHidden => "Record when hidden",
             Self::Background => "Keep history in background",
             Self::Pause => "Pause history",
             Self::RetainedFrames => "Retained frames",
@@ -307,6 +310,10 @@ impl ChartSettings<'_> {
             return Err("Enter a time window between 0.001 and 86400 seconds");
         }
         self.panel.presentation.time_window_seconds = seconds;
+        let capacity = self.panel.capacity(self.spec);
+        self.panel
+            .history
+            .drain(..self.panel.history.len().saturating_sub(capacity));
         self.panel.reset_plot = true;
         Ok(())
     }
@@ -315,6 +322,7 @@ impl ChartSettings<'_> {
         Some(match field {
             ChartSetting::Autoscale => self.range().is_none(),
             ChartSetting::EqualAxes => self.equal_axes(),
+            ChartSetting::RecordHidden => self.presentation().record_hidden,
             ChartSetting::Background => self.presentation().background_history,
             ChartSetting::Pause if self.spec.is_spectrum() => self.panel.frozen_spectrum.is_some(),
             ChartSetting::Pause => self.panel.paused,
@@ -330,6 +338,7 @@ impl ChartSettings<'_> {
             ChartSetting::Autoscale => self.set_autoscale(self.range().is_some()),
             ChartSetting::CenterOnZero => self.panel.center_xy_on_zero(self.spec),
             ChartSetting::EqualAxes => self.set_equal_axes(!self.equal_axes()),
+            ChartSetting::RecordHidden => self.panel.presentation.record_hidden ^= true,
             ChartSetting::Background => self.panel.presentation.background_history ^= true,
             ChartSetting::Pause if self.spec.is_spectrum() => self.panel.toggle_spectrum_freeze(),
             ChartSetting::Pause => self.panel.paused ^= true,
@@ -339,7 +348,7 @@ impl ChartSettings<'_> {
     }
 
     pub fn retained_frames(&self) -> (usize, usize) {
-        (self.panel.history.len(), self.spec.history_capacity)
+        (self.panel.history.len(), self.panel.capacity(self.spec))
     }
 
     pub fn metadata_rows(&self) -> Vec<(&'static str, String)> {

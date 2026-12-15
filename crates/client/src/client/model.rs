@@ -417,6 +417,9 @@ impl ClientModel {
             .video_frames
             .retain(|source, _| current_sources.contains(source));
         self.snapshot
+            .history
+            .retain(|source, _| current_sources.contains(source));
+        self.snapshot
             .ndarray_frames
             .retain(|source, _| current_sources.contains(source));
         self.snapshot
@@ -705,7 +708,22 @@ impl ClientModel {
                 for selection in &matched {
                     match (selection.optical_classification, selection.trigger_state) {
                         (None, None) => {
-                            self.snapshot.ndarray_frames.insert(source, frame.clone());
+                            let rings = &mut self.snapshot.history;
+                            if super::ObservationHistory::eligible(&frame) {
+                                if rings.len() < 16 || rings.contains_key(&source) {
+                                    std::sync::Arc::make_mut(rings.entry(source).or_default())
+                                        .push(&frame);
+                                }
+                            } else {
+                                rings.remove(&source);
+                            }
+                            let mut live = frame.clone();
+                            if !live.bytes.backfill.is_empty() {
+                                live.bytes = std::sync::Arc::new(super::SampleBytes::new(
+                                    frame.bytes.to_vec(),
+                                ));
+                            }
+                            self.snapshot.ndarray_frames.insert(source, live);
                         }
                         (None, Some(trigger)) => {
                             self.snapshot
@@ -764,6 +782,7 @@ impl ClientModel {
                 match (selection.optical_classification, selection.trigger_state) {
                     (None, None) => {
                         self.ndarray_raw_epochs.remove(&source);
+                        self.snapshot.history.remove(&source);
                         self.snapshot.ndarray_frames.remove(&source);
                         self.snapshot.ndarray_observation_groups.retain(|_, group| {
                             !group.frames.iter().any(|frame| frame.source == source)
@@ -818,6 +837,7 @@ impl ClientModel {
             }
             ObservationKind::NdArray => {
                 self.ndarray_raw_epochs.remove(&source);
+                self.snapshot.history.remove(&source);
                 self.snapshot.ndarray_frames.remove(&source);
                 self.snapshot
                     .ndarray_pair_frames
@@ -1126,6 +1146,7 @@ impl ClientModel {
         self.snapshot.video_frames.clear();
         self.sample_revisions.clear();
         self.ndarray_raw_epochs.clear();
+        self.snapshot.history.clear();
         self.snapshot.ndarray_frames.clear();
         self.snapshot.ndarray_pair_frames.clear();
         self.snapshot.ndarray_optical_frames.clear();

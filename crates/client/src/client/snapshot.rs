@@ -37,6 +37,7 @@ pub struct ClientSnapshot {
         BTreeMap<(NodeIdentity, crate::operator_view::OpticalClassification), NdArrayFrameSnapshot>,
     pub(crate) ndarray_trigger_frames:
         BTreeMap<(NodeIdentity, crate::operator_view::TriggerState), NdArrayFrameSnapshot>,
+    pub(crate) history: BTreeMap<NodeIdentity, std::sync::Arc<super::ObservationHistory>>,
     pub(crate) ndarray_frames: BTreeMap<NodeIdentity, NdArrayFrameSnapshot>,
     pub(crate) ndarray_observation_groups: BTreeMap<String, NdArrayObservationGroup>,
     pub(crate) ndarray_observation_group_views: BTreeSet<String>,
@@ -60,6 +61,7 @@ impl Default for ClientSnapshot {
             retired_source_commands: Vec::new(),
             diagnostic: None,
             video_frames: BTreeMap::new(),
+            history: BTreeMap::new(),
             ndarray_frames: BTreeMap::new(),
             ndarray_pair_frames: BTreeMap::new(),
             ndarray_optical_frames: BTreeMap::new(),

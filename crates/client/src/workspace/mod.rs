@@ -440,9 +440,11 @@ pub fn update_chart_histories(
         }
         for i in 0..=view.copy_count() {
             let tab = instance_tab(view.id(), i);
-            if tiles.admits(&tab)
-                && let Some(chart) = view.chart_mut(i)
-                && ((display_active && tiles.displayed(&tab)) || chart.background_history_enabled())
+            if let Some(chart) = view.chart_mut(i)
+                && (chart.record_hidden()
+                    || (tiles.admits(&tab)
+                        && ((display_active && tiles.displayed(&tab))
+                            || chart.background_history_enabled())))
             {
                 chart.update_time_series(snapshot);
             }
@@ -450,7 +452,7 @@ pub fn update_chart_histories(
     }
 }
 
-/// Retain streams only for displays painted this frame or opted-in open charts.
+/// Retain streams for open displays painted this frame and opted-in recording charts.
 pub fn release_undisplayed_observations(
     open: impl Fn(&PanelTab) -> bool,
     displayed: &HashSet<PanelTab>,
@@ -459,16 +461,17 @@ pub fn release_undisplayed_observations(
     intents: &mut Vec<ClientIntent>,
 ) {
     let mut observing = displayed.clone();
+    observing.retain(&open);
     for view in views.iter_mut() {
         if view.copy_count() > 0 && view.chart(0).is_some() {
             for i in 0..=view.copy_count() {
                 let tab = instance_tab(view.id(), i);
-                if !displayed.contains(&tab)
+                if !observing.contains(&tab)
                     && let Some(chart) = view.chart_mut(i)
                 {
-                    if !open(&tab) {
+                    if !open(&tab) && !chart.record_hidden() {
                         chart.hide(&mut Vec::new());
-                    } else if chart.background_history_enabled() {
+                    } else if chart.record_hidden() || chart.background_history_enabled() {
                         chart.update_time_series(snapshot);
                         observing.insert(tab);
                     } else {
@@ -479,7 +482,9 @@ pub fn release_undisplayed_observations(
             continue;
         }
         let tab = PanelTab::View(view.id().to_owned());
-        if open(&tab) && !displayed.contains(&tab) && view.background_history_enabled() {
+        if !observing.contains(&tab)
+            && (view.record_hidden() || (open(&tab) && view.background_history_enabled()))
+        {
             view.update_time_series(snapshot);
             view.request_primary_observations(intents);
             observing.insert(tab);
@@ -487,7 +492,7 @@ pub fn release_undisplayed_observations(
     }
     release_observations(
         &open,
-        |tab| open(tab) && observing.contains(tab),
+        |tab| observing.contains(tab),
         snapshot,
         views,
         intents,

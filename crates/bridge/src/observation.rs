@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod recorder;
+pub(crate) use recorder::Recorder;
 #[cfg(test)]
 use std::thread::{self, JoinHandle};
 
@@ -101,6 +103,7 @@ impl SourceWorker {
 
 #[derive(Default)]
 struct EntryState {
+    history: pipewireao_gui::client::ObservationHistory,
     periods: BTreeMap<u64, Duration>,
     selections: BTreeMap<u64, NdArraySelection>,
     selected: BTreeMap<NdArraySelection, Arc<SampleSnapshot>>,
@@ -121,6 +124,7 @@ impl Entry {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // Never retain a frame after its source or observation was invalidated.
         state.latest = None;
+        state.history = Default::default();
         state.selected.clear();
         state.error.get_or_insert(error);
         drop(state);
@@ -457,6 +461,14 @@ impl Observation {
         self.entry.changed.notify_one();
         Ok(())
     }
+    pub(crate) fn history(
+        &self,
+        frame: &pipewireao_gui::client::NdArrayFrameSnapshot,
+        after: Option<u64>,
+    ) -> Vec<u8> {
+        let state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.history.before(frame, after)
+    }
     pub(super) fn poll(&self) -> Result<Option<Arc<SampleSnapshot>>, String> {
         let state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(error) = &state.error {
@@ -765,6 +777,9 @@ impl SourceObservation {
                             .any(|current| current == selection)
                     {
                         if selection.is_raw() {
+                            if let SampleSnapshot::NdArray(frame) = shared.as_ref() {
+                                state.history.push(frame);
+                            }
                             state.latest = Some(shared);
                         } else {
                             state.selected.insert(*selection, shared);

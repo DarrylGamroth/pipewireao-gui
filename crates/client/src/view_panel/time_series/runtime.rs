@@ -19,17 +19,20 @@ pub enum ChartKind {
     Time,
     /// Plot two channels against each other.
     Xy,
+    /// Dockable statistics of the selected channels.
+    Analysis,
 }
 
 impl ChartKind {
     /// Picker order shared across clients.
-    pub const ALL: [Self; 2] = [Self::Time, Self::Xy];
+    pub const ALL: [Self; 3] = [Self::Time, Self::Xy, Self::Analysis];
 
     /// Short title for a chart type.
     pub fn label(self) -> &'static str {
         match self {
             Self::Time => "Time series",
             Self::Xy => "X–Y",
+            Self::Analysis => "Analysis",
         }
     }
 }
@@ -98,7 +101,11 @@ impl ChartSource {
             if p.kind != kind {
                 return Err("Chart geometry changed");
             }
-            panel.presentation.preset_schema = Some(p.schema.clone());
+            panel.presentation.preset_schema = (!p.schema.is_empty()).then(|| p.schema.clone());
+            panel.presentation.graph = p.graph;
+            panel.presentation.period = p.period;
+            panel.presentation.time_window_seconds = p.window;
+            panel.presentation.link_cursor = p.link;
             let mut settings = super::ChartSettings { panel, spec };
             settings
                 .rename(&p.label)
@@ -125,6 +132,10 @@ impl ChartSource {
 
 #[derive(Clone, Debug)]
 struct Preset {
+    link: bool,
+    graph: super::AnalysisGraph,
+    period: Option<f64>,
+    window: f64,
     label: String,
     kind: ChartKind,
     channels: Vec<crate::operator_view::TimeSeriesChannel>,
@@ -169,6 +180,10 @@ impl ChartSource {
                 channels,
                 units: units.into(),
                 schema: schema.into(),
+                link: false,
+                graph: Default::default(),
+                period: None,
+                window: 10.,
             }),
             companion: None,
         })
@@ -191,6 +206,70 @@ impl ChartSource {
         } else {
             Ok(vec![first])
         }
+    }
+
+    /// Connect a second output to the selected source, channels and processing recipe.
+    pub fn linked(snapshot: &ClientSnapshot, view: &ViewPanel) -> Choices {
+        let ViewState::TimeSeries { panel, spec } = &view.state else {
+            return vec![];
+        };
+        if spec.is_spectrum() || spec.indicator().is_some() {
+            return vec![];
+        }
+        let Some(identity) = panel.source else {
+            return vec![];
+        };
+        let Some(node) = snapshot.nodes.iter().find(|n| n.identity == Some(identity)) else {
+            return vec![];
+        };
+        let source = SourceMatchCriteria::from_node(node);
+        if !input::valid_source(&source) {
+            return vec![];
+        }
+        let channels: Vec<_> = panel
+            .channels(spec)
+            .iter()
+            .zip(&panel.presentation.selected_channels)
+            .filter(|(_, show)| **show)
+            .map(|(c, _)| c.clone())
+            .collect();
+        if channels.is_empty() {
+            return vec![];
+        }
+        let period = panel.period(spec);
+        [ChartKind::Analysis, ChartKind::Time]
+            .into_iter()
+            .map(|kind| {
+                let mut label = format!("{} · {}", kind.label(), view.title());
+                while label.len() > 160 {
+                    label.pop();
+                }
+                let preset = Preset {
+                    kind,
+                    link: true,
+                    channels: channels.clone(),
+                    units: panel.units(spec).into(),
+                    label,
+                    schema: snapshot
+                        .ndarray_frame(identity)
+                        .map(|f| f.schema.clone())
+                        .unwrap_or_default(),
+                    graph: panel.presentation.graph,
+                    period,
+                    window: panel.presentation.time_window_seconds,
+                };
+                (
+                    kind,
+                    Self {
+                        source: source.clone(),
+                        identity,
+                        preset: Some(preset),
+                        companion: None,
+                    },
+                    view.title().to_owned(),
+                )
+            })
+            .collect()
     }
 
     pub fn mirror(snapshot: &ClientSnapshot, view: &ViewPanel) -> Choices {

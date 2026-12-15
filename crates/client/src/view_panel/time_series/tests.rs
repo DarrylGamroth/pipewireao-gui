@@ -158,18 +158,14 @@ fn analysis_uses_only_visible_samples_and_snaps_to_real_source_timestamps() {
     assert_eq!(c.cursor_age(), Some(1.));
     assert!(c.set_cursor(Some(2.)).is_err());
     assert!(c.set_cursor(Some(f64::NAN)).is_err());
-    let rows = c.statistics();
-    assert_eq!(rows.len(), 2);
-    for expected in [
-        "At cursor 1",
-        "mean 2.00000e0",
-        "σ 1.00000e0",
-        "RMS 2.23607e0",
-        "min 1.00000e0",
-        "max 3.00000e0",
-    ] {
-        assert!(rows[1].1.contains(expected), "{}", rows[1].1);
-    }
+    let rows = c.panel.statistics(&spec);
+    assert_eq!(rows.len(), 1);
+    let r = &rows[0];
+    assert_eq!(
+        (r.cursor, r.count, r.mean, r.sd, r.low, r.high),
+        (Some(1.), 2, 2., 1., 1., 3.)
+    );
+    assert!((r.rms - 5f64.sqrt()).abs() < 1e-12);
     let csv = c.history_csv().unwrap();
     assert!(csv.contains("\"'=input,\"\"a\"\" (nm)\""), "{csv}");
     assert!(csv.ends_with("1000000000,1,1\n2000000000,2,3\n"));
@@ -198,13 +194,14 @@ fn analysis_controls_link_clear_and_export_the_xy_window() {
         .build_ui_state(
             |ui, panel| {
                 crate::export::set_available(ui.ctx());
-                panel.analysis_settings(ui, &spec);
+                panel.inspection_toolbar(ui, &spec);
             },
             panel,
         );
     for label in [
-        "Analysis",
+        "Inspect",
         "Link cursor by source timestamp",
+        "Inspect",
         "Export window CSV…",
     ] {
         harness.get_by_label(label).click();
@@ -222,6 +219,8 @@ fn analysis_controls_link_clear_and_export_the_xy_window() {
         "{csv}"
     );
     assert_eq!(csv.lines().count(), 3);
+    harness.get_by_label("Inspect").click();
+    harness.run();
     harness.get_by_label("Clear cursor").click();
     harness.run();
     assert_eq!(
@@ -982,6 +981,7 @@ fn interaction_fixture() -> (TimeSeriesView, TimeSeriesPanel, PanelDetails) {
     let mut panel = TimeSeriesPanel::new(&spec);
     for (index, values) in [[2., 8.], [4., 6.], [7., 3.]].into_iter().enumerate() {
         panel.history.push_back(Measurement {
+            gap: false,
             timestamp_ns: index as i64 * 1_000_000_000,
             elapsed_seconds: index as f64,
             values: values.to_vec(),
@@ -1721,6 +1721,7 @@ fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
         times
             .iter()
             .map(|&elapsed_seconds| Measurement {
+                gap: false,
                 timestamp_ns: 0,
                 elapsed_seconds,
                 values: vec![],
@@ -1862,6 +1863,7 @@ fn xy_lock_uses_the_selected_sources_visible_samples_and_survives_restore() {
     // Keep an older, larger sample outside the visible time window.
     panel.history.back_mut().unwrap().values = vec![100., 200.];
     panel.history.push_back(Measurement {
+        gap: false,
         timestamp_ns: 0,
         elapsed_seconds: 30.,
         values: vec![-0.012, 0.017],
@@ -2169,6 +2171,7 @@ fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label(
     panel.presentation.selected_channels = vec![true, false];
     for (time, values) in [(0.0, [9000.0, 9000.0]), (0.01, [0.012, 9000.0])] {
         panel.history.push_back(Measurement {
+            gap: false,
             timestamp_ns: 0,
             elapsed_seconds: time,
             values: values.to_vec(),
@@ -2228,6 +2231,7 @@ fn xy_prefix_uses_fixed_override_then_autoscaled_samples() {
     axes.y_range = Some([-1.0, 1.0]);
     let mut panel = TimeSeriesPanel::new(&spec);
     panel.history.push_back(Measurement {
+        gap: false,
         timestamp_ns: 0,
         elapsed_seconds: 0.0,
         values: vec![8e-7, -8e-7],
@@ -2294,6 +2298,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
         let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
         let mut panel = TimeSeriesPanel::new(&spec);
         panel.history.push_back(Measurement {
+            gap: false,
             timestamp_ns: 0,
             elapsed_seconds: 0.,
             values: vec![1e-7, 2e-7],
@@ -2314,6 +2319,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
             }
         }
         panel.history.push_back(Measurement {
+            gap: false,
             timestamp_ns: 0,
             elapsed_seconds: 1.,
             values: vec![100., -50.],
@@ -2445,7 +2451,19 @@ fn review_poll_batch_keeps_intermediate_chart_revisions() {
     final_only.update(model.snapshot(), &spec);
     per_event.update(model.snapshot(), &spec);
     assert_eq!(per_event.history.len(), 3);
-    assert_eq!(final_only.history.len(), 1);
+    // Opening a panel after the batch replays the same source-time window.
+    assert!(
+        per_event
+            .history
+            .iter()
+            .map(|p| (p.timestamp_ns, &p.values))
+            .eq(final_only
+                .history
+                .iter()
+                .map(|p| (p.timestamp_ns, &p.values)))
+    );
+    final_only.update(model.snapshot(), &spec);
+    assert_eq!(final_only.history.len(), 3);
 }
 fn spectrum_spec() -> TimeSeriesView {
     let mut view = spec();
@@ -2831,4 +2849,246 @@ fn spectrum_egui_draws_graph_status_and_channel_peaks() {
         _ => None,
     });
     assert!(messages.eq([DATA_STALE]));
+}
+
+#[test]
+fn sliding_operations_use_population_rms_and_restart_after_a_gap() {
+    use transform::Pipeline;
+    let mut stage = Pipeline::default();
+    let graph = AnalysisGraph {
+        stages: [Operation::Absolute, Operation::Rms],
+        window: 2,
+    };
+    assert_eq!(
+        graph.description(),
+        "Absolute value → Moving RMS · 2 samples"
+    );
+    for (x, expected) in [(-1., 1.), (3., 5f64.sqrt()), (-5., 17f64.sqrt())] {
+        let mut pair = [x, 0.];
+        stage.apply(graph, &mut pair).unwrap();
+        assert!((pair[0] - expected).abs() < 1e-6, "{pair:?}");
+        assert_eq!(pair[1], 0.);
+    }
+    stage.reset();
+    let mut values = [-2., 4.];
+    stage.apply(graph, &mut values).unwrap();
+    assert_eq!(values, [2., 4.]);
+    assert!(stage.apply(graph, &mut [f64::MAX, 1.]).is_err());
+    let mut pipeline = Pipeline::default();
+    for (x, y) in [(1., 0.), (3., 0.5), (7., 1.5)] {
+        let mut v = [x];
+        pipeline
+            .apply(
+                AnalysisGraph {
+                    stages: [Operation::Demean, Operation::Mean],
+                    window: 2,
+                },
+                &mut v,
+            )
+            .unwrap();
+        assert_eq!(v, [y]);
+    }
+}
+
+#[test]
+fn replay_prefix_is_ordered_bounded_and_only_admitted_to_the_matching_chart() {
+    use crate::client::ObservationHistory;
+    let mut host = ObservationHistory::default();
+    let mut live = frame(5, 5, 5_000_000_000);
+    for seq in [1, 2, 4, 5, 5] {
+        host.push(&frame(seq, seq, seq as i64 * 1_000_000_000));
+    }
+    let prefix = host.before(&live, None);
+    assert_eq!(prefix.len(), 3 * (17 + 8));
+    assert_eq!(host.before(&live, Some(2)), prefix[2 * 25..]);
+    let mut wrong = frame(5, 5, 6);
+    assert!(host.before(&wrong, None).is_empty());
+    wrong.source = NodeIdentity::new(ConnectionGeneration(2), 1);
+    assert!(host.before(&wrong, None).is_empty());
+    assert!(ObservationHistory::attach(&mut live, vec![0; 24]).is_err());
+    let mut malformed = prefix.clone();
+    malformed[16] = 2;
+    assert!(ObservationHistory::attach(&mut live, malformed).is_err());
+    assert!(
+        ObservationHistory::attach(&mut live, [prefix.clone(), prefix.clone()].concat()).is_err()
+    );
+    ObservationHistory::attach(&mut live, prefix).unwrap();
+    let mut local = ObservationHistory::default();
+    local.push(&live);
+    local.push(&live);
+    let mut snap = snapshot(live.clone());
+    snap.history.insert(live.source, Arc::new(local));
+    let mut panel = TimeSeriesPanel::new(&spec());
+    panel.update(&snap, &spec());
+    panel.update(&snap, &spec());
+    assert_eq!(
+        panel
+            .history
+            .iter()
+            .map(|m| m.timestamp_ns / 1_000_000_000)
+            .collect::<Vec<_>>(),
+        [2, 4, 5]
+    );
+    let config = spec();
+    let plot = panel.measurement_plot(&config).unwrap();
+    assert_eq!(plot.gaps(), [1]);
+    assert!(
+        plot.trail_bands()
+            .iter()
+            .all(|b| !(b.samples.contains(&0) && b.samples.contains(&1)))
+    );
+    assert!(
+        (ChartSettings {
+            panel: &mut panel,
+            spec: &spec()
+        })
+        .coverage()
+        .contains("1 gap")
+    );
+    host.push(&frame(6, 0, 0));
+    assert!(host.before(&live, None).is_empty());
+    for n in 1..=8200 {
+        host.push(&frame(n, n, n as i64));
+    }
+    assert_eq!(host.before(&frame(8200, 8200, 8200), None).len(), 8191 * 25);
+    let mut image = frame(1, 1, 1);
+    image.rows = 3;
+    image.columns = 4;
+    assert!(!ObservationHistory::eligible(&image));
+    host.push(&image);
+    assert!(host.before(&frame(8200, 8200, 8200), None).is_empty());
+}
+
+#[test]
+fn pause_and_acquisition_change_cannot_join_unrelated_filter_windows() {
+    let mut spec = spec();
+    spec.history_capacity = 2048;
+    spec.sample_period_seconds = Some(0.002);
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.presentation.time_window_seconds = 10.;
+    assert_eq!(panel.capacity(&spec), 5001);
+    panel.presentation.graph = AnalysisGraph {
+        stages: [Operation::Mean, Operation::Identity],
+        window: 2,
+    };
+    for n in 1..=4 {
+        let mut f = frame(n, n, n as i64);
+        f.bytes = Arc::new(SampleBytes::new(
+            [n as f32, 2.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ));
+        f.acquisition = Some(crate::client::SampleAcquisition {
+            domain: [0; 16],
+            generation: u64::from(n == 4),
+            sequence: n,
+        });
+        panel.paused = n == 2;
+        panel.update(&snapshot(f), &spec);
+        if n == 3 {
+            assert_eq!(panel.measurement_plot(&spec).unwrap().gaps(), [1]);
+            assert_eq!(panel.history.back().unwrap().values[0], 3.);
+        }
+    }
+    assert_eq!(panel.history.len(), 1);
+    assert_eq!(panel.history[0].values[0], 4.);
+}
+
+#[test]
+fn linked_statistics_take_the_visible_signal_recipe_and_restore_without_samples() {
+    let snap = snapshot(frame(1, 1, 1));
+    let mut parent = ViewPanel::new(OperatorViewSpec::TimeSeries(spec()));
+    let mut chart = parent.chart_settings().unwrap();
+    chart.toggle_channel(1);
+    let graph = AnalysisGraph {
+        stages: [Operation::Absolute, Operation::Mean],
+        window: 5,
+    };
+    chart.set_graph(graph).unwrap();
+    assert!(
+        chart
+            .set_graph(AnalysisGraph { window: 1, ..graph })
+            .is_err()
+    );
+    parent.update(&snap);
+    let (kind, source, _) = ChartSource::linked(&snap, &parent).remove(0);
+    assert_eq!(kind, ChartKind::Analysis);
+    let mut output = source.create(kind, &snap, |_| false).unwrap();
+    output.update(&snap);
+    let rows = output.analysis_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].mean, 1.25);
+    assert_eq!(rows[0].cell(1), "1");
+    assert!(rows[0].cell(0).contains("Input"));
+    let mut display = output.time_series().presentation.clone();
+    assert_eq!(display.graph, graph);
+    assert!(display.link_cursor);
+    display.record_hidden = true;
+    let saved = serde_json::to_string(&display).unwrap();
+    let restored =
+        ViewPanel::restore_runtime_chart(output.id(), &serde_json::from_str(&saved).unwrap())
+            .unwrap();
+    assert!(restored.analysis_rows().is_none());
+    assert!(restored.record_hidden());
+    display.graph.window = 257;
+    assert!(ViewPanel::restore_runtime_chart(output.id(), &display).is_none());
+}
+
+#[test]
+fn analysis_table_shows_untruncated_measurements_in_narrow_and_wide_panels() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let spec = spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(frame(1, 1, 100)), &spec);
+    for (width, header) in [(610., "Metric"), (1150., "Channel")] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, 360.))
+            .build_ui(|ui| {
+                panel.draw_statistics(ui, &spec, ui.scope_id());
+            });
+        harness.run();
+        harness.get_by_label(header);
+        harness.get_by_label("Input (nm)");
+        harness.get_by_label("Output (nm)");
+        harness.get_by_label("Mean");
+        assert!(harness.query_all_by_label("1.25000e0").count() >= 3);
+        assert!(harness.query_all_by_label("5.00000e-1").count() >= 3);
+    }
+}
+
+#[test]
+fn changing_the_processing_preset_rebuilds_the_egui_output() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let spec = spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(frame(1, 1, 100)), &spec);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(420., 400.))
+        .build_ui_state(
+            |ui, panel: &mut TimeSeriesPanel| panel.transform_settings(ui, &spec),
+            panel,
+        );
+    if harness
+        .query_by_role_and_label(egui::Role::ComboBox, "Preset")
+        .is_none()
+    {
+        harness.get_by_label("Signal processing").click();
+        harness.run();
+    }
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "Preset")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label("Residual RMS").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().presentation.graph.stages,
+        [Operation::Demean, Operation::Rms]
+    );
+    assert!(harness.state().history.is_empty());
+    harness
+        .state_mut()
+        .update(&snapshot(frame(1, 1, 100)), &spec);
+    assert_eq!(harness.state().history.front().unwrap().values, [0., 0.]);
 }

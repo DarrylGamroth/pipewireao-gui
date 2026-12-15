@@ -227,6 +227,8 @@ struct Stream {
     subscription: Subscription,
     rate_request: Option<PendingReply>,
     assembler: Assembler,
+    history: bool,
+    prefix: Option<(u64, Vec<u8>)>,
     retry_delay: std::time::Duration,
 }
 
@@ -1003,13 +1005,15 @@ impl BrowserAdapter {
             source,
             kind,
             observations,
-            port,
+            port: port.clone(),
             selection,
             subscription: Subscription::AwaitingRegistry {
                 deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
             },
             rate_request: None,
             assembler: Assembler::for_profile(self.full_profile),
+            history: kind == ObservationKind::NdArray && selection.is_raw() && port.is_none(),
+            prefix: None,
             retry_delay,
         });
         self.configure_groups();
@@ -1119,6 +1123,25 @@ impl BrowserAdapter {
                     }
                     stream.rate_request = None;
                 }
+                Kind::History => {
+                    if !stream.history || !matches!(stream.subscription, Subscription::Acknowledged)
+                    {
+                        return Err("Unrequested history".into());
+                    }
+                    let Value::Bytes(data) = bridge_pod::decode(payload)? else {
+                        return Err("Invalid history payload".into());
+                    };
+                    let (id, bytes) = stream
+                        .prefix
+                        .get_or_insert_with(|| (header.request_id, vec![]));
+                    if *id != header.request_id
+                        || data.is_empty()
+                        || bytes.len() + data.len() > 8 * 1024 * 1024
+                    {
+                        return Err("Invalid history delivery".into());
+                    }
+                    bytes.extend(data);
+                }
                 Kind::Sample => {
                     if !matches!(stream.subscription, Subscription::Acknowledged) {
                         return Err("sample arrived before Subscribe acknowledgement".into());
@@ -1139,6 +1162,15 @@ impl BrowserAdapter {
                             && !stream.selection.matches_frame(frame)
                         {
                             return Err("Sample does not match the requested classification".into());
+                        }
+                        if let Some((id, prefix)) = stream.prefix.take() {
+                            if id != header.request_id {
+                                return Err("History watermark mismatch".into());
+                            }
+                            let SampleSnapshot::NdArray(f) = &mut sample else {
+                                return Err("Invalid history source".into());
+                            };
+                            ObservationHistory::attach(f, prefix)?;
                         }
                         let fresh = match &sample {
                             SampleSnapshot::NdArray(frame) => self.freshness.accept(
@@ -1197,7 +1229,22 @@ impl BrowserAdapter {
                         )?;
                     }
                 }
-                Kind::Error => return Err(error_text(&bridge_pod::decode(payload)?)?),
+                Kind::Error => {
+                    let error = error_text(&bridge_pod::decode(payload)?)?;
+                    // Legacy v5 bridges reject the optional trailing flag before admission.
+                    if stream.history
+                        && error == "Invalid ndarray selection"
+                        && let Subscription::AwaitingReply(reply) = stream.subscription
+                        && reply.request == header.request_id
+                    {
+                        stream.history = false;
+                        stream.subscription = Subscription::AwaitingRegistry {
+                            deadline: reply.deadline,
+                        };
+                    } else {
+                        return Err(error);
+                    }
+                }
                 _ => return Err("unexpected message on samples socket".into()),
             }
         }
@@ -1240,6 +1287,9 @@ impl BrowserAdapter {
                 fields.push(Value::String(
                     serde_json::to_string(&stream.selection).map_err(|error| error.to_string())?,
                 ));
+            }
+            if stream.history {
+                fields.push(Value::Bool(true));
             }
             let request = stream
                 .socket

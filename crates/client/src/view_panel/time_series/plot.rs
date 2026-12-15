@@ -28,6 +28,14 @@ impl egui_plot::PlotItem for Trajectory {
         shapes: &mut Vec<egui::Shape>,
     ) {
         for band in &self.bands {
+            if band.samples.start() == band.samples.end() {
+                shapes.push(egui::Shape::circle_filled(
+                    transform.position_from_point(&self.points[*band.samples.start()]),
+                    1.5,
+                    self.color().gamma_multiply(band.strength),
+                ));
+                continue;
+            }
             let path = self.points[band.samples.clone()]
                 .iter()
                 .map(|p| transform.position_from_point(p))
@@ -191,16 +199,44 @@ impl TimeSeriesPanel {
                 for (index, channel) in channels.iter().enumerate() {
                     if selected_channels[index] {
                         let color = series_color(schema, index, channel.index);
-                        let points = self
-                            .visible_history(start)
-                            .map(|point| [point.elapsed_seconds, point.values[index]])
-                            .collect::<Vec<_>>();
-                        plot.line(
-                            egui_plot::Line::new(&channel.title, points)
+                        let mut line = Vec::new();
+                        let mut isolated = Vec::new();
+                        let mut first = true;
+                        let mut emit = |line: &mut Vec<[f64; 2]>| {
+                            if line.len() == 1 {
+                                isolated.push(line.pop().unwrap());
+                            } else if !line.is_empty() {
+                                plot.line(
+                                    egui_plot::Line::new(
+                                        if first { channel.title.as_str() } else { "" },
+                                        std::mem::take(line),
+                                    )
+                                    .id(index)
+                                    .color(color)
+                                    .allow_hover(false),
+                                );
+                                first = false;
+                            }
+                        };
+                        for point in self.visible_history(start) {
+                            if point.gap {
+                                emit(&mut line);
+                            }
+                            line.push([point.elapsed_seconds, point.values[index]]);
+                        }
+                        emit(&mut line);
+                        if !isolated.is_empty() {
+                            plot.points(
+                                egui_plot::Points::new(
+                                    if first { channel.title.as_str() } else { "" },
+                                    isolated,
+                                )
                                 .id(index)
+                                .radius(1.5)
                                 .color(color)
                                 .allow_hover(false),
-                        );
+                            );
+                        }
                         if let Some(point) = cursor.filter(|_| visible_channels[index]) {
                             plot.points(
                                 egui_plot::Points::new(

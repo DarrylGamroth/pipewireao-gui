@@ -2,12 +2,14 @@
 
 mod adapter;
 mod graph;
+mod history;
 mod model;
 mod ndarray_channels;
 mod observation;
 mod port_observation;
 mod property;
 mod sample;
+pub use history::ObservationHistory;
 mod snapshot;
 
 /// Default GUI observer cadence; independent of the scientific sample rate.

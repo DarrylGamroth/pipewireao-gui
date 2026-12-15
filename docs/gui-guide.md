@@ -129,7 +129,7 @@ then Enter to edit or apply a setting.
 
 To plot another measurement, connect to PipeWire and choose **Add** (`+`)
 in Workspace. In the TUI, press `F2` and then `+`. Both clients list
-**Time series** and **X–Y** choices for each compatible live source.
+**Time series**, **X–Y** and **Analysis** choices for each compatible live source.
 Type part of the node or media name to filter the list.
 
 Select an actuator or a subaperture before opening **Add** to see
@@ -159,13 +159,42 @@ indices. The source must provide enough elements for the selected axes.
 
 Choosing a chart from **Add** gives it an independent source and history. Use
 **Another view** on a configured chart to share its source. Save Workspace
-to retain chart definitions, display settings and layout locally. Samples
-start fresh on reconnect. Use **−** or the TUI Delete key on a runtime
-chart to remove it. These actions leave the instrument configuration and
-RTC controls unchanged.
+to retain chart definitions, display settings and layout locally. On reconnect
+a chart can recover only the samples still available from its host. Use
+**−** or the TUI Delete key on a runtime chart to remove it. These actions
+leave the instrument configuration and RTC controls unchanged.
 
-Open **Settings → Analysis** for the sample count, mean, population standard
-deviation, RMS and extrema of each visible channel over the retained window.
+### Connect an analysis panel
+
+Select a live chart and choose its **Analysis** entry in Workspace → Add.
+The new panel follows the same live source and starts with the enabled
+channels, time window and processing settings of the selected chart. Choose
+the matching **Time series** entry to plot the processed channels. You
+can also start from any compatible live array in Add. Each output keeps its
+own settings. Editing the original later leaves existing outputs unchanged.
+
+For example, select **Wavefront RMS**, add its Analysis panel and keep both
+open. The table shows the observed count, mean, population standard
+deviation σ, RMS, minimum and maximum over the visible interval. In a narrow
+GUI panel the metrics run down the left. A narrow terminal lists each
+channel vertically. All values use the channel
+units. Statistics count actual samples equally, even across missing intervals.
+
+In **Settings → Signal processing**, choose **Raw**, **Smoothed**, **Mean
+absolute value** or **Residual RMS**, or select two successive operations.
+Each stage processes each channel separately. Moving operations use the
+latest 2–256 observed samples, including the current one. During startup
+they use the samples available. **Residual RMS** subtracts the moving mean
+then takes the moving RMS of those residuals. It differs from σ computed
+over the entire displayed window. Changing the operations rebuilds the
+output from available history. Save Workspace to reuse the settings.
+
+Moving statistics use the portable FilterGraph algorithms with Float32
+inputs in the desktop GUI, browser and TUI. The table uses Float64
+accumulation. This processing runs locally and has no control path to the
+RTC. For full-rate spectra use the separately published analysis products.
+
+Open **Inspect** above the GUI plot or table, or in the TUI settings.
 Set **Seconds before latest** to inspect the nearest sample. Enable **Link
 cursor by source timestamp** on the charts you want to compare. Choose
 sources that use the same clock. The GUI also shares the time under the
@@ -192,9 +221,26 @@ and press Enter or click the row to apply. Page Up and Page Down move by
 a page. Home and End jump to the first and last match. Esc or a click
 outside the list cancels the selection.
 
-Keep history in background continues collecting for open charts off screen.
-The time window sets the maximum span. Time-series axes fit the samples
-still retained within it.
+**Keep history in background** continues collecting for open charts off
+screen. **Record when hidden** also keeps a chart collecting when its
+Workspace box is unchecked. Both are off by default. **Pause history** holds
+the display. A pause, flagged discontinuity or missing sequence breaks
+the trace and resets moving operations. A source clock regression or
+new acquisition epoch starts a new history.
+
+The history readout shows the observed span, requested span and number of
+gaps. The span includes gaps. With the usual 2,048-frame setting the chart
+sizes its buffer to the window and model period, up to 65,536 frames, or
+uses 8,192 frames when the period is unknown. Other configured limits are
+preserved. For example, a ten-second window at 500 Hz needs 5,001 samples
+including both endpoints.
+
+A new panel can use recent scalar or small vector samples already observed
+by this client. A browser can also receive history retained by its bridge.
+Use the [bridge recorder](BRIDGE_IMPLEMENTATION.md#chart-history) to start
+collecting configured chart sources before a browser joins. A fresh native
+process starts collecting on first demand. No buffer can reconstruct
+unobserved samples.
 
 X–Y plots mark the latest sample in red. The blue trail fades with sample
 age across the retained time window. The GUI uses transparency and the TUI
@@ -205,8 +251,8 @@ Pausing history freezes the trail. Shorten **Time window**
 to focus on more recent motion. Turning off **Autoscale** uses the fixed
 limits for the selected source and axis pair, if available. Otherwise it fits
 the visible samples, or waits for the first sample if the history is empty.
-You can also enter limits before a sample arrives. Hiding a plot releases its
-subscription, and revealing it or reconnecting starts a fresh history.
+You can also enter limits before a sample arrives. Hiding a plot releases
+its demand unless **Record when hidden** is enabled.
 
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For a Shack–Hartmann sensor with native products, start on **Detector** and

@@ -312,6 +312,10 @@ impl App {
         let snapshot = self.graph.snapshot();
         let target = self.view_target();
         let presets = match target {
+            Some(Panel::Chart(i)) => pipewireao_gui::view_panel::ChartSource::linked(
+                snapshot,
+                self.measurements.chart(i),
+            ),
             Some(Panel::Mirror(i)) => self.mirrors.chart_presets(i, snapshot),
             Some(Panel::Wfs(i)) => self.wfs.chart_presets(i, snapshot),
             _ => vec![],

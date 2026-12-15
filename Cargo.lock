@@ -1578,6 +1578,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filtergraph-algorithms"
+version = "0.3.4"
+source = "git+https://github.com/DarrylGamroth/filtergraph-rs.git?rev=f5a7f6d74fa06397ed62d8e23e6321d009c723dd#f5a7f6d74fa06397ed62d8e23e6321d009c723dd"
+dependencies = [
+ "half",
+ "num-traits",
+ "serde",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3616,6 +3626,7 @@ dependencies = [
  "egui_table",
  "egui_tiles",
  "elk-layout",
+ "filtergraph-algorithms",
  "fitsio",
  "fitsio-pure",
  "js-sys",

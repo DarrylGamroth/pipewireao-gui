@@ -287,6 +287,7 @@ impl ObservationSession {
             request: request.clone(),
             observation,
             revision: None,
+            history: None,
             next_delivery: Instant::now(),
             credit: lease,
             retired: false,
@@ -473,11 +474,20 @@ pub struct SampleSubscription {
     request: SubscriptionRequest,
     observation: Observation,
     revision: Option<u64>,
+    pub(crate) history: Option<Option<u64>>,
     next_delivery: Instant,
     credit: CreditLease,
     retired: bool,
 }
 impl SampleSubscription {
+    pub(crate) fn history_prefix(&mut self, sample: &SampleSnapshot) -> Vec<u8> {
+        let (Some(after), SampleSnapshot::NdArray(frame)) = (&mut self.history, sample) else {
+            return vec![];
+        };
+        let bytes = self.observation.history(frame, *after);
+        *after = frame.header.map(|h| h.sequence);
+        bytes
+    }
     /// Deliver the latest new revision when due and credit is free.
     /// Identity, route, native failure, and deadline checks continue while credit
     /// is occupied. Missed intermediate samples are discarded without pacing a source.
@@ -958,6 +968,7 @@ mod tests {
             request: request(),
             observation,
             revision: None,
+            history: None,
             next_delivery: Instant::now(),
             credit: CreditLease::reserve(&session.credit).unwrap(),
             retired: false,
@@ -1022,6 +1033,7 @@ mod tests {
                 request: request(),
                 observation,
                 revision: None,
+                history: None,
                 next_delivery: Instant::now(),
                 credit,
                 retired: false,

@@ -40,7 +40,14 @@ fn add_menu(
                 .filter(|_| target.is_some_and(|(v, role)| v.can_add_view(role)))
                 .map(|t| t.title(views));
             let presets = target
-                .map(|(view, _)| {
+                .map(|(view, role)| {
+                    if let Some(chart) = view.chart(if let ViewRole::Instance(i) = role {
+                        i
+                    } else {
+                        0
+                    }) {
+                        return ChartSource::linked(snapshot, chart);
+                    }
                     view.wfs_readout().map_or_else(
                         || ChartSource::mirror(snapshot, view),
                         |r| ChartSource::sensor(snapshot, r, view.title()),

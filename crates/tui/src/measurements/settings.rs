@@ -2,7 +2,7 @@ use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientSnapshot, NodeIdentity, SourceMatchCriteria},
     operator_view::TimeSeriesChannel,
-    view_panel::{ChartSetting, ChartSettings, SpectrumSettings},
+    view_panel::{AnalysisGraph, ChartSetting, ChartSettings, Operation, SpectrumSettings},
 };
 use ratatui::{
     Frame,
@@ -20,7 +20,9 @@ enum Field {
     Name,
     LinkCursor,
     Cursor,
-    Statistic(usize),
+    Stage(usize),
+    Preset,
+    Window,
     Source,
     Reload,
     AxisChannel(usize),
@@ -45,7 +47,7 @@ fn read_only(label: &'static str, value: impl Into<String>) -> Row {
     Row::read_only(Field::ReadOnly(label), label, value)
 }
 
-fn sections(settings: &ChartSettings<'_>, view_id: &str, show_statistics: bool) -> Sections {
+fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     let presentation = settings.presentation();
     let name = Row::new(Field::Name, "Chart name", presentation.name.clone());
     let source = settings.configured_source();
@@ -204,7 +206,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, show_statistics: bool) 
     } else {
         sections.push(("Channels", channel_rows(settings)));
     }
-    let mut analysis = vec![
+    let analysis = vec![
         Row::toggle(
             Field::LinkCursor,
             "Link cursor by source timestamp",
@@ -220,13 +222,18 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str, show_statistics: bool) 
         ),
         Row::new(Field::ExportCsv, "CSV path", ""),
     ];
-    if show_statistics {
-        for (i, (label, value)) in settings.statistics().into_iter().enumerate() {
-            analysis.push(Row::read_only(Field::Statistic(i), label, value));
-        }
-    }
+    let graph = presentation.graph;
+    sections.push((
+        "Signal processing",
+        vec![
+            Row::new(Field::Preset, "Preset", graph.description()),
+            Row::new(Field::Stage(0), "Stage 1", graph.stages[0].label()),
+            Row::new(Field::Stage(1), "Stage 2", graph.stages[1].label()),
+            Row::new(Field::Window, "Window (samples)", graph.window.to_string()),
+        ],
+    ));
     sections.extend([
-        ("Analysis", analysis),
+        ("Inspect", analysis),
         (
             "History",
             ChartSetting::history(settings.is_xy())
@@ -283,7 +290,11 @@ fn chart_row(settings: &ChartSettings<'_>, setting: ChartSetting) -> Row {
         ),
         ChartSetting::RetainedFrames => {
             let (retained, capacity) = settings.retained_frames();
-            Row::read_only(field, label, format!("{retained} / {capacity}"))
+            Row::read_only(
+                field,
+                label,
+                format!("{retained} / {capacity} · {}", settings.coverage()),
+            )
         }
         ChartSetting::Clear | ChartSetting::CenterOnZero => Row::new(field, label, ""),
         _ => unreachable!("Only text and action settings reach this match"),
@@ -355,6 +366,8 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
 }
 
 enum Choice {
+    Stage(Operation),
+    Preset([Operation; 2]),
     Source(Option<(NodeIdentity, SourceMatchCriteria)>),
     Axis(usize),
     Named(String),
@@ -414,15 +427,18 @@ impl Settings {
         snapshot: &ClientSnapshot,
         view_id: &str,
     ) {
-        let analysis = self.0.section_open("Analysis");
-        match self.0.key(key, || sections(settings, view_id, analysis)) {
+        match self.0.key(key, || sections(settings, view_id)) {
             Some(Action::Choose(field, choice)) => {
                 if let Err(error) = apply_choice(settings, snapshot, field, choice) {
                     self.0.show_error(error);
                 }
             }
             Some(Action::Activate(row)) => match row.field {
-                Field::Source | Field::AxisChannel(_) | Field::ChannelName(_) => {
+                Field::Stage(_)
+                | Field::Preset
+                | Field::Source
+                | Field::AxisChannel(_)
+                | Field::ChannelName(_) => {
                     let entries = choices(settings, snapshot, row.field);
                     self.0.begin_choices(row, entries);
                 }
@@ -484,13 +500,8 @@ impl Settings {
         view_id: &str,
         settings: &ChartSettings<'_>,
     ) -> Rect {
-        self.0.draw(
-            frame,
-            area,
-            title,
-            sections(settings, view_id, self.0.section_open("Analysis")),
-            &self.1,
-        )
+        self.0
+            .draw(frame, area, title, sections(settings, view_id), &self.1)
     }
 }
 
@@ -501,6 +512,26 @@ fn choices(
 ) -> Vec<(Choice, String, bool)> {
     let presentation = settings.presentation();
     match field {
+        Field::Preset => AnalysisGraph::PRESETS
+            .into_iter()
+            .map(|(label, steps)| {
+                (
+                    Choice::Preset(steps),
+                    label.to_owned(),
+                    steps == presentation.graph.stages,
+                )
+            })
+            .collect(),
+        Field::Stage(i) => Operation::ALL
+            .into_iter()
+            .map(|op| {
+                (
+                    Choice::Stage(op),
+                    op.label().to_owned(),
+                    op == presentation.graph.stages[i],
+                )
+            })
+            .collect(),
         Field::Source => settings
             .selectable_sources(snapshot)
             .map(|(node, label)| {
@@ -575,6 +606,15 @@ fn apply_choice(
     choice: Choice,
 ) -> Result<(), String> {
     match (field, choice) {
+        (Field::Stage(i), Choice::Stage(op)) => {
+            let mut g = settings.presentation().graph;
+            g.stages[i] = op;
+            settings.set_graph(g)?;
+        }
+        (Field::Preset, Choice::Preset(stages)) => settings.set_graph(AnalysisGraph {
+            stages,
+            ..settings.presentation().graph
+        })?,
         (Field::Source, Choice::Source(source)) => {
             let node = source
                 .map(|(id, binding)| {
@@ -683,6 +723,10 @@ fn apply(
             .ok_or("Enter a source index between 0 and 65535")
     };
     match field {
+        Field::Window => settings.set_graph(AnalysisGraph {
+            window: index()?,
+            ..settings.presentation().graph
+        })?,
         Field::Name => settings.rename(value)?,
         Field::Cursor => settings.set_cursor(if value.is_empty() {
             None

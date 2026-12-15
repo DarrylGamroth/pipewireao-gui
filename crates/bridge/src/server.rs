@@ -73,6 +73,8 @@ pub struct Options {
     pub view_config: Option<PathBuf>,
     /// Enable RTC operations after verification and operator intent.
     pub allow_rtc_controls: bool,
+    /// Pre-observe the configured scalar and vector chart sources.
+    pub retain_chart_history: bool,
     /// Enable direct engineering access after individual operator opt-in.
     pub allow_engineering_controls: bool,
 }
@@ -88,6 +90,7 @@ impl Default for Options {
             assets: None,
             view_config: None,
             allow_rtc_controls: false,
+            retain_chart_history: false,
             allow_engineering_controls: false,
         }
     }
@@ -105,6 +108,7 @@ impl Config {
             assets,
             view_config,
             allow_rtc_controls,
+            retain_chart_history,
             allow_engineering_controls,
         } = options;
         let token = if no_auth {
@@ -135,6 +139,7 @@ impl Config {
         let mut service = ServiceConfig {
             remote,
             allow_rtc_controls,
+            retain_chart_history,
             allow_engineering_controls,
             ..ServiceConfig::default()
         };
@@ -165,6 +170,7 @@ impl Config {
                     return Ok(None);
                 }
                 "--no-auth" => options.no_auth = true,
+                "--retain-chart-history" => options.retain_chart_history = true,
                 "--allow-rtc-controls" => options.allow_rtc_controls = true,
                 "--allow-insecure-network" => options.allow_insecure_network = true,
                 _ => {

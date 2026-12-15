@@ -138,6 +138,7 @@ impl TimeSeriesPanel {
             self.runtime_title = Some(super::runtime::chart_title(&spec.id, kind, source));
         }
         self.presentation.preset_schema = None;
+        self.presentation.period = None;
         self.presentation.selected_source = selection;
         // A different source can publish different units. Never carry a fixed
         // display range onto it, or overwrite the configured source's defaults.

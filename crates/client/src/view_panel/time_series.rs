@@ -5,6 +5,9 @@ use std::{borrow::Cow, collections::VecDeque, time::Duration};
 use web_time::Instant;
 
 mod analysis;
+mod transform;
+pub use analysis::Statistics;
+pub use transform::{AnalysisGraph, Operation};
 mod channels;
 mod runtime;
 pub use runtime::{ChartKind, ChartSource};
@@ -66,6 +69,11 @@ pub struct TimeSeriesPresentation {
     #[serde(default)]
     pub link_cursor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<f64>,
+    /// Local signal processing, never submitted to a producer.
+    #[serde(default)]
+    pub graph: AnalysisGraph,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     preset_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runtime: Option<ChartKind>,
@@ -82,6 +90,9 @@ pub struct TimeSeriesPresentation {
     /// Keep collecting bounded history while this chart is an inactive open tab.
     #[serde(default)]
     pub background_history: bool,
+    /// Explicitly keep a local subscription even when unchecked in Workspace.
+    #[serde(default)]
+    pub record_hidden: bool,
     /// Explicit exploratory source; resolved uniquely across connection generations.
     #[serde(default)]
     pub selected_source: Option<SourceMatchCriteria>,
@@ -130,6 +141,7 @@ pub(super) fn binary_indicator_value(
 }
 
 struct Measurement {
+    gap: bool,
     timestamp_ns: i64,
     elapsed_seconds: f64,
     values: Vec<f64>,
@@ -185,6 +197,19 @@ fn trail_bands(history: &VecDeque<Measurement>, start: f64, persistence: u8) -> 
     let floor = f32::from(persistence) / 100.;
     let mut bands: Vec<TrailBand> = Vec::new();
     for (index, sample) in history.range(first..).enumerate().skip(1) {
+        if sample.gap {
+            if index == 1 {
+                bands.push(TrailBand {
+                    samples: 0..=0,
+                    strength: floor,
+                });
+            }
+            bands.push(TrailBand {
+                samples: index..=index,
+                strength: floor,
+            });
+            continue;
+        }
         let fraction = if span > 0. {
             ((sample.elapsed_seconds - start) / span).clamp(0., 1.)
         } else {
@@ -195,6 +220,7 @@ fn trail_bands(history: &VecDeque<Measurement>, start: f64, persistence: u8) -> 
         let strength = floor + (1. - floor) * level;
         if let Some(last) = bands.last_mut()
             && last.strength == strength
+            && *last.samples.end() == index - 1
         {
             last.samples = *last.samples.start()..=index;
         } else {
@@ -208,6 +234,16 @@ fn trail_bands(history: &VecDeque<Measurement>, start: f64, persistence: u8) -> 
 }
 
 impl MeasurementPlot<'_> {
+    /// Indices of the first observed samples after each missing interval.
+    pub fn gaps(&self) -> Vec<usize> {
+        self.history
+            .iter()
+            .skip_while(|p| p.elapsed_seconds < self.time_bounds[0])
+            .enumerate()
+            .skip(1)
+            .filter_map(|(i, p)| p.gap.then_some(i))
+            .collect()
+    }
     /// Indices into points(), ordered oldest to newest for overpainting.
     pub fn trail_bands(&self) -> Vec<TrailBand> {
         trail_bands(self.history, self.time_bounds[0], self.persistence)
@@ -254,6 +290,7 @@ pub(super) struct TimeSeriesPanel {
     frozen_spectrum: Option<spectrum::Spectrum>,
     pub(super) source: Option<NodeIdentity>,
     history: VecDeque<Measurement>,
+    transform: transform::Pipeline,
     last_revision: Option<u64>,
     last_header: Option<(u64, i64)>,
     last_values: Option<Vec<f64>>,
@@ -267,6 +304,8 @@ pub(super) struct TimeSeriesPanel {
     disconnected: bool,
     cursor_ns: Option<i64>,
     paused: bool,
+    break_next: bool,
+    epoch: Option<crate::client::SampleAcquisition>,
     awaiting_resume: bool,
     reset_plot: bool,
     input_contract: Option<InputContract>,
@@ -285,6 +324,26 @@ impl TimeSeriesPanel {
     pub(super) fn selection(&self) -> &Option<crate::client::SourceMatchCriteria> {
         &self.presentation.selected_source
     }
+    fn period(&self, spec: &TimeSeriesView) -> Option<f64> {
+        if self.presentation.selected_source.is_none() {
+            spec.sample_period_seconds
+        } else {
+            self.presentation.period
+        }
+    }
+
+    fn capacity(&self, spec: &TimeSeriesView) -> usize {
+        // Preserve deliberately small explicit budgets. The old default retained
+        // only four seconds of 500 Hz telemetry.
+        if spec.history_capacity != 2048 {
+            return spec.history_capacity;
+        }
+        let period = self.period(spec);
+        period.map_or(8192, |dt| {
+            ((self.presentation.time_window_seconds / dt).ceil() + 1.).clamp(2048., 65536.) as usize
+        })
+    }
+
     fn time_bounds(&self) -> [f64; 2] {
         let latest = self
             .history
@@ -493,6 +552,7 @@ impl TimeSeriesPanel {
             history: VecDeque::new(),
             spectrum: None,
             frozen_spectrum: None,
+            transform: Default::default(),
             last_revision: None,
             last_header: None,
             last_values: None,
@@ -507,6 +567,8 @@ impl TimeSeriesPanel {
             presentation: TimeSeriesPresentation {
                 name: String::new(),
                 link_cursor: false,
+                period: None,
+                graph: AnalysisGraph::default(),
                 preset_schema: None,
                 runtime: None,
                 spectrum: spec.is_spectrum().then(SpectrumSettings::default),
@@ -514,6 +576,7 @@ impl TimeSeriesPanel {
                 time_window_seconds: 10.0,
                 persistence: default_persistence(),
                 background_history: false,
+                record_hidden: false,
                 selected_source: None,
                 channels: None,
                 units: None,
@@ -525,6 +588,8 @@ impl TimeSeriesPanel {
                 xy_channels: spec.xy_channels.clone(),
             },
             paused: false,
+            break_next: false,
+            epoch: None,
             awaiting_resume: false,
             reset_plot: true,
             input_contract: None,
@@ -548,8 +613,10 @@ impl TimeSeriesPanel {
             self.frozen_spectrum = None;
         }
         self.history.clear();
+        self.transform = Default::default();
         self.origin = None;
         self.last_header = None;
+        self.break_next = false;
         self.last_values = None;
         self.last_indicator_received = None;
         self.last_progress = None;
@@ -625,6 +692,31 @@ impl TimeSeriesPanel {
             self.clear_history();
             self.error = Some(error);
             return;
+        }
+        if !spec.is_spectrum() && spec.indicator().is_none() {
+            if self.last_header.is_some()
+                && !match (self.epoch, frame.acquisition) {
+                    (Some(a), Some(b)) => a.same_epoch(b),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                self.clear();
+            }
+            self.epoch = frame.acquisition;
+        }
+        if self.last_revision != Some(frame.sample_revision)
+            && !self.paused
+            && !spec.is_spectrum()
+            && spec.indicator().is_none()
+            && (self.last_revision.is_none() || self.last_header.is_some())
+            && let Some(history) = snapshot.history.get(&source)
+        {
+            history.visit(frame, self.last_header, self.capacity(spec), |point| {
+                if self.admit(point, spec).is_err() {
+                    self.clear_history();
+                }
+            });
         }
         self.ingest(frame, spec);
     }
@@ -728,6 +820,12 @@ impl TimeSeriesPanel {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
+        let mut gap = !self.history.is_empty()
+            && (self.break_next
+                || header.discontinuity
+                || self
+                    .last_header
+                    .is_some_and(|(seq, _)| seq.checked_add(1) != Some(header.sequence)));
         if let Some((sequence, time)) = self.last_header {
             if header.sequence == sequence {
                 return if timestamp == time && self.last_values.as_ref() == Some(&values) {
@@ -742,6 +840,7 @@ impl TimeSeriesPanel {
             // A forward DISCONT packet is a measured point after a delivery gap.
             // Only a regressing source clock starts a new history.
             if header.sequence < sequence || timestamp <= time {
+                gap = false;
                 self.clear_history();
             }
         }
@@ -760,16 +859,12 @@ impl TimeSeriesPanel {
         self.stale = false;
         self.last_values = Some(values.clone());
         if self.paused {
+            self.break_next = true;
             return Ok(());
         }
         let (sequence_origin, time_origin) =
             *self.origin.get_or_insert((header.sequence, timestamp));
-        let period = self
-            .presentation
-            .selected_source
-            .is_none()
-            .then_some(spec.sample_period_seconds)
-            .flatten();
+        let period = self.period(spec);
         let elapsed_seconds = period.map_or_else(
             || (timestamp - time_origin) as f64 * 1e-9,
             |period| (header.sequence - sequence_origin) as f64 * period,
@@ -777,10 +872,17 @@ impl TimeSeriesPanel {
         if !elapsed_seconds.is_finite() {
             return Err("Measurement elapsed time is not finite".into());
         }
-        if self.history.len() == spec.history_capacity {
+        self.break_next = false;
+        if gap {
+            self.transform.reset();
+        }
+        let mut values = values;
+        self.transform.apply(self.presentation.graph, &mut values)?;
+        while self.history.len() >= self.capacity(spec) {
             self.history.pop_front();
         }
         self.history.push_back(Measurement {
+            gap,
             timestamp_ns: timestamp,
             elapsed_seconds,
             values,
@@ -862,6 +964,12 @@ impl TimeSeriesPanel {
                 .preset_schema
                 .as_deref()
                 .is_some_and(|s| saved.runtime.is_none() || !input::valid_text(s, 256))
+            || !saved.graph.valid()
+            || ((spec.is_spectrum() || spec.indicator().is_some())
+                && (saved.graph != AnalysisGraph::default() || saved.record_hidden))
+            || saved
+                .period
+                .is_some_and(|dt| saved.runtime.is_none() || !dt.is_finite() || dt <= 0.)
             || saved.runtime != self.presentation.runtime
             || (saved.runtime.is_some()
                 && (saved.selected_source.is_none()
@@ -875,6 +983,7 @@ impl TimeSeriesPanel {
                     || saved.channels.is_some()
                     || saved.units.is_some()
                     || saved.background_history
+                    || saved.record_hidden
                     || saved.xy_equal_axes.is_some()
             })
         {
@@ -1094,7 +1203,12 @@ impl TimeSeriesPanel {
                         if self.presentation.channel_names.is_none()
                             || self.source_channels.is_some()
                         {
-                            self.plot(ui, spec, panel_id);
+                            self.inspection_toolbar(ui, spec);
+                            if self.presentation.runtime == Some(ChartKind::Analysis) {
+                                self.draw_statistics(ui, spec, panel_id);
+                            } else {
+                                self.plot(ui, spec, panel_id);
+                            }
                         }
                     }
                 }
@@ -1136,7 +1250,7 @@ impl TimeSeriesPanel {
                                 details.show(ui);
                                 return;
                             }
-                            self.analysis_settings(ui,spec);
+                            self.transform_settings(ui,spec);
                             self.xy_settings(ui, spec);
                             self.xy_plot_settings(ui, spec);
                             if !spec.is_xy() {
@@ -1170,20 +1284,25 @@ impl TimeSeriesPanel {
                                                     }
                                                     ui.end_row();
                                                 }
-                                                ChartSetting::Background | ChartSetting::Pause => {
+                                                ChartSetting::Background | ChartSetting::RecordHidden | ChartSetting::Pause => {
                                                     let mut enabled = settings.toggle_state(field).expect("History toggle");
                                                     let response = settings_checkbox(ui, &mut enabled, field.label());
                                                     if response.changed() {
                                                         settings.activate(field);
                                                     }
-                                                    if field == ChartSetting::Background {
-                                                        response.on_hover_text("Keep collecting while this chart is an inactive open tab. Hiding or closing the chart stops observation.");
+                                                    if field == ChartSetting::RecordHidden {
+                                                        response.on_hover_text("Continue observing even when unchecked in Workspace. Removing the view stops collection.");
+                                                    } else if field == ChartSetting::Background {
+                                                        response.on_hover_text("Keep collecting on other pages and inactive tabs.");
                                                     }
                                                 }
                                                 ChartSetting::RetainedFrames => {
                                                     ui.label(field.label());
                                                     let (retained, capacity) = settings.retained_frames();
                                                     settings_value(ui, &format!("{retained} / {capacity}"));
+                                                    ui.end_row();
+                                                    ui.label("Observed span");
+                                                    ui.add(egui::Label::new(egui::RichText::new(settings.coverage()).weak()).wrap());
                                                     ui.end_row();
                                                 }
                                                 ChartSetting::Clear => {

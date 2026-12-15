@@ -193,7 +193,9 @@ class Fixture:
                     period = struct.unpack('<i', values[3][1])[0]
                     self.subscriptions.append(period)
                     selection_at = 5 if full else 4
-                    selection = json.loads(values[selection_at][1][:-1]) if len(values) > selection_at else {}
+                    selection = {}
+                    if len(values) > selection_at and values[selection_at][0] == 8:
+                        selection = json.loads(values[selection_at][1][:-1])
                     self.selections.append(selection)
                     self.sample_routes.append(route)
                     self.subscribed(route, request, selection)

@@ -89,6 +89,17 @@ impl Observation {
         if let Some(subscription) = &mut self.subscription {
             match subscription.poll_snapshot(now, Some(&snapshot)) {
                 Ok(delivery) => {
+                    if let Some(d) = &delivery {
+                        let prefix = subscription.history_prefix(&d.sample);
+                        for chunk in prefix.chunks(512 * 1024) {
+                            batch.messages.push(wire::message(
+                                Kind::History,
+                                d.id,
+                                generation,
+                                Value::Bytes(chunk.to_vec()),
+                            )?);
+                        }
+                    }
                     batch.sample = delivery
                         .map(|delivery| {
                             Sample::from_delivery(
@@ -275,8 +286,21 @@ pub(super) fn handle_session(
             if session.wire_status(snapshot, true) != ConnectionStatus::Connected {
                 return Err("Native connection identity changed or disconnected".into());
             }
-            let desired = wire::subscription(snapshot, snapshot.generation, &fields, full)?;
-            *subscription = Some(session.subscribe(desired)?);
+            let (fields, history) = match fields.as_slice() {
+                [fields @ .., Value::Bool(true)] => (fields, true),
+                other => (other, false),
+            };
+            let desired = wire::subscription(snapshot, snapshot.generation, fields, full)?;
+            if history
+                && (desired.kind != pipewireao_gui::client::ObservationKind::NdArray
+                    || !desired.selection.is_raw()
+                    || desired.port.is_some())
+            {
+                return Err("History requires a raw ndarray source".into());
+            }
+            let mut sub = session.subscribe(desired)?;
+            sub.history = history.then_some(None);
+            *subscription = Some(sub);
             Some(Value::Struct(vec![]))
         }
         Kind::UpdateRate if full && sample_path => {

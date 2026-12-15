@@ -783,4 +783,23 @@ view:
             .any(|i| matches!(i, ClientIntent::RequestObservation { .. }))
     );
     assert!(intents.iter().any(|i|matches!(i,ClientIntent::StopObservation{observation,..} if observation.view_id=="chart")));
+
+    views[0]
+        .chart_settings()
+        .unwrap()
+        .activate(crate::view_panel::ChartSetting::RecordHidden);
+    intents.clear();
+    crate::workspace::release_undisplayed_observations(
+        |_| false,
+        &HashSet::new(),
+        model.snapshot(),
+        &mut views,
+        &mut intents,
+    );
+    assert!(intents.iter().any(|i|matches!(i,ClientIntent::RequestObservation{observation,..} if observation.view_id=="chart")));
+    assert!(
+        !intents
+            .iter()
+            .any(|i| matches!(i, ClientIntent::StopObservation { .. }))
+    );
 }

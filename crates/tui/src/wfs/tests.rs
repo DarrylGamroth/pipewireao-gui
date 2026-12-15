@@ -569,7 +569,12 @@ fn selected_lenslet_presets_read_the_second_interleaved_pair() {
     wfs.configure(Some(&views()));
     wfs.select_row(1);
     let choices = wfs.chart_presets(0, detector_fixture().0.snapshot());
-    assert_eq!(choices.len(), 3);
+    assert_eq!(choices.len(), 4);
+    assert!(
+        choices
+            .iter()
+            .any(|(kind, _, _)| *kind == pipewireao_gui::view_panel::ChartKind::Analysis)
+    );
     for (kind, source, label) in choices {
         let (mut model, frames) = detector_fixture();
         assert!(label.contains("subaperture 2"));

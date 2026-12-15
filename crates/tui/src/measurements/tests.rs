@@ -777,8 +777,8 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
             .measurement_plot()
             .unwrap()
             .points()
-            .next(),
-        Some((0., &[4., 5.][..]))
+            .collect::<Vec<_>>(),
+        [(0., &[3., 4.][..]), (1., &[4., 5.][..])]
     );
 
     measurements.disconnect();
@@ -1303,4 +1303,93 @@ fn chart_copies_observe_once_retain_distinct_windows_and_rebind_together() {
         plots.observe(model.snapshot(), vec![]).as_slice(),
         [ClientIntent::StopObservation { .. }]
     ));
+}
+
+#[test]
+fn analysis_renders_both_column_layouts_and_hidden_recording_is_opt_in() {
+    let mut ms = measurements();
+    let (mut model, [rms, _]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut ms, &mut model);
+    sample(&mut model, rms, 1, &[3., 4.]);
+    ms.ingest(model.snapshot(), &[0]);
+    let (kind, src, _) = ChartSource::linked(model.snapshot(), ms.chart(0)).remove(0);
+    let index = ms.create_chart(kind, src, model.snapshot()).unwrap();
+    ms.ingest(model.snapshot(), &[index]);
+    for width in [66, 130] {
+        let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        let rendered = term
+            .draw(|frame| ms.draw_panel(frame, frame.area(), index, Default::default()))
+            .unwrap();
+        let text = rendered
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for expected in ["Mean", "RMS", "3.00000e0", "4.00000e0"] {
+            assert!(text.contains(expected), "{expected} missing");
+        }
+    }
+    ms.set_open(index, false);
+    assert!(!ms.observed_plots(vec![]).contains(&index));
+    ms.chart_mut(index)
+        .chart_settings()
+        .unwrap()
+        .activate(pipewireao_gui::view_panel::ChartSetting::RecordHidden);
+    assert_eq!(ms.observed_plots(vec![]), [index]);
+}
+
+#[test]
+fn processing_picker_updates_the_same_recipe_as_the_chart_model() {
+    use pipewireao_gui::view_panel::Operation;
+    let mut ms = measurements();
+    let (model, _) = model_with_sources([("rms", "measurements")]);
+    ms.select(0);
+    choose_setting(&mut ms, model.snapshot(), "Preset");
+    type_setting(&mut ms, model.snapshot(), "Residual RMS");
+    let graph = ms
+        .chart_mut(0)
+        .chart_settings()
+        .unwrap()
+        .presentation()
+        .graph;
+    assert_eq!(graph.stages, [Operation::Demean, Operation::Rms]);
+    choose_setting(&mut ms, model.snapshot(), "Stage 1");
+    type_setting(&mut ms, model.snapshot(), "Absolute value");
+    choose_setting(&mut ms, model.snapshot(), "Window (samples)");
+    type_setting(&mut ms, model.snapshot(), "31");
+    let graph = ms
+        .chart_mut(0)
+        .chart_settings()
+        .unwrap()
+        .presentation()
+        .graph;
+    assert_eq!(graph.stages, [Operation::Absolute, Operation::Rms]);
+    assert_eq!(graph.window, 31);
+}
+
+#[test]
+fn a_sequence_gap_splits_the_time_plot_without_duplicating_the_legend() {
+    let mut ms = measurements();
+    let (mut model, [rms, _]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut ms, &mut model);
+    for sequence in [1, 4] {
+        sample(&mut model, rms, sequence, &[sequence as f32, 4.]);
+        ms.ingest(model.snapshot(), &[0]);
+    }
+    assert_eq!(ms.chart(0).measurement_plot().unwrap().gaps(), [1]);
+    let mut term = Terminal::new(TestBackend::new(112, 24)).unwrap();
+    let rendered = term
+        .draw(|frame| ms.draw_panel(frame, frame.area(), 0, Default::default()))
+        .unwrap();
+    let text = rendered
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert_eq!(text.matches("Corrected").count(), 1);
+    assert_eq!(text.matches("Uncorrected atmosphere RMS").count(), 1);
 }

@@ -218,6 +218,7 @@ fn options(props: &Properties) -> Result<Options, String> {
     options.assets = props.get("assets.path").map(Into::into);
     options.view_config = props.get("view.config").map(Into::into);
     options.allow_insecure_network = boolean(props, "server.allow-insecure-network")?;
+    options.retain_chart_history = boolean(props, "history.retain-charts")?;
     options.allow_rtc_controls = boolean(props, "rtc.allow-controls")?;
     options.allow_engineering_controls = boolean(props, "engineering.allow-controls")?;
     // These select availability only; each connection still verifies and opts in.
