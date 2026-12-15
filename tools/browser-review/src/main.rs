@@ -40,6 +40,7 @@ struct PipeWireAoApp {
     navigation: Navigation<PanelTab>,
     arrange_ui: workspace::arrange_ui::ArrangeUi,
     workspace_layout: ShelfLayout,
+    workspace_notice: Option<String>,
     settings_layout: SettingsLayout,
     settings_popup: Option<workspace::SettingsPopup>,
     event_log: pipewireao_gui::event_log::EventLog,
@@ -67,6 +68,7 @@ impl PipeWireAoApp {
             navigation: Navigation::default(),
             arrange_ui: workspace::arrange_ui::ArrangeUi::default(),
             workspace_layout: ShelfLayout::new(220.0),
+            workspace_notice: None,
             settings_layout: SettingsLayout::default(),
             settings_popup: None,
             event_log: Default::default(),
@@ -118,6 +120,7 @@ impl PipeWireAoApp {
             |tab| *tab != PanelTab::RtcTransaction,
         ));
         self.navigation = Navigation::default();
+        self.workspace_notice = None;
         if let Some(target) = self.active_settings_target() {
             self.navigation.select(target);
         }
@@ -227,6 +230,8 @@ impl PipeWireAoApp {
 impl eframe::App for PipeWireAoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
+        self.event_log
+            .observe_messages(self.workspace_notice.as_deref(), [None, None]);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Browser review · Fixture graph · no live PipeWire");
