@@ -39,6 +39,11 @@ impl ViewRole {
     }
 
     pub fn title(self, view: &ViewPanel) -> String {
+        if let Some(chart) = view.chart(self.instance()) {
+            return chart
+                .chart_name()
+                .map_or_else(|| self.numbered(chart.title()), String::from);
+        }
         if let Some(display) = view.wfs_display(self.instance()) {
             return display.title(view.title(), self.instance());
         }

@@ -69,7 +69,8 @@ impl TimeSeriesPanel {
         // A newly selected exploratory source has no prior scalar selection.
         // Initialize it from the advertised channels, even for a partial catalog.
         // Configured views and already-admitted raw selections retain their indices.
-        let initialize = self.presentation.selected_source.is_some()
+        let initialize = self.presentation.preset_schema.is_none()
+            && self.presentation.selected_source.is_some()
             && self.presentation.channel_names.is_none()
             && self.input_contract.is_none();
         let names = self.presentation.channel_names.clone().unwrap_or_else(|| {

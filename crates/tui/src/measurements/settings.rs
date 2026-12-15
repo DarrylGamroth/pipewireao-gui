@@ -16,7 +16,11 @@ enum Field {
     SpectrumToggle(usize),
     SpectrumLimit(usize),
     ResetDisplay,
-    ExportSpectrum,
+    ExportCsv,
+    Name,
+    LinkCursor,
+    Cursor,
+    Statistic(usize),
     Source,
     Reload,
     AxisChannel(usize),
@@ -41,8 +45,9 @@ fn read_only(label: &'static str, value: impl Into<String>) -> Row {
     Row::read_only(Field::ReadOnly(label), label, value)
 }
 
-fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
+fn sections(settings: &ChartSettings<'_>, view_id: &str, show_statistics: bool) -> Sections {
     let presentation = settings.presentation();
+    let name = Row::new(Field::Name, "Chart name", presentation.name.clone());
     let source = settings.configured_source();
     if let Some(mut options) = presentation.spectrum {
         let mut rows = SpectrumSettings::LIMITS
@@ -76,7 +81,10 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             })
             .collect();
         return vec![
-            Section::new("Spectrum", "Spectrum", rows),
+            Section::new("Spectrum", "Spectrum", {
+                rows.push(name);
+                rows
+            }),
             Section::new("Channels", "Channels", channels),
             Section::new(
                 "Estimator",
@@ -94,7 +102,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
             Section::new(
                 "Export",
                 "Export",
-                vec![Row::new(Field::ExportSpectrum, "CSV path", "")],
+                vec![Row::new(Field::ExportCsv, "CSV path", "")],
             ),
             Section::new(
                 "Details",
@@ -118,6 +126,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     if settings.can_reload_source() {
         input.push(Row::new(Field::Reload, "Reload source", ""));
     }
+    input.push(name);
     let mut sections = vec![("Source", input)];
     if settings.is_xy() {
         let mut axes_rows = Vec::new();
@@ -195,7 +204,29 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     } else {
         sections.push(("Channels", channel_rows(settings)));
     }
+    let mut analysis = vec![
+        Row::toggle(
+            Field::LinkCursor,
+            "Link cursor by source timestamp",
+            presentation.link_cursor,
+        ),
+        Row::new(
+            Field::Cursor,
+            "Seconds before latest",
+            settings
+                .cursor_age()
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+        Row::new(Field::ExportCsv, "CSV path", ""),
+    ];
+    if show_statistics {
+        for (i, (label, value)) in settings.statistics().into_iter().enumerate() {
+            analysis.push(Row::read_only(Field::Statistic(i), label, value));
+        }
+    }
     sections.extend([
+        ("Analysis", analysis),
         (
             "History",
             ChartSetting::history(settings.is_xy())
@@ -353,6 +384,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn rename(name: String) -> Self {
+        let mut settings = Self::default();
+        settings
+            .0
+            .begin_edit(Row::new(Field::Name, "Chart name", name), 1.);
+        settings
+    }
     pub fn entering_text(&self) -> bool {
         self.0.entering_text()
     }
@@ -376,7 +414,8 @@ impl Settings {
         snapshot: &ClientSnapshot,
         view_id: &str,
     ) {
-        match self.0.key(key, || sections(settings, view_id)) {
+        let analysis = self.0.section_open("Analysis");
+        match self.0.key(key, || sections(settings, view_id, analysis)) {
             Some(Action::Choose(field, choice)) => {
                 if let Err(error) = apply_choice(settings, snapshot, field, choice) {
                     self.0.show_error(error);
@@ -394,7 +433,8 @@ impl Settings {
                     }
                 }
                 Field::ResetDisplay => settings.reset_spectrum_display(),
-                Field::ExportSpectrum => self.0.begin_text_edit(row, 1., 4096),
+                Field::LinkCursor => settings.link_cursor(!settings.presentation().link_cursor),
+                Field::ExportCsv => self.0.begin_text_edit(row, 1., 4096),
                 Field::Reload => settings.reload_source(snapshot),
                 Field::Chart(field)
                     if settings.toggle_state(field).is_some()
@@ -419,9 +459,9 @@ impl Settings {
                 }
             },
             Some(Action::Apply(edit)) => {
-                if edit.field == Field::ExportSpectrum {
+                if edit.field == Field::ExportCsv {
                     let path = edit.text.text().trim();
-                    match save_spectrum(settings, path) {
+                    match save_csv(settings, path) {
                         Ok(()) => self.1 = format!("Saved {path}"),
                         Err(error) => self.0.reject(edit, error),
                     }
@@ -444,8 +484,13 @@ impl Settings {
         view_id: &str,
         settings: &ChartSettings<'_>,
     ) -> Rect {
-        self.0
-            .draw(frame, area, title, sections(settings, view_id), &self.1)
+        self.0.draw(
+            frame,
+            area,
+            title,
+            sections(settings, view_id, self.0.section_open("Analysis")),
+            &self.1,
+        )
     }
 }
 
@@ -612,11 +657,12 @@ fn resize_channels(settings: &mut ChartSettings<'_>, field: Field) -> Result<(),
     Ok(())
 }
 
-fn save_spectrum(settings: &ChartSettings<'_>, path: &str) -> Result<(), String> {
+fn save_csv(settings: &ChartSettings<'_>, path: &str) -> Result<(), String> {
     use std::io::Write;
     let csv = settings
         .spectrum_csv()
-        .ok_or("No complete spectrum to export")?;
+        .or_else(|| settings.history_csv())
+        .ok_or("No complete measurements to export")?;
     std::fs::File::create_new(path)
         .and_then(|mut file| file.write_all(csv.as_bytes()))
         .map_err(|error| error.to_string())
@@ -637,6 +683,12 @@ fn apply(
             .ok_or("Enter a source index between 0 and 65535")
     };
     match field {
+        Field::Name => settings.rename(value)?,
+        Field::Cursor => settings.set_cursor(if value.is_empty() {
+            None
+        } else {
+            Some(number()?)
+        })?,
         Field::SpectrumLimit(index) => {
             if !settings
                 .spectrum_settings()

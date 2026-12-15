@@ -383,3 +383,58 @@ The private registry, both engineering fixtures and two private module
 load/unload cycles passed. Native line coverage was 85,453 of 94,836
 (90.11%) and 471 of 499 changed lines (94.39%). LLVM reported the same
 single mismatched function warning as the prior run.
+
+## Operator workflows, 2026-12-15
+
+The clean GUI checkout at `250549e3696e7e17cb89fc66c46b74ffed1304a2`
+was the base for `codex/operator-workflows` in
+`~/.codex/worktrees/operator-workflows/pipewireao-gui-public`.
+The [operator guide](gui-guide.md) describes the five changes.
+
+- Chart names are local to a saved view. Tests exercised F3, invalid names,
+  resetting one copy and restoring by ID. Mirror titles use the instrument
+  layout for generic names. Camera labels keep their configured role.
+  Only the observed device can supply a hardware serial.
+- SHWFS fixtures checked the second interleaved X/Y pair, the selected
+  flux sample and separate summary fields. A schema change invalidated
+  the preset data. Mirror fixtures checked the command index and rejected
+  a comparison when one of its sources disappeared.
+- Replayed headers did not refresh the five-second idle interval. Tests
+  checked recovery, connection changes and distinct paused history.
+- Terminal image tests used signed floating-point values spanning less
+  than one unit and checked zoom, restore and observation release.
+- Analysis tests checked the trailing window, population statistics,
+  nearest source timestamp, linked time and X–Y plots, CSV quoting and
+  refusal to overwrite an existing terminal export.
+
+Formatting, workspace Clippy, the shared and browser WASM checks, browser
+Clippy and dependency checks passed. Native workspace tests included
+1,218 client, 135 desktop and 150 terminal tests. Private registry and
+engineering fixtures and two module load/unload cycles passed. The
+`cargo llvm-cov` workspace report measured 86,462 of 95,928 lines
+(90.13%). The intersection of LCOV lines with added and modified Rust
+lines, including both new modules, was 1,032 of 1,118 (92.31%).
+
+A release review build in headless Chromium passed `chart-analysis`,
+`spectrum` and the accessibility review using mocked endpoints. The chart
+case verified a single subscription across rename and download, an exact
+123456789 ns timestamp and a −0.25 pixel value. The first headless egui
+run flagged the cursor input's missing accessible name. It passed with
+the label added. Classic was shut down at the operator's request. These
+checks cover software fixtures only. Live Classic and hardware validation
+remain outstanding.
+
+## Operator workflow merge review, 2026-12-15
+
+The review found that standalone GUI flux and slope maps bypassed the
+detector header. Both clients now use the displayed product's binding
+to evaluate progress. The focused test
+`shwfs_maps_expire_and_recover_with_the_detector_hidden` passed with
+the detector absent and complete three-product groups.
+
+The workspace tests passed, including 1,219 shared client, 135 desktop
+and 150 TUI tests. The private registry, two engineering tests and two
+module load/unload cycles passed. Native coverage measured 86,479 of
+95,945 lines (90.13%) and 1,049 of 1,135 changed lines (92.42%).
+Formatting, native and WASM Clippy, shared and browser WASM builds and
+the dependency checks passed.

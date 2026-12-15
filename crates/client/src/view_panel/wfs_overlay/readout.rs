@@ -81,6 +81,13 @@ impl WfsReadout {
         self.selected.get()
     }
 
+    pub(crate) fn chart_products(&self) -> Option<&NativeShackHartmannProducts> {
+        match &self.products {
+            Products::ShackHartmann(_, products) => Some(products),
+            _ => None,
+        }
+    }
+
     pub fn select(&self, index: usize) {
         self.selected
             .set(index.min(self.origins().len().saturating_sub(1)));
@@ -395,7 +402,43 @@ impl WfsReadout {
 #[derive(Clone, Copy)]
 pub struct WfsDetector<'a>(&'a NdArrayFrameSnapshot, Option<SensorStatistics>);
 
-impl WfsDetector<'_> {
+impl<'a> WfsDetector<'a> {
+    /// Ordinary images have no grouped lenslet products. Require the current subscription.
+    pub fn scalar(snapshot: &'a ClientSnapshot, id: &str, binding: &SourceBinding) -> Option<Self> {
+        let source = snapshot.resolve_ndarray_source(binding)?.identity?;
+        let obs = snapshot.observation(
+            &ObservationId::new(id, ViewBinding::Source),
+            ObservationKind::NdArray,
+        )?;
+        let f = snapshot.ndarray_frame(source)?;
+        (snapshot.connection_status == crate::client::ConnectionStatus::Connected
+            && obs.source == source
+            && obs.state == crate::client::ObservationState::Established
+            && f.source == source
+            && f.native_rank == 2
+            && f.native_shape == [f.rows, f.columns]
+            && f.rows > 0
+            && f.columns > 0
+            && !f.header.is_some_and(|h| h.corrupted)
+            && f.validate().is_ok())
+        .then_some(Self(f, None))
+    }
+
+    pub fn integer_pixels(self) -> bool {
+        use crate::client::NdArrayElementType::{F32Le, F64Le};
+        !matches!(self.0.element_type, F32Le | F64Le)
+    }
+
+    pub fn shape(self) -> [u32; 2] {
+        [self.0.rows, self.0.columns]
+    }
+    pub fn image_intent(
+        snapshot: &ClientSnapshot,
+        id: &str,
+        binding: Option<&SourceBinding>,
+    ) -> ClientIntent {
+        WfsReadout::observation(snapshot, id, ViewBinding::Source, binding)
+    }
     pub fn saturation_warning(
         self,
         monitor: &mut crate::array_display::DetectorMonitor,

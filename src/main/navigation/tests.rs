@@ -518,7 +518,7 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
         let mut origin = egui::Pos2::ZERO;
         let output = ctx.run_test_ui(input, |ui| {
             origin = ui.next_widget_position();
-            if let Some(choice) = chart_picker(ui, app.client_model.snapshot()) {
+            if let Some(choice) = chart_picker(ui, app.client_model.snapshot(), None) {
                 selected = Some(choice);
             }
         });
@@ -553,6 +553,22 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
     assert!(row.removable);
     assert_eq!(row.title, "X–Y 1 · signal");
     assert!(row.details.contains("test-source"));
+    app.process_navigation_actions(vec![Action::Rename(tab.clone(), "Spot motion".into())]);
+    let groups = app.navigation_groups();
+    let row = panel_row(&groups, &tab).unwrap();
+    assert_eq!(row.label, "Spot motion");
+    assert!(row.details.contains("test-source"));
+    app.process_navigation_actions(vec![Action::Rename(tab.clone(), "X".repeat(161))]);
+    assert!(app.workspace_notice.as_ref().unwrap().contains("160 bytes"));
+    assert_eq!(
+        panel_row(&app.navigation_groups(), &tab).unwrap().title,
+        "Spot motion"
+    );
+    app.process_navigation_actions(vec![Action::Rename(tab.clone(), String::new())]);
+    assert_eq!(
+        panel_row(&app.navigation_groups(), &tab).unwrap().title,
+        "X–Y 1 · signal"
+    );
     let configured = pipewireao_gui::view_panel::ViewPanel::from_document(&app.view_document);
     crate::workspace::replace_view_panels(&mut app.views, configured);
     assert!(contains_panel(&app.navigation_groups(), &tab));

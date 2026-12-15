@@ -447,6 +447,162 @@ fn two_visible_sensors_observe_independently_and_keep_their_selection() {
     assert_eq!(wfs.sensors[1].rows.selected(), Some(2));
 }
 
+#[test]
+fn scalar_image_handles_signed_pixels_zoom_restore_and_release() {
+    let config=parse_and_validate("schema_version: 11\nview:\n- id: science\n  title: Residual\n  kind: ndarray\n  source: {node_name: detector, media_name: pixels}\n",crate::VIEW_LIMITS).unwrap();
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&config));
+    let (mut model, [id]) = model_with_sources([("detector", "pixels")]);
+    assert_eq!(observe(&mut wfs, &mut model, true).len(), 1);
+    let bytes = [-0.03, -0.02, -0.01, 0., 0.01, 0.02, 0.03, 0.04]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let pixels = frame(id, "science", vec![2, 4], NdArrayElementType::F32Le, bytes);
+    model.reduce_event(AdapterEvent::Sample {
+        generation: id.connection_generation,
+        sample: SampleSnapshot::NdArray(pixels),
+    });
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    let mut mouse = MouseTargets::default();
+    let buffer = terminal
+        .draw(|f| {
+            wfs.draw_panel(
+                f,
+                f.area(),
+                0,
+                model.snapshot(),
+                &mut mouse,
+                Default::default(),
+            )
+        })
+        .unwrap()
+        .buffer
+        .clone();
+    let map = mouse.wfs_maps[0].0;
+    assert!(wfs.sensors[0].detector.colors.levels().is_some());
+    assert_eq!(map.width, 4 * map.height);
+    assert_ne!(
+        buffer[(map.x, map.y)].fg,
+        buffer[(map.x + map.width / 4, map.y)].fg
+    );
+    wfs.select_from_map(map, Position::new(map.x, map.y), Some(1));
+    wfs.zoom(KeyCode::Char('='));
+    let copy = wfs.add_view(0).unwrap();
+    assert_eq!(wfs.sensors[copy].label(), "Residual 2");
+    let saved = wfs.saved_views();
+    wfs.restore_views(&saved);
+    assert_eq!(wfs.sensors[copy].detector.zoom, 2);
+    assert!(wfs.setting_sections().len() >= 3);
+    assert_eq!(wfs.observe(model.snapshot(), vec![0, copy]).len(), 1);
+    assert_eq!(observe(&mut wfs, &mut model, false).len(), 1);
+}
+
+#[test]
+fn summary_presets_admit_only_the_published_flux_and_rms_channels() {
+    use pipewireao_gui::{schemas::SHACK_HARTMANN_SUMMARY_V1, view_panel::ViewPanel};
+    let config = VIEWS.replace(
+        "    validity:",
+        r#"    summary:
+      source: {node_name: summary, media_name: stats}
+      expected_schema: pipewireao/shack-hartmann-summary-f32/1
+    validity:"#,
+    );
+    let document = parse_and_validate(&config, crate::VIEW_LIMITS).unwrap();
+    let panels = ViewPanel::from_document(&document);
+    let (mut model, [id]) = model_with_sources([("summary", "stats")]);
+    let presets = pipewireao_gui::view_panel::ChartSource::sensor(
+        model.snapshot(),
+        panels[0].wfs_readout().unwrap(),
+        "SHWFS",
+    );
+    assert_eq!(presets.len(), 2);
+    let mut charts = crate::measurements::Measurements::default();
+    for (kind, source, _) in presets {
+        charts.create_chart(kind, source, model.snapshot()).unwrap();
+    }
+    for intent in charts.observe(model.snapshot(), vec![0, 1]) {
+        for request in model.reduce_intent(intent) {
+            model.adapter_submission_succeeded(&request);
+        }
+    }
+    let bytes = [2., 1., 235., 3., 4., 5., 6., 7.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let mut summary = frame(
+        id,
+        SHACK_HARTMANN_SUMMARY_V1,
+        vec![8],
+        NdArrayElementType::F32Le,
+        bytes,
+    );
+    model.reduce_event(AdapterEvent::Sample {
+        generation: id.connection_generation,
+        sample: SampleSnapshot::NdArray(summary.clone()),
+    });
+    charts.ingest(model.snapshot(), &[0, 1]);
+    for (view, expected) in charts.views().iter().zip([&[235.][..], &[3., 4., 5.]]) {
+        assert_eq!(
+            view.measurement_plot().unwrap().points().next().unwrap().1,
+            expected
+        );
+    }
+    summary.schema = "different/1".into();
+    summary.sample_revision += 1;
+    model.reduce_event(AdapterEvent::Sample {
+        generation: id.connection_generation,
+        sample: SampleSnapshot::NdArray(summary),
+    });
+    charts.ingest(model.snapshot(), &[0, 1]);
+    assert!(
+        charts
+            .views()
+            .iter()
+            .all(|v| v.measurement_plot().is_none())
+    );
+}
+
+#[test]
+fn selected_lenslet_presets_read_the_second_interleaved_pair() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    wfs.select_row(1);
+    let choices = wfs.chart_presets(0, detector_fixture().0.snapshot());
+    assert_eq!(choices.len(), 3);
+    for (kind, source, label) in choices {
+        let (mut model, frames) = detector_fixture();
+        assert!(label.contains("subaperture 2"));
+        let mut chart = source.create(kind, model.snapshot(), |_| false).unwrap();
+        let mut intents = vec![];
+        chart.request_primary_observations(&mut intents);
+        for intent in intents {
+            for req in model.reduce_intent(intent) {
+                model.adapter_submission_succeeded(&req);
+            }
+        }
+        for f in &frames {
+            model.reduce_event(AdapterEvent::Sample {
+                generation: f.source.connection_generation,
+                sample: SampleSnapshot::NdArray(f.clone()),
+            });
+        }
+        chart.update_time_series(model.snapshot());
+        let settings = chart.chart_settings().unwrap();
+        let csv = settings.history_csv().unwrap();
+        if label.contains("Flux") {
+            assert!(csv.ends_with(",35\n"));
+        } else {
+            assert!(csv.ends_with(",-0.25,0.25\n"));
+        }
+        let saved = settings.presentation().clone();
+        assert!(
+            pipewireao_gui::view_panel::ViewPanel::restore_runtime_chart(chart.id(), &saved)
+                .is_some()
+        );
+    }
+}
+
 fn detector_fixture() -> (ClientModel, Vec<NdArrayFrameSnapshot>) {
     let (model, [image, vectors, light, flags]) = model_with_sources([
         ("detector", "pixels"),

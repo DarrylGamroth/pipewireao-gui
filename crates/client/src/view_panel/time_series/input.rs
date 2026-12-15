@@ -137,6 +137,7 @@ impl TimeSeriesPanel {
         if let (Some(kind), Some(source)) = (self.presentation.runtime, &selection) {
             self.runtime_title = Some(super::runtime::chart_title(&spec.id, kind, source));
         }
+        self.presentation.preset_schema = None;
         self.presentation.selected_source = selection;
         // A different source can publish different units. Never carry a fixed
         // display range onto it, or overwrite the configured source's defaults.

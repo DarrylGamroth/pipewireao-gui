@@ -168,6 +168,8 @@ fn runtime_xy_chart_edits_persistence_restores_and_releases_the_last_observation
     assert!(plots.settings.as_ref().unwrap().entering_text());
     choose_setting(&mut plots, snapshot, "Persistence");
     type_setting(&mut plots, snapshot, "64");
+    choose_setting(&mut plots, snapshot, "Chart name");
+    type_setting(&mut plots, snapshot, "Tracked slope");
     let saved = [(
         plots.chart(i).id().to_owned(),
         plots.chart(i).saved_charts(),
@@ -175,6 +177,7 @@ fn runtime_xy_chart_edits_persistence_restores_and_releases_the_last_observation
     .into();
     let mut fresh = Measurements::default();
     fresh.restore_views(&saved);
+    assert_eq!(fresh.chart(0).title(), "Tracked slope");
     assert_eq!(fresh.panel_count(), 1);
     assert_eq!(
         fresh
@@ -200,6 +203,56 @@ fn runtime_xy_chart_edits_persistence_restores_and_releases_the_last_observation
             .any(|intent| matches!(intent, ClientIntent::StopObservation { .. }))
     );
     assert!(plots.observe(snapshot, vec![]).is_empty());
+}
+
+#[test]
+fn linked_cursor_follows_source_time_and_csv_export_preserves_existing_files() {
+    let mut plots = measurements();
+    let (mut model, [rms, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut plots, &mut model);
+    for sequence in 1..=2 {
+        sample(&mut model, rms, sequence, &[2., 3.]);
+        sample(&mut model, slopes, sequence, &[-0.25, 0.5]);
+        plots.ingest(model.snapshot(), &[0, 1]);
+    }
+    let snapshot = model.snapshot();
+    for index in [0, 1] {
+        plots.select(index);
+        choose_setting(&mut plots, snapshot, "Link cursor");
+    }
+    choose_setting(&mut plots, snapshot, "Seconds before latest");
+    type_setting(&mut plots, snapshot, "1");
+    for index in [0, 1] {
+        assert_eq!(
+            plots
+                .chart_mut(index)
+                .chart_settings()
+                .unwrap()
+                .cursor_age(),
+            Some(1.)
+        );
+        let mut terminal = Terminal::new(TestBackend::new(96, 32)).unwrap();
+        let frame = terminal
+            .draw(|f| plots.draw_panel(f, f.area(), index, Default::default()))
+            .unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("cursor 0.000000 s"), "{text}");
+    }
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("samples.csv");
+    choose_setting(&mut plots, snapshot, "CSV path");
+    type_setting(&mut plots, snapshot, path.to_str().unwrap());
+    let csv = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        csv.ends_with("1000000000,0,-0.25,0.5\n2000000000,1,-0.25,0.5\n"),
+        "{csv}"
+    );
+    plots.select(0);
+    choose_setting(&mut plots, snapshot, "CSV path");
+    type_setting(&mut plots, snapshot, path.to_str().unwrap());
+    assert!(plots.settings.as_ref().unwrap().entering_text());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
 }
 
 #[test]

@@ -25,6 +25,7 @@ pub struct Panel<K> {
     pub visible: bool,
     /// Only extra displays can be removed. Configured panels can be hidden.
     pub removable: bool,
+    pub chart: bool,
 }
 
 /// A GUI-only grouping, not a source, graph, or RTC execution group.
@@ -245,6 +246,7 @@ Preview {}: {} / {}",
                     status: status(&id).into(),
                     details,
                     visible,
+                    chart: view.can_rename_chart(),
                     removable: view.is_runtime_chart() || matches!(id, PanelTab::Instance(..)),
                     id,
                 })
@@ -286,6 +288,7 @@ Preview {}: {} / {}",
             status: String::new(),
             details: view_details(id, kind, Some(source)),
             visible: false,
+            chart: false,
             removable: matches!(tab, PanelTab::Instance(..)),
             id: tab,
         });
@@ -308,6 +311,7 @@ Preview {}: {} / {}",
                     status: status(&panel.id).into(),
                     details: panel.details.into(),
                     visible: visible(&panel.id),
+                    chart: false,
                     removable: false,
                     id: panel.id,
                 })
@@ -367,12 +371,14 @@ pub enum Action<K> {
     Reveal(K),
     SetVisibility(K, bool),
     RemoveView(K),
+    Rename(K, String),
 }
 
 /// Transient UI state. It contains no source selection or property drafts.
 pub struct Navigation<K> {
     pub search: String,
     selected: Option<K>,
+    rename: Option<(K, String)>,
     save_requested: bool,
     save_feedback: Option<Result<f64, String>>,
 }
@@ -382,6 +388,7 @@ impl<K> Default for Navigation<K> {
         Self {
             search: String::new(),
             selected: None,
+            rename: None,
             save_requested: false,
             save_feedback: None,
         }
@@ -490,6 +497,40 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                     ui.label("No matching panels.");
                 }
             });
+        if self.rename.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3))
+            && let Some(panel) = self
+                .selected
+                .as_ref()
+                .and_then(|id| find(groups, id))
+                .filter(|p| p.chart)
+        {
+            self.rename = Some((panel.id.clone(), panel.title.clone()));
+        }
+        if let Some((id, mut name)) = self.rename.take()
+            && find(groups, &id).is_some_and(|p| p.chart)
+        {
+            let response =
+                egui::Modal::new(ui.scope_id().with("chart-rename")).show(ui.ctx(), |ui| {
+                    ui.heading("Rename chart");
+                    let text = ui
+                        .add(egui::TextEdit::singleline(&mut name).char_limit(160))
+                        .accessible_name("Chart name");
+                    text.request_focus();
+                    ui.horizontal(|ui| {
+                        let save = ui.button("Save").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        (save, ui.button("Cancel").clicked())
+                    })
+                    .inner
+                });
+            if response.inner.0 {
+                actions.push(Action::Rename(id, name));
+            } else if !response.inner.1 && !response.should_close() {
+                self.rename = Some((id, name));
+            }
+        }
         actions
     }
 
@@ -591,6 +632,18 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                 };
                 ui.painter().set(background, egui::Shape::rect_filled(
                     reveal_response.rect.union(visibility_response.rect), 5.0, fill));
+            }
+            if panel.chart {
+                reveal_response.context_menu(|ui| {
+                    if ui.button("Rename chart…").clicked() {
+                        self.rename = Some((panel.id.clone(), panel.title.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Reset name").clicked() {
+                        actions.push(Action::Rename(panel.id.clone(), String::new()));
+                        ui.close();
+                    }
+                });
             }
             if reveal_response.clicked() {
                 self.select(panel.id.clone());

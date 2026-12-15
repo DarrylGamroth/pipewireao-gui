@@ -17,6 +17,7 @@ use pipewireao_gui::{
 fn chart_picker(
     ui: &mut egui::Ui,
     snapshot: &pipewireao_gui::client::ClientSnapshot,
+    target: Option<&pipewireao_gui::view_panel::ViewPanel>,
 ) -> Option<(ChartKind, ChartSource)> {
     let mut chart = None;
     let button = panel_actions::workspace_button(ui, Icon::Chart, "New chart")
@@ -45,6 +46,26 @@ fn chart_picker(
                 .max_height(300.)
                 .show(ui, |ui| {
                     let mut found = false;
+                    if let Some(view) = target {
+                        let presets = view.wfs_readout().map_or_else(
+                            || ChartSource::mirror(snapshot, view),
+                            |r| ChartSource::sensor(snapshot, r, view.title()),
+                        );
+                        for (kind, source, label) in presets {
+                            if kind != mode || !label.to_lowercase().contains(&filter) {
+                                continue;
+                            }
+                            found = true;
+                            if ui.button(label).clicked() {
+                                chart = Some((mode, source));
+                                search.clear();
+                                ui.close();
+                            }
+                        }
+                        if found {
+                            ui.separator();
+                        }
+                    }
                     for (source, label) in ChartSource::choices(snapshot) {
                         if !label.to_lowercase().contains(&filter) {
                             continue;
@@ -90,7 +111,7 @@ impl PipeWireAoApp {
                     .on_disabled_hover_text("Select a panel that supports extra views")
                     .clicked()
             }).inner;
-            chart = chart_picker(ui,snapshot);
+            chart = chart_picker(ui,snapshot,view.map(|v|v.0));
             arrange = panel_actions::workspace_button(ui, Icon::Arrange, "Arrange layout…").clicked();
         });
         if let Some((kind, source)) = chart {
@@ -112,15 +133,17 @@ impl PipeWireAoApp {
         let Some(tiles) = &mut self.tiles_workspace else {
             return;
         };
-        match source.create(kind, self.client_model.snapshot(), |id| {
+        match source.create_group(kind, self.client_model.snapshot(), |id| {
             self.views.iter().any(|view| view.id() == id)
         }) {
-            Ok(view) => {
-                let tab = PanelTab::View(view.id().into());
-                self.views.push(view);
-                tiles.register(tab.clone());
-                tiles.reveal(&tab);
-                self.navigation.select(tab);
+            Ok(views) => {
+                for view in views {
+                    let tab = PanelTab::View(view.id().into());
+                    self.views.push(view);
+                    tiles.register(tab.clone());
+                    tiles.reveal(&tab);
+                    self.navigation.select(tab);
+                }
             }
             Err(err) => self.workspace_notice = Some(err.into()),
         }
@@ -191,6 +214,19 @@ impl PipeWireAoApp {
                     self.reveal_panel(tab);
                 }
                 Action::SetVisibility(tab, visible) => self.set_panel_visibility(tab, visible),
+                Action::Rename(tab, name) => {
+                    if let PanelRoute::View(id, role) = tab.route()
+                        && let Some(mut chart) = self
+                            .views
+                            .iter_mut()
+                            .find(|v| v.id() == id)
+                            .and_then(|v| v.chart_mut(role.instance()))
+                            .and_then(|c| c.chart_settings())
+                        && let Err(message) = chart.rename(&name)
+                    {
+                        self.workspace_notice = Some(message);
+                    }
+                }
                 Action::RemoveView(tab) => self.edit_workspace_view(&tab, true),
             }
         }

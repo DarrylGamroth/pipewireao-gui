@@ -84,7 +84,8 @@ impl Detector {
             .expect("manual or initialized detector levels");
         let normalization = settings.normalize(levels);
         // Do not lock the scale to a blank integer startup frame.
-        if normalization.is_none() || levels.white - levels.black < 1.0 {
+        if normalization.is_none() || (image.integer_pixels() && levels.white - levels.black < 1.0)
+        {
             colors.automatic = None;
         } else {
             settings.effective_levels(colors.automatic);

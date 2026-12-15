@@ -184,6 +184,13 @@ impl ViewPanel {
             ConnectionStatus::Connecting => return "PipeWire connecting",
             ConnectionStatus::Connected => {}
         }
+        if self
+            .health
+            .get(&ViewBinding::Source)
+            .is_some_and(super::SourceHealth::stale)
+        {
+            return DATA_STALE;
+        }
         snapshot
             .observation(&ObservationId::new(self.id(), ViewBinding::Source), kind)
             .map_or(AWAITING_DATA, |observation| match observation.state {
@@ -202,6 +209,9 @@ impl ViewPanel {
     }
 
     pub(super) fn show_header(&self, ui: &mut egui::Ui, status: &str, engineering_access: bool) {
+        if let Some(h) = self.health.get(&ViewBinding::Source) {
+            h.schedule(ui);
+        }
         let label = if matches!(
             status,
             AWAITING_DATA
@@ -234,6 +244,12 @@ impl ViewPanel {
 
     pub(super) fn details(&self) -> PanelDetails {
         PanelDetails {
+            device: self
+                .health
+                .iter()
+                .filter(|(_, h)| !h.fields().is_empty())
+                .map(|(r, h)| (*r, h.fields().to_vec()))
+                .collect(),
             id: self.id().to_owned(),
             kind: self.kind(),
             source: if self.has_dm_panels() {
@@ -342,6 +358,7 @@ impl ViewPanel {
 }
 
 pub(super) struct PanelDetails {
+    device: std::collections::BTreeMap<ViewBinding, Vec<(&'static str, String)>>,
     id: String,
     kind: &'static str,
     source: Option<SourceBinding>,
@@ -391,6 +408,15 @@ impl PanelDetails {
         });
     }
 
+    fn show_device(&self, ui: &mut egui::Ui, role: ViewBinding) {
+        if let Some(fields) = self.device.get(&role) {
+            for (label, value) in fields {
+                ui.label(*label);
+                settings_value(ui, value);
+                ui.end_row();
+            }
+        }
+    }
     fn show_sources(&self, ui: &mut egui::Ui) {
         if self.source.is_none()
             && self.bindings.is_empty()
@@ -409,7 +435,7 @@ impl PanelDetails {
                         .default_open(true)
                         .show(ui, |ui| {
                             show_settings_grid(ui, ("view-source-fields", &self.id), |ui| {
-                                show_source_fields(ui, source);
+                                show_source_fields(ui, source);self.show_device(ui,ViewBinding::Source);
                                 for (label, value) in &self.source_metadata {
                                     ui.label(*label); settings_value(ui, value); ui.end_row();
                                 }
@@ -422,7 +448,7 @@ impl PanelDetails {
                         .default_open(true)
                         .show(ui, |ui| {
                             show_settings_grid(ui, ("view-native-binding-fields", &self.id, role), |ui| {
-                                show_source_fields(ui, &binding.source);
+                                show_source_fields(ui, &binding.source); self.show_device(ui,*role);
                                 for (label, value) in [
                                     ("Expected schema", binding.expected_schema.as_str()),
                                     ("Units", binding.units.as_str()),
@@ -607,6 +633,7 @@ mod tests {
             expected_schema: format!("{name}/1"),
         };
         let details = PanelDetails {
+            device: Default::default(),
             id: "wfs".into(),
             kind: "ndarray",
             source: Some(SourceBinding {

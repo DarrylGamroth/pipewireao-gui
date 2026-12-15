@@ -688,6 +688,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
                 status: panel.status,
                 details: panel.details,
                 visible: displayed.contains(&id),
+                chart: panel.chart,
                 removable: panel.removable,
             })
         })
@@ -700,6 +701,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
             status: String::new(),
             details: "Commands and outcomes for the attached RTC".into(),
             visible: displayed.contains(&Panel::RequestHistory),
+            chart: false,
             removable: false,
         });
     }
@@ -853,6 +855,7 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
     let (panel, visible) = match action {
         Action::Reveal(panel) => (panel, true),
         Action::SetVisibility(panel, visible) => (panel, visible),
+        Action::Rename(_, _) => return,
         Action::RemoveView(panel) => return app.remove_panel_view(panel),
     };
     app.workspace.maximized = false;

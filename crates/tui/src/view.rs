@@ -463,6 +463,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Esc", "Return"),
             ("Space", "Show/Hide"),
             ("N", "New chart"),
+            ("F3", "Rename chart"),
             ("S", "Save workspace"),
             ("+", "Add view"),
             ("- / Del", "Remove view"),

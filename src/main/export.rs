@@ -114,7 +114,7 @@ impl super::PipeWireAoApp {
         if let Some((filename, text)) = export::take_text(context) {
             self.export_job = Some(ExportJob::start(
                 filename.into(),
-                if filename == export::SPECTRUM_FILENAME {
+                if filename.ends_with(".csv") {
                     ("CSV", &["csv"])
                 } else {
                     ("Text", &["txt"])

@@ -224,13 +224,15 @@ class Fixture:
             raise AssertionError(('unexpected endpoint', path))
 
     @staticmethod
-    def sample(route, sequence, *, shape=(1, 1), schema='fixture/1', value=None, f64_values=None):
+    def sample(route, sequence, *, shape=(1, 1), schema='fixture/1', value=None, f64_values=None,
+               timestamp_ns=None):
         if f64_values is None:
             element, data = 18, struct.pack('<f', sequence if value is None else value)
         else:
             element, data = 19, struct.pack(f'<{len(f64_values)}d', *f64_values)
         identity = pod(1)
-        header = record(long(sequence), pod(3, struct.pack('<I', 0)), pod(3, struct.pack('<I', 0)), pod(1),
+        header = record(long(sequence), pod(3, struct.pack('<I', 0)), pod(3, struct.pack('<I', 0)),
+                        pod(1) if timestamp_ns is None else long(timestamp_ns),
                         pod(2, struct.pack('<I', 0)), pod(2, struct.pack('<I', 0)))
         metadata = record(pod(3, struct.pack('<I', 10)), long(100), long(sequence),
             pod_id(1), record(*(pod_id(extent) for extent in shape)),

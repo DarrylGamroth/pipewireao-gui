@@ -131,6 +131,25 @@ Shift+N or click **[N] Chart**. Choose **Time series** or **X–Y** and a
 live ndarray source. The TUI lists both plot types for each source.
 Type part of the node or media name to filter the list.
 
+Select an actuator or a subaperture before opening **New chart** to see
+shortcuts for its available measurements. A mirror offers demanded and
+applied values. **Compare demanded and applied** opens two histories with
+linked cursors. Each history retains its own samples. A Shack–Hartmann
+sensor offers flux and slopes for the selected subaperture, including an
+X–Y trajectory. Mean flux and slope RMS require the sensor summary source.
+A chart keeps the selection it started with when you move to another cell.
+
+Select a chart in Workspace and press `F3` to rename it. You can also use
+**Chart name** in Settings or right-click the GUI row. Clear the name to
+restore the automatic title. Copies have their own names. Use **Save
+Workspace** to keep them across launches.
+
+Mirror titles use the configured role or the instrument layout name for
+a generic DM. Cameras retain the configured sensor role. Check **Details**
+for manufacturer, model and device serial when the observed source publishes
+them. A queue may expose only the stream identity. A PipeWire object number
+does not identify a physical device.
+
 Choose channels in **Settings**. For example, on Classic, filter for
 `wfs-summary`, open a time series and select **Mean valid flux** under
 **Channels**. For a trajectory, open an X–Y chart and choose X and Y
@@ -143,6 +162,26 @@ to retain chart definitions, display settings and layout locally. Samples
 start fresh on reconnect. Use **−** or the TUI Delete key on a runtime
 chart to remove it. These actions leave the instrument configuration and
 RTC controls unchanged.
+
+Open **Settings → Analysis** for the sample count, mean, population standard
+deviation, RMS and extrema of each visible channel over the retained window.
+Set **Seconds before latest** to inspect the nearest sample. Enable **Link
+cursor by source timestamp** on the charts you want to compare. Choose
+sources that use the same clock. The GUI also shares the time under the
+pointer in a time plot. Each chart snaps to an actual sample and leaves
+the cursor absent outside its retained interval.
+
+Use **Export window CSV** in the GUI or enter a new **CSV path** in the
+TUI. The file contains source timestamps in nanoseconds, elapsed seconds
+and the selected channels in source units. Pause history to hold a window
+steady. The TUI leaves existing files untouched.
+
+Ordinary charts, mirror maps and image panels flag stale data after five
+seconds without sample progress. Spectrum displays keep their own timing
+rules. In the TUI, plain two-dimensional scalar arrays such as Classic’s
+focal-plane and residual images share detector zoom, palette and range
+controls. Views that require named planes, schemas or special overlays
+still need dedicated support.
 
 A `▾` marks a list of choices. Click the setting or press Enter or Right
 to open it. For **Ndarray source**, the list includes the configured source

@@ -4,6 +4,7 @@ use egui_plot::{GridInput, GridMark};
 use std::{borrow::Cow, collections::VecDeque, time::Duration};
 use web_time::Instant;
 
+mod analysis;
 mod channels;
 mod runtime;
 pub use runtime::{ChartKind, ChartSource};
@@ -59,6 +60,13 @@ use super::{
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeSeriesPresentation {
+    /// Local display override. The configured ID and source are immutable.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub link_cursor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runtime: Option<ChartKind>,
     /// Local display preferences for an owner-published frequency spectrum.
@@ -122,6 +130,7 @@ pub(super) fn binary_indicator_value(
 }
 
 struct Measurement {
+    timestamp_ns: i64,
     elapsed_seconds: f64,
     values: Vec<f64>,
 }
@@ -153,6 +162,8 @@ pub struct MeasurementPlot<'a> {
     pub schema: &'a str,
     pub axes: MeasurementAxes<'a>,
     pub time_bounds: [f64; 2],
+    pub cursor: Option<(f64, &'a [f64])>,
+    pub status: &'static str,
     history: &'a VecDeque<Measurement>,
     persistence: u8,
 }
@@ -250,7 +261,11 @@ pub(super) struct TimeSeriesPanel {
     origin: Option<(u64, i64)>,
     error: Option<String>,
     pub(super) runtime_title: Option<String>,
-    presentation: TimeSeriesPresentation,
+    pub(super) presentation: TimeSeriesPresentation,
+    last_progress: Option<Instant>,
+    stale: bool,
+    disconnected: bool,
+    cursor_ns: Option<i64>,
     paused: bool,
     awaiting_resume: bool,
     reset_plot: bool,
@@ -464,6 +479,10 @@ impl TimeSeriesPanel {
             axes,
             time_bounds,
             history: &self.history,
+            cursor: self
+                .cursor()
+                .map(|p| (p.elapsed_seconds, p.values.as_slice())),
+            status: self.status(),
             persistence: self.presentation.persistence,
         })
     }
@@ -481,7 +500,14 @@ impl TimeSeriesPanel {
             origin: None,
             error: None,
             runtime_title: None,
+            last_progress: None,
+            stale: false,
+            disconnected: false,
+            cursor_ns: None,
             presentation: TimeSeriesPresentation {
+                name: String::new(),
+                link_cursor: false,
+                preset_schema: None,
                 runtime: None,
                 spectrum: spec.is_spectrum().then(SpectrumSettings::default),
                 selected_channels: vec![true; spec.channel_count()],
@@ -526,6 +552,9 @@ impl TimeSeriesPanel {
         self.last_header = None;
         self.last_values = None;
         self.last_indicator_received = None;
+        self.last_progress = None;
+        self.stale = false;
+        self.cursor_ns = None;
     }
 
     pub(super) fn clear(&mut self) {
@@ -557,6 +586,7 @@ impl TimeSeriesPanel {
                     .and_then(|node| node.identity)
             })
             .flatten();
+        self.disconnected = snapshot.connection_status != ConnectionStatus::Connected;
         if self.source != source {
             self.clear();
             self.input_contract = None;
@@ -611,6 +641,14 @@ impl TimeSeriesPanel {
     }
 
     fn admit(&mut self, frame: &NdArrayFrameSnapshot, spec: &TimeSeriesView) -> Result<(), String> {
+        if self
+            .presentation
+            .preset_schema
+            .as_ref()
+            .is_some_and(|s| s != &frame.schema)
+        {
+            return Err("Chart source schema changed".into());
+        }
         if frame.schema == crate::schemas::WELCH_PSD_F64_V1 && !spec.is_spectrum() {
             return Err("Use a spectrum panel to display a Welch spectrum".into());
         }
@@ -718,6 +756,8 @@ impl TimeSeriesPanel {
             self.last_indicator_received = Some(Instant::now());
             return Ok(());
         }
+        self.last_progress = Some(Instant::now());
+        self.stale = false;
         self.last_values = Some(values.clone());
         if self.paused {
             return Ok(());
@@ -741,6 +781,7 @@ impl TimeSeriesPanel {
             self.history.pop_front();
         }
         self.history.push_back(Measurement {
+            timestamp_ns: timestamp,
             elapsed_seconds,
             values,
         });
@@ -781,11 +822,15 @@ impl TimeSeriesPanel {
     }
 
     pub(super) fn status(&self) -> &'static str {
-        if self.error.is_some() || self.source.is_none() {
+        if self.disconnected {
+            "Disconnected"
+        } else if self.error.is_some() || self.source.is_none() {
             DATA_UNAVAILABLE
         } else if self.awaiting_resume || (self.history.is_empty() && self.spectrum.is_none()) {
             AWAITING_DATA
-        } else if self.spectrum_stale() {
+        } else if self.paused {
+            "Paused"
+        } else if self.stale || self.spectrum_stale() {
             DATA_STALE
         } else {
             "Observed measurements"
@@ -812,7 +857,12 @@ impl TimeSeriesPanel {
         saved: &TimeSeriesPresentation,
         spec: &TimeSeriesView,
     ) -> bool {
-        if saved.runtime != self.presentation.runtime
+        if (!saved.name.is_empty() && !input::valid_text(&saved.name, 160))
+            || saved
+                .preset_schema
+                .as_deref()
+                .is_some_and(|s| saved.runtime.is_none() || !input::valid_text(s, 256))
+            || saved.runtime != self.presentation.runtime
             || (saved.runtime.is_some()
                 && (saved.selected_source.is_none()
                     || (saved.channels.is_none() && saved.channel_names.is_none())))
@@ -976,6 +1026,19 @@ impl TimeSeriesPanel {
                 ui.ctx().request_repaint_after(deadline - now);
             }
         }
+        if self.presentation.link_cursor
+            && let Some(timestamp) =
+                ui.data(|d| d.get_temp::<Option<i64>>(analysis::cursor_id(self.source)))
+        {
+            self.cursor_ns = timestamp;
+        }
+        if let Some(deadline) = self.deadline() {
+            self.expire_history(Instant::now());
+            if !self.stale {
+                ui.ctx()
+                    .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+            }
+        }
         show_panel_content(
             ui,
             egui::vec2(640.0, 360.0),
@@ -1023,7 +1086,8 @@ impl TimeSeriesPanel {
                             color,
                         );
                     } else {
-                        if self.awaiting_resume || self.error.is_some() {
+                        if self.awaiting_resume || self.error.is_some() || self.stale || self.paused
+                        {
                             ui.weak(self.status())
                                 .on_hover_text("Showing retained history");
                         }
@@ -1038,6 +1102,22 @@ impl TimeSeriesPanel {
                     egui::ScrollArea::vertical()
                         .id_salt(("series-settings", &spec.id))
                         .show(ui, |ui| {
+                            if spec.indicator().is_none() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Chart name");
+                                    let mut name = self.presentation.name.clone();
+                                    let edit = egui::TextEdit::singleline(&mut name)
+                                        .hint_text("Automatic").desired_width(150.).char_limit(160);
+                                    if ui.add(edit).accessible_name("Chart name").changed()
+                                        && (name.trim().is_empty() || input::valid_text(&name, 160))
+                                    {
+                                        self.presentation.name = if name.trim().is_empty() { String::new() } else { name };
+                                    }
+                                    if ui.button("Reset name").clicked() {
+                                        self.presentation.name.clear();
+                                    }
+                                });
+                            }
                             if spec.is_spectrum() {
                                 if let Some(error) = &self.error {
                                     ui.colored_label(ui.visuals().warn_fg_color, error);
@@ -1056,6 +1136,7 @@ impl TimeSeriesPanel {
                                 details.show(ui);
                                 return;
                             }
+                            self.analysis_settings(ui,spec);
                             self.xy_settings(ui, spec);
                             self.xy_plot_settings(ui, spec);
                             if !spec.is_xy() {

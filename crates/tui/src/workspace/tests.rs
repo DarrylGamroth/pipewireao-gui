@@ -912,6 +912,22 @@ fn new_chart_header_and_keyboard_open_the_same_searchable_picker() {
     }));
     app.key(KeyCode::Esc);
     app.key(KeyCode::F(2));
+    app.key(KeyCode::F(3));
+    for ch in "Slope trail".chars() {
+        app.key(KeyCode::Char(ch));
+    }
+    app.key(KeyCode::Enter);
+    assert_eq!(
+        app.measurements.views().last().unwrap().title(),
+        "Slope trail"
+    );
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(
+        rows.iter()
+            .any(|line| line.contains("Settings · Slope trail"))
+    );
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::F(2));
     app.key(KeyCode::Delete);
     assert_eq!(app.measurements.panel_count(), before);
 }

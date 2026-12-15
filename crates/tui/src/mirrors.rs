@@ -314,7 +314,16 @@ impl Mirrors {
 
     pub fn title(&self, panel: usize) -> String {
         let (index, role) = self.panels[panel];
-        role.title(&self.views[index])
+        let view = &self.views[index];
+        let title = role.title(view);
+        if view
+            .product_health(mirror_product(view, role))
+            .is_some_and(|h| h.stale())
+        {
+            format!("{title} · Stale")
+        } else {
+            title
+        }
     }
 
     pub fn panel_count(&self) -> usize {
@@ -349,6 +358,18 @@ impl Mirrors {
             &mut self.views[index],
             &mut self.displays[self.selected],
         ))
+    }
+
+    pub fn chart_presets(
+        &self,
+        i: usize,
+        snapshot: &ClientSnapshot,
+    ) -> Vec<(
+        pipewireao_gui::view_panel::ChartKind,
+        pipewireao_gui::view_panel::ChartSource,
+        String,
+    )> {
+        pipewireao_gui::view_panel::ChartSource::mirror(snapshot, &self.views[self.panels[i].0])
     }
 
     pub fn selected(&self) -> usize {

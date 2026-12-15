@@ -81,6 +81,16 @@ impl ChartSettings<'_> {
         &self.panel.presentation
     }
 
+    /// Set an independent chart name. Blank restores the automatically generated name.
+    pub fn rename(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if !name.is_empty() && !input::valid_text(name, 160) {
+            return Err("Use a single line of at most 160 bytes".into());
+        }
+        self.panel.presentation.name = name.to_owned();
+        Ok(())
+    }
+
     pub fn configured_source(&self) -> &SourceBinding {
         &self.spec.source
     }

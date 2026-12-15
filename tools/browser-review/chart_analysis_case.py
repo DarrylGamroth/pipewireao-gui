@@ -1,0 +1,47 @@
+"""Exercise chart naming and time-window export through the production browser."""
+import csv
+
+from browser_fixture import Fixture
+from review import click, text_at
+
+CONFIG = """schema_version: 11
+view:
+  - id: motion
+    title: Motion
+    kind: time_series
+    source: {node_name: fixture-queue, media_name: pixels}
+    expected_schema: fixture/1
+    units: pixel
+    channels: [{index: 0, title: X}]
+    egui: {open_on_start: true}
+"""
+
+
+class MotionFixture(Fixture):
+    def initial_sample(self, route, selection):
+        self.sample(route, 1, value=-0.25, timestamp_ns=123456789)
+
+
+def chart_analysis(page, url, attach):
+    fixture = MotionFixture(page, config=CONFIG)
+    attach(page, url)
+    click(page, 'Motion', side='tree', settled=True)
+    text_at(page, 'Observed measurements', side='display')
+    page.keyboard.press('F3')
+    text_at(page, 'Rename chart')
+    page.keyboard.press('ControlOrMeta+a')
+    page.keyboard.type('Lenslet motion')
+    page.keyboard.press('Enter')
+    text_at(page, 'Lenslet motion', side='tree')
+    click(page, 'Analysis', side='settings', settled=True)
+    with page.expect_download(timeout=10000) as event:
+        click(page, 'Export window CSV…', side='settings', settled=True)
+    download = event.value
+    assert download.failure() is None and download.suggested_filename == 'measurements.csv'
+    with download.path().open(encoding='utf-8', newline='') as stream:
+        header, row = csv.reader(stream)
+    download.delete()
+    assert header == ['timestamp_ns', 'elapsed_s', 'X (pixel)'], header
+    assert row == ['123456789', '0', '-0.25'], row
+    assert len(fixture.sample_routes) == 1
+    return dict(chart='Lenslet motion', samples=1)

@@ -7,7 +7,9 @@ pub(crate) mod hover;
 mod image_region;
 mod instances;
 pub use instances::SavedDisplay;
+mod health;
 pub(crate) mod layout;
+pub use health::SourceHealth;
 pub(crate) mod metadata;
 pub(crate) mod meters;
 mod ndarray;
@@ -183,6 +185,7 @@ impl PixelPanelContext<'_> {
 }
 
 pub struct ViewPanel {
+    health: BTreeMap<ViewBinding, SourceHealth>,
     state: ViewState,
     copies: Vec<instances::DisplayCopy>,
     panel_preview: bool,
@@ -436,6 +439,7 @@ impl ViewPanel {
         Self {
             state,
             copies: Vec::new(),
+            health: BTreeMap::new(),
             panel_preview: false,
             instrument_error: None,
         }
@@ -517,6 +521,10 @@ impl ViewPanel {
     }
 
     /// Declared display layers, not established scientific observations.
+    pub fn wfs_readout(&self) -> Option<&WfsReadout> {
+        self.overlay()?.readout.as_ref()
+    }
+
     pub fn overlay_spec(&self) -> Option<&crate::operator_view::OverlaySpec> {
         self.overlay().map(wfs_overlay::WfsOverlay::spec)
     }
@@ -540,16 +548,44 @@ impl ViewPanel {
         }
     }
 
+    pub(crate) fn can_rename_chart(&self) -> bool {
+        matches!(&self.state,ViewState::TimeSeries{spec,..} if spec.indicator().is_none())
+    }
+    pub(crate) fn chart_name(&self) -> Option<&str> {
+        let ViewState::TimeSeries { panel, .. } = &self.state else {
+            return None;
+        };
+        let name = panel.presentation.name.trim();
+        (!name.is_empty()).then_some(name)
+    }
+
     pub fn title(&self) -> &str {
         match &self.state {
             ViewState::VideoSource { spec, .. } => &spec.title,
             ViewState::NdArray { spec, .. } => &spec.title,
-            ViewState::DeformableMirror { spec, .. } => &spec.title,
+            ViewState::DeformableMirror { spec, .. } => {
+                let title = spec
+                    .title
+                    .split_once(" · ")
+                    .filter(|(_, units)| matches!(*units, "µm OPD" | "nm OPD" | "m OPD"))
+                    .map_or(spec.title.as_str(), |(name, _)| name);
+                if (title == "DM" || title.ends_with(" DM"))
+                    && let Some(key) = spec.instrument.as_deref()
+                {
+                    return spec
+                        .native_demanded
+                        .as_ref()
+                        .map(|d| d.layout.name())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(key);
+                }
+                title
+            }
             ViewState::ComponentStatus(spec) => &spec.title,
             ViewState::NodeProperties { spec, .. } => &spec.title,
-            ViewState::TimeSeries { spec, panel } => {
-                panel.runtime_title.as_deref().unwrap_or(&spec.title)
-            }
+            ViewState::TimeSeries { spec, panel } => self
+                .chart_name()
+                .unwrap_or_else(|| panel.runtime_title.as_deref().unwrap_or(&spec.title)),
         }
     }
 
@@ -612,6 +648,12 @@ impl ViewPanel {
 
     /// Product status from its independent owned observation.
     pub fn native_dm_status(&self, product: DeformableMirrorValues) -> Option<&'static str> {
+        if self
+            .product_health(product)
+            .is_some_and(SourceHealth::stale)
+        {
+            return Some(layout::DATA_STALE);
+        }
         self.dm()?.native_values_status(product)
     }
 
@@ -771,7 +813,9 @@ impl ViewPanel {
     /// Returns true once when a spectrum display needs repainting.
     pub fn expire_spectrum(&mut self, now: web_time::Instant) -> bool {
         match &mut self.state {
-            ViewState::TimeSeries { panel, .. } => panel.expire_spectrum(now),
+            ViewState::TimeSeries { panel, .. } => {
+                panel.expire_spectrum(now) | panel.expire_history(now)
+            }
             _ => false,
         }
     }
@@ -815,6 +859,7 @@ impl ViewPanel {
 
     /// Use one receive time for all simulator views in an observation poll.
     pub fn update_sources_at(&mut self, snapshot: &ClientSnapshot, received: web_time::Instant) {
+        self.refresh_health(snapshot, received);
         match &mut self.state {
             ViewState::NodeProperties { spec, panel, .. } => {
                 panel.update(snapshot, &spec.source);
@@ -1503,6 +1548,9 @@ impl ViewPanel {
             egui::UiBuilder::new().scope_id(id.with(content as u8).with(ui.layer_id())),
             |ui| {
                 if content != PanelContent::Settings {
+                    if let Some(h) = self.product_health(values) {
+                        h.schedule(ui);
+                    }
                     self.show_header(
                         ui,
                         self.native_dm_status(values).unwrap_or_else(|| {

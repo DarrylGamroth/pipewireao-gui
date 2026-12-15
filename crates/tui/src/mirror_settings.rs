@@ -268,6 +268,9 @@ impl Settings {
                 read_only("Media name", source.media_name.clone()),
             ]);
         }
+        if let Some(h) = view.product_health(product) {
+            details.extend(h.fields().iter().map(|(k, v)| read_only(k, v.clone())));
+        }
         sections.push((Group::Details, "Details".into(), details));
         let mut result = Vec::new();
         let mut shape = Section::new(Group::ShapeContributions, SHAPE_CONTRIBUTIONS, Vec::new());

@@ -342,6 +342,65 @@ fn draw_detector(
             span(y - top, height, 2 * u32::from(area.height), rows),
         )
     });
+    paint_image(
+        frame,
+        area,
+        raster,
+        [[top, left], [rows, columns]],
+        region,
+        true,
+    );
+}
+
+pub(super) fn scalar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    raster: Raster<'_>,
+    center: [f64; 2],
+) -> Rect {
+    if area.is_empty() {
+        return Rect::default();
+    }
+    let shape = raster.image.shape();
+    let size = shape.map(|n| n.div_ceil(raster.zoom));
+    let origin = std::array::from_fn(|i| {
+        ((center[i] * f64::from(shape[i])) as u32)
+            .saturating_sub(size[i] / 2)
+            .min(shape[i] - size[i])
+    });
+    let aspect = 2. * f64::from(size[1]) / f64::from(size[0]);
+    let width = area
+        .width
+        .saturating_sub(if area.width >= 28 { 12 } else { 0 })
+        .min((aspect * f64::from(area.height)).round() as u16)
+        .max(1);
+    let height = area
+        .height
+        .min((f64::from(width) / aspect).round() as u16)
+        .max(1);
+    let mut map = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    if let Some(n) = raster.normalization {
+        let (low, high) = n.labels();
+        crate::view::side_colorbar(frame, area, &mut map, &low, &high, |f| {
+            rgb(raster.palette.rgb(((1. - f) * 255.).round() as u8))
+        });
+    }
+    paint_image(frame, map, raster, [origin, size], None, false);
+    map
+}
+fn paint_image(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    raster: Raster<'_>,
+    [[top, left], [rows, columns]]: [[u32; 2]; 2],
+    region: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    peak: bool,
+) {
     // Peak binning preserves small lenslet spots at terminal resolution.
     let bins = |start: u32, extent: u32, count: u32| {
         (0..count).map(move |i| {
@@ -364,6 +423,13 @@ fn draw_detector(
             });
             let color = if selected_edge {
                 SELECTED
+            } else if !peak {
+                let value = raster
+                    .image
+                    .value((ys.start + ys.end - 1) / 2, (xs.start + xs.end - 1) / 2);
+                value
+                    .zip(raster.normalization)
+                    .map_or(UNAVAILABLE, |(v, n)| palette[usize::from(n.level(v))])
             } else {
                 let value = ys
                     .clone()

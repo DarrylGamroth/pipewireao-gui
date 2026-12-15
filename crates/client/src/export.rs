@@ -2,6 +2,11 @@
 
 use crate::fits_export::FitsExportRequest;
 
+const HISTORY_FILENAME: &str = "measurements.csv";
+pub(crate) fn queue_history(context: &egui::Context, text: String) {
+    queue_text(context, HISTORY_FILENAME, text);
+}
+
 pub const SPECTRUM_FILENAME: &str = "spectrum.csv";
 
 pub const EVENT_LOG_FILENAME: &str = "event-log.txt";
@@ -160,7 +165,7 @@ pub fn take_event_log(context: &egui::Context) -> Option<String> {
 }
 
 pub fn take_text(context: &egui::Context) -> Option<(&'static str, String)> {
-    [EVENT_LOG_FILENAME, SPECTRUM_FILENAME]
+    [EVENT_LOG_FILENAME, SPECTRUM_FILENAME, HISTORY_FILENAME]
         .into_iter()
         .find_map(|filename| {
             context

@@ -195,7 +195,7 @@ def main():
                                            'dm-deadline', 'sample-deadline', 'selection', 'workspace',
                                            'artifact-hdus', 'inspection-hdus', 'rtc-deadline',
                                            'http-deadlines', 'management-receipts',
-                                           'batch-disconnect', 'connection', 'spectrum', 'arrange-layout'), default='all')
+                                           'batch-disconnect', 'connection', 'spectrum', 'chart-analysis', 'arrange-layout'), default='all')
     args = parser.parse_args()
     if not args.url.startswith('http://127.0.0.1:'):
         parser.error('serve a task-owned browser review build on loopback')
@@ -235,6 +235,11 @@ def main():
             from inspection_hdus_case import inspection_hdus
             context, page = new()
             report['inspection_hdus'] = inspection_hdus(page, args.url, attach)
+            context.close()
+        if args.case in ('all', 'chart-analysis'):
+            from chart_analysis_case import chart_analysis
+            context, page = new()
+            report['chart_analysis'] = chart_analysis(page, args.url, attach)
             context.close()
         if args.case in ('all', 'spectrum'):
             from spectrum_case import spectrum

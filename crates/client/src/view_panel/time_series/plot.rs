@@ -180,6 +180,14 @@ impl TimeSeriesPanel {
                     .then(|| plot.pointer_coordinate())
                     .flatten()
                     .and_then(|position| self.nearest_measurement(position.x, start));
+                if self.presentation.link_cursor
+                    && let Some(p) = cursor
+                {
+                    plot.ctx().data_mut(|d| {
+                        d.insert_temp(analysis::cursor_id(self.source), Some(p.timestamp_ns))
+                    });
+                }
+                let cursor = cursor.or_else(|| self.cursor());
                 for (index, channel) in channels.iter().enumerate() {
                     if selected_channels[index] {
                         let color = series_color(schema, index, channel.index);
@@ -299,6 +307,17 @@ impl TimeSeriesPanel {
                         plot.ctx()
                             .input_mut(|input| input.smooth_scroll_delta.y = 0.);
                     }
+                }
+                if let Some(p) = self.cursor() {
+                    plot.points(
+                        egui_plot::Points::new(
+                            "Cursor",
+                            vec![[p.values[x] / x_aspect, p.values[y]]],
+                        )
+                        .radius(5.)
+                        .color(egui::Color32::WHITE)
+                        .allow_hover(false),
+                    );
                 }
                 if let Some(latest) = points.last() {
                     // Paint the marker over the trajectory while keeping hover

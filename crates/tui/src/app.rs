@@ -314,6 +314,16 @@ impl App {
         self.save_views(None);
     }
 
+    pub fn begin_chart(&mut self) {
+        let snapshot = self.graph.snapshot();
+        let presets = match self.view_target() {
+            Some(Panel::Mirror(i)) => self.mirrors.chart_presets(i, snapshot),
+            Some(Panel::Wfs(i)) => self.wfs.chart_presets(i, snapshot),
+            _ => vec![],
+        };
+        self.measurements.begin_chart(snapshot, presets);
+    }
+
     pub fn add_view(&mut self) {
         if !self.can_add_view() {
             return;
@@ -733,6 +743,10 @@ impl App {
             return true;
         }
         changed |= self.measurements.expire_spectra(Instant::now());
+        changed |= self.wfs.tick_sources();
+        for view in &mut self.mirrors.views {
+            changed |= view.tick_sources();
+        }
         changed |= self.finish_check() | self.finish_write();
         changed |= self.advance_transaction_batch();
         changed |= self.poll_session_settings();
@@ -1571,6 +1585,15 @@ impl App {
                         {
                             Ok(i) => {
                                 self.save_views(None);
+                                for companion in i + 1..self.measurements.panel_count() {
+                                    crate::workspace::apply(
+                                        self,
+                                        pipewireao_gui::workspace_navigation::Action::SetVisibility(
+                                            Panel::Chart(companion),
+                                            true,
+                                        ),
+                                    );
+                                }
                                 self.workspace.reveal_created_chart(i);
                                 crate::workspace::apply(
                                     self,
@@ -1711,8 +1734,19 @@ impl App {
         // Some terminals report Shift separately even for an uppercase character.
         if self.workspace.focused && !self.workspace.searching() && press {
             match key {
+                KeyCode::F(3) => {
+                    if let Some(Panel::Chart(i)) = self.view_target() {
+                        crate::workspace::apply(
+                            self,
+                            pipewireao_gui::workspace_navigation::Action::Reveal(Panel::Chart(i)),
+                        );
+                        self.measurements.rename(i);
+                        self.focus_settings();
+                    }
+                    return false;
+                }
                 KeyCode::Char('N') => {
-                    self.measurements.begin_chart(self.graph.snapshot());
+                    self.begin_chart();
                     return false;
                 }
                 KeyCode::Char('S') => {

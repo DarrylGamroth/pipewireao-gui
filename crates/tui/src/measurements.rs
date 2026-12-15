@@ -120,7 +120,11 @@ impl Measurements {
         Some(self.panels.len() - 1)
     }
 
-    pub fn begin_chart(&mut self, snapshot: &ClientSnapshot) {
+    pub fn begin_chart(
+        &mut self,
+        snapshot: &ClientSnapshot,
+        presets: Vec<(ChartKind, ChartSource, String)>,
+    ) {
         let choices = ChartSource::choices(snapshot)
             .into_iter()
             .flat_map(|(source, label)| {
@@ -134,7 +138,10 @@ impl Measurements {
             });
         self.picker = Some(crate::settings::Picker::new(
             "New chart · select a plot and source".into(),
-            choices,
+            presets
+                .into_iter()
+                .map(|(k, s, label)| ((k, s), format!("{} · {label}", k.label()), false))
+                .chain(choices),
         ));
     }
 
@@ -148,8 +155,12 @@ impl Measurements {
         source: ChartSource,
         snapshot: &ClientSnapshot,
     ) -> Result<usize, &'static str> {
-        let view = source.create(kind, snapshot, |id| self.id_in_use(id))?;
-        Ok(self.insert_chart(view, true))
+        let views = source.create_group(kind, snapshot, |id| self.id_in_use(id))?;
+        let index = self.panels.len();
+        for view in views {
+            self.insert_chart(view, true);
+        }
+        Ok(index)
     }
 
     fn insert_chart(&mut self, view: ViewPanel, open: bool) -> usize {
@@ -274,6 +285,12 @@ impl Measurements {
         });
     }
 
+    pub fn rename(&mut self, index: usize) {
+        self.select(index);
+        let name = self.chart(index).title().to_owned();
+        self.settings = Some(settings::Settings::rename(name));
+    }
+
     pub fn toggle_settings(&mut self) {
         self.settings = if self.settings.is_none() && self.has_plots() {
             Some(settings::Settings::default())
@@ -298,7 +315,16 @@ impl Measurements {
         let id = view.id().to_owned();
         if let Some(mut chart) = view.chart_settings() {
             settings.key(key, &mut chart, snapshot, &id);
+            let link = chart.presentation().link_cursor;
+            let timestamp = chart.cursor_timestamp();
             self.views[v].sync_chart_source(copy, snapshot);
+            if link {
+                for i in 0..self.panels.len() {
+                    if let Some(mut c) = self.chart_mut(i).chart_settings() {
+                        c.follow_cursor(timestamp);
+                    }
+                }
+            }
         }
         true
     }
@@ -390,7 +416,7 @@ impl Measurements {
         style: crate::view::PanelStyle,
     ) {
         let view = self.chart(index);
-        let title = self.role(index).title(view);
+        let title = self.role(index).title(&self.views[self.panels[index].0]);
         let block = style.block(&title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -416,6 +442,13 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         Line::raw("1 sample")
     } else {
         Line::raw(format!("{count} samples"))
+    };
+    let samples = if plot.status != "Observed measurements" {
+        Line::raw(format!("{} · {count} samples", plot.status))
+    } else if let Some((t, _)) = plot.cursor {
+        Line::raw(format!("{count} samples · cursor {t:.6} s"))
+    } else {
+        samples
     };
     frame.render_widget(samples, summary);
     if content.height < 5 || content.width < 16 {
@@ -519,6 +552,23 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     let latest = matches!(plot.axes, MeasurementAxes::Xy { .. })
         .then(|| series.last()?.2.last().copied())
         .flatten();
+    let mut markers: Vec<_> = latest
+        .into_iter()
+        .map(|p| (p, rgb(channel_color(0).to_array())))
+        .collect();
+    if let Some((t, v)) = plot.cursor {
+        match &plot.axes {
+            MeasurementAxes::Time { selected, .. } => markers.extend(
+                v.iter()
+                    .zip(*selected)
+                    .filter(|(_, show)| **show)
+                    .map(|(y, _)| ((t, *y), Color::White)),
+            ),
+            MeasurementAxes::Xy {
+                indices: [x, y], ..
+            } => markers.push(((v[*x], v[*y]), Color::White)),
+        }
+    }
     let factors = display_units.map(|unit| unit.factor());
     draw_chart(
         frame,
@@ -530,10 +580,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             factors,
             equal_axes_aspect,
             legend,
-            markers: latest
-                .into_iter()
-                .map(|p| (p, rgb(channel_color(0).to_array())))
-                .collect(),
+            markers,
             log: [false; 2],
             scatter: false,
         },

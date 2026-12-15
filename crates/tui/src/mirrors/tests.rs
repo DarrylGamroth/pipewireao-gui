@@ -14,6 +14,37 @@ use pipewireao_gui::{
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 use std::sync::Arc;
 
+#[test]
+fn paired_presets_follow_command_index_and_reject_replaced_sources() {
+    use pipewireao_gui::view_panel::ChartKind;
+    let mut mirrors = mirrors();
+    mirrors.set_actuator(0, 2);
+    let (model, _) = model();
+    let mut choices = mirrors.chart_presets(0, model.snapshot());
+    assert_eq!(choices.len(), 3);
+    let (kind, pair, _) = choices.pop().unwrap();
+    let mut charts = pair
+        .create_group(kind, model.snapshot(), |id| id == "runtime-chart-1")
+        .unwrap();
+    assert_eq!(charts.len(), 2);
+    assert_ne!(charts[0].id(), charts[1].id());
+    for (view, role) in charts.iter_mut().zip(["Demanded", "Applied"]) {
+        assert!(view.title().contains("actuator 3"));
+        let settings = view.chart_settings().unwrap();
+        assert!(settings.presentation().link_cursor);
+        assert_eq!(settings.channels()[0].index, 2);
+        assert_eq!(settings.channels()[0].title, role);
+        assert_eq!(settings.units(), "µm OPD");
+    }
+    assert!(
+        pair.create_group(ChartKind::Xy, model.snapshot(), |_| false)
+            .is_err()
+    );
+    let mut changed = model.snapshot().clone();
+    changed.nodes.pop();
+    assert!(pair.create_group(kind, &changed, |_| false).is_err());
+}
+
 fn mirrors() -> Mirrors {
     mirrors_with_grid(2, 2)
 }

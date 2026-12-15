@@ -64,6 +64,16 @@ pub enum WfsDisplay {
 impl WfsDisplay {
     pub const ALL: [Self; 3] = [Self::Detector, Self::Flux, Self::Slopes];
 
+    /// Observation whose progress determines whether this map is current.
+    pub fn binding(self) -> crate::client::ViewBinding {
+        use crate::client::ViewBinding;
+        match self {
+            Self::Detector => ViewBinding::Source,
+            Self::Flux => ViewBinding::Flux,
+            Self::Slopes => ViewBinding::Slopes,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Detector => "Detector",

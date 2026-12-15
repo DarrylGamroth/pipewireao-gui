@@ -18,6 +18,7 @@ fn groups() -> Vec<Group<u32>> {
                     status: "PipeWire offline".into(),
                     details: "source: wfs / image".into(),
                     visible: true,
+                    chart: false,
                     removable: false,
                 },
                 Panel {
@@ -27,11 +28,46 @@ fn groups() -> Vec<Group<u32>> {
                     status: "PipeWire offline".into(),
                     details: "source: wfs / image".into(),
                     visible: true,
+                    chart: false,
                     removable: false,
                 },
             ],
         }],
     }]
+}
+
+#[test]
+fn rename_shortcut_targets_only_the_selected_chart() {
+    let mut groups = groups();
+    let context = egui::Context::default();
+    let mut navigation = Navigation::default();
+    navigation.select(7);
+    let mut actions = Vec::new();
+    let key = |key| egui::RawInput {
+        events: vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = context.run_test_ui(key(egui::Key::F3), |ui| {
+        actions.extend(navigation.show(ui, &groups))
+    });
+    assert!(navigation.rename.is_none());
+    groups[0].groups[0].panels[0].chart = true;
+    let _ = context.run_test_ui(key(egui::Key::F3), |ui| {
+        actions.extend(navigation.show(ui, &groups))
+    });
+    assert_eq!(navigation.rename, Some((7, "WFS detector image".into())));
+    navigation.rename.as_mut().unwrap().1 = "New plot".into();
+    let _ = context.run_test_ui(key(egui::Key::Enter), |ui| {
+        actions.extend(navigation.show(ui, &groups))
+    });
+    assert_eq!(actions, vec![Action::Rename(7, "New plot".into())]);
+    assert!(navigation.rename.is_none());
 }
 
 #[test]
@@ -46,6 +82,7 @@ fn visibility_checkbox_requests_only_a_visibility_change() {
         status: "PipeWire offline".into(),
         details: "source: wfs / image".into(),
         visible: true,
+        chart: false,
         removable: false,
     };
     let mut icon_rect = egui::Rect::NOTHING;
@@ -197,6 +234,7 @@ fn visibility_checkboxes_share_a_column_across_nested_groups_and_long_titles() {
             status: String::new(),
             details: String::new(),
             visible: id != 4,
+            chart: false,
             removable: id == 2 || id == 4,
         };
         let groups = vec![

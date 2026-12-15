@@ -57,6 +57,17 @@ impl ViewPanel {
         snapshot: &ClientSnapshot,
         content: PanelContent,
     ) {
+        if content != PanelContent::Settings
+            && let Some(health) = self.health.get(&product.binding())
+        {
+            health.schedule(ui);
+            if health.stale() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    crate::view_panel::layout::DATA_STALE,
+                );
+            }
+        }
         let id = self.id().to_owned();
         let Some(overlay) = self.overlay_mut() else {
             return;

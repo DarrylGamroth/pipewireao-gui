@@ -308,6 +308,9 @@ impl ViewPanel {
         {
             *mode = mode.cycle(false);
         }
+        if let SavedDisplay::Chart(chart) = &mut saved {
+            chart.name.clear();
+        }
         self.append_display(&saved)
     }
 

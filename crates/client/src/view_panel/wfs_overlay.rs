@@ -59,7 +59,7 @@ pub(super) struct WfsOverlay {
     pub(super) catalog: std::sync::Arc<crate::operator_view::ColormapCatalog>,
     pub(super) mode: crate::workspace::WfsDisplay,
     spec: OverlaySpec,
-    readout: Option<readout::WfsReadout>,
+    pub(super) readout: Option<readout::WfsReadout>,
     model: Rc<OnceCell<WfsFixture>>,
     pub(super) presentation: WfsOverlayPresentation,
     preview: bool,

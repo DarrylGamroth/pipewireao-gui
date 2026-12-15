@@ -268,6 +268,49 @@ fn native_shwfs_flux_layers(output: &egui::FullOutput) -> usize {
 }
 
 #[test]
+fn shwfs_maps_expire_and_recover_with_the_detector_hidden() {
+    use crate::workspace::WfsDisplay;
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    establish_shwfs_observations(&mut snapshot);
+    snapshot
+        .observations
+        .retain(|o| o.id.binding != ViewBinding::Source);
+    snapshot
+        .ndarray_observation_groups
+        .get_mut("wfs")
+        .unwrap()
+        .frames
+        .remove(0);
+    let now = web_time::Instant::now();
+    panel.update_sources_at(&snapshot, now - std::time::Duration::from_secs(6));
+    let context = egui::Context::default();
+    for frozen in [true, false] {
+        if !frozen {
+            for frame in &mut snapshot
+                .ndarray_observation_groups
+                .get_mut("wfs")
+                .unwrap()
+                .frames
+            {
+                frame.header.as_mut().unwrap().sequence += 1;
+                frame.sample_revision += 1;
+            }
+        }
+        panel.update_sources_at(&snapshot, now);
+        for product in [WfsDisplay::Flux, WfsDisplay::Slopes] {
+            let output = context.run_test_ui(Default::default(), |ui| {
+                panel.show_wfs_product(ui, product, &snapshot, PanelContent::Display)
+            });
+            let stale = output
+                .shapes
+                .iter()
+                .any(|shape| shape_position(&shape.shape, layout::DATA_STALE).is_some());
+            assert_eq!(stale, frozen);
+        }
+    }
+}
+
+#[test]
 fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
     use crate::workspace::WfsDisplay;
     let (mut panel, mut snapshot) = native_shwfs_fixture();
@@ -2268,6 +2311,24 @@ pub(super) fn native_dm_panel(id: &str) -> ViewPanel {
     ViewPanel::new(OperatorViewSpec::DeformableMirrorActuatorMap(
         native_dm_spec(id),
     ))
+}
+
+#[test]
+fn mirror_titles_use_instrument_layout_for_generic_names_and_keep_named_roles() {
+    let title = |name: &str, instrument: Option<&str>| {
+        let mut spec = native_dm_spec("command");
+        spec.title = name.into();
+        spec.instrument = instrument.map(String::from);
+        let panel = ViewPanel::new(OperatorViewSpec::DeformableMirrorActuatorMap(spec));
+        assert_eq!(panel.id(), "command");
+        panel.title().to_owned()
+    };
+    assert_eq!(
+        title("Classic DM · µm OPD", Some("hsdm277")),
+        "Explicit owner layout"
+    );
+    assert_eq!(title("Tweeter · nm OPD", Some("tweeter")), "Tweeter");
+    assert_eq!(title("Classic DM · µm OPD", None), "Classic DM");
 }
 
 fn native_dm_spec(id: &str) -> DeformableMirrorActuatorMapView {

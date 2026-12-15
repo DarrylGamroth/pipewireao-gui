@@ -39,6 +39,8 @@ impl ChartKind {
 pub struct ChartSource {
     source: SourceMatchCriteria,
     identity: NodeIdentity,
+    preset: Option<Preset>,
+    companion: Option<Box<ChartSource>>,
 }
 
 impl ChartSource {
@@ -55,7 +57,15 @@ impl ChartSource {
                 if !input::valid_source(&source) {
                     return None;
                 }
-                Some((Self { source, identity }, label))
+                Some((
+                    Self {
+                        source,
+                        identity,
+                        preset: None,
+                        companion: None,
+                    },
+                    label,
+                ))
             })
             .collect();
         choices.sort_by(|a, b| a.1.cmp(&b.1));
@@ -83,8 +93,206 @@ impl ChartSource {
         let ViewState::TimeSeries { panel, spec } = &mut view.state else {
             unreachable!()
         };
-        panel.select_source(Some(self.source.clone()), spec, snapshot);
+        if let Some(p) = &self.preset {
+            panel.presentation.selected_source = Some(self.source.clone());
+            if p.kind != kind {
+                return Err("Chart geometry changed");
+            }
+            panel.presentation.preset_schema = Some(p.schema.clone());
+            let mut settings = super::ChartSettings { panel, spec };
+            settings
+                .rename(&p.label)
+                .map_err(|_| "Invalid preset title")?;
+            settings.set_channels(p.channels.clone(), vec![true; p.channels.len()])?;
+            settings.set_units(&p.units)?;
+            if kind == ChartKind::Xy {
+                let mut axes = input::raw_axes(true);
+                axes.x_index = p.channels[0].index;
+                axes.y_index = p.channels[1].index;
+                axes.x_axis_title = p.channels[0].title.clone();
+                axes.y_axis_title = p.channels[1].title.clone();
+                axes.x_units = p.units.clone();
+                axes.y_units = p.units.clone();
+                settings.set_axes(axes)?;
+            }
+            panel.update(snapshot, spec);
+        } else {
+            panel.select_source(Some(self.source.clone()), spec, snapshot);
+        }
         Ok(view)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Preset {
+    label: String,
+    kind: ChartKind,
+    channels: Vec<crate::operator_view::TimeSeriesChannel>,
+    units: String,
+    schema: String,
+}
+
+type Choices = Vec<(ChartKind, ChartSource, String)>;
+
+impl ChartSource {
+    fn preset(
+        snapshot: &ClientSnapshot,
+        source: &SourceBinding,
+        schema: &str,
+        units: &str,
+        kind: ChartKind,
+        label: String,
+        indices: &[(usize, &str)],
+    ) -> Option<Self> {
+        if snapshot.connection_status != ConnectionStatus::Connected {
+            return None;
+        }
+        let node = snapshot.resolve_ndarray_source(source)?;
+        let identity = node.identity?;
+        let source = SourceMatchCriteria::from_node(node);
+        if !input::valid_source(&source) {
+            return None;
+        }
+        let channels = indices
+            .iter()
+            .map(|&(index, title)| crate::operator_view::TimeSeriesChannel {
+                index,
+                title: title.into(),
+            })
+            .collect();
+        Some(Self {
+            source,
+            identity,
+            preset: Some(Preset {
+                label,
+                kind,
+                channels,
+                units: units.into(),
+                schema: schema.into(),
+            }),
+            companion: None,
+        })
+    }
+
+    /// Single-source charts share a clock cursor for comparison without inventing paired frames.
+    pub fn create_group(
+        &self,
+        kind: ChartKind,
+        snapshot: &ClientSnapshot,
+        in_use: impl Fn(&str) -> bool,
+    ) -> Result<Vec<ViewPanel>, &'static str> {
+        let mut first = self.create(kind, snapshot, &in_use)?;
+        if let Some(other) = &self.companion {
+            let mut second = other.create(kind, snapshot, |id| id == first.id() || in_use(id))?;
+            for view in [&mut first, &mut second] {
+                view.chart_settings().unwrap().link_cursor(true);
+            }
+            Ok(vec![first, second])
+        } else {
+            Ok(vec![first])
+        }
+    }
+
+    pub fn mirror(snapshot: &ClientSnapshot, view: &ViewPanel) -> Choices {
+        let ViewState::DeformableMirror { spec, .. } = &view.state else {
+            return vec![];
+        };
+        let i = view.selected_dm_actuator().unwrap_or(0);
+        let mut choices = vec![];
+        for (role, product) in [
+            ("Demanded", &spec.native_demanded),
+            ("Applied", &spec.native_applied),
+        ] {
+            let Some(p) = product else { continue };
+            if i >= p.layout.command_positions().len() {
+                continue;
+            }
+            let label = format!("{} · {role} · actuator {}", view.title(), i + 1);
+            if let Some(s) = Self::preset(
+                snapshot,
+                &p.source,
+                &p.expected_schema,
+                &p.units,
+                ChartKind::Time,
+                label.clone(),
+                &[(i, role)],
+            ) {
+                choices.push((ChartKind::Time, s, label));
+            }
+        }
+        if let [(_, first, _), (_, second, _)] = choices.as_slice() {
+            let mut pair = first.clone();
+            pair.companion = Some(Box::new(second.clone()));
+            choices.push((
+                ChartKind::Time,
+                pair,
+                format!("Compare demanded and applied · actuator {}", i + 1),
+            ));
+        }
+        choices
+    }
+
+    pub fn sensor(
+        snapshot: &ClientSnapshot,
+        readout: &crate::view_panel::WfsReadout,
+        title: &str,
+    ) -> Choices {
+        let Some(p) = readout.chart_products() else {
+            return vec![];
+        };
+        let i = readout.selected();
+        let mut choices = vec![];
+        let mut add = |product: &crate::operator_view::NativeShackHartmannProduct,
+                       units: &str,
+                       kind,
+                       label: String,
+                       channels: &[(usize, &str)]| {
+            let label = format!("{title} · {label}");
+            if let Some(source) = Self::preset(
+                snapshot,
+                &product.source,
+                &product.expected_schema,
+                units,
+                kind,
+                label.clone(),
+                channels,
+            ) {
+                choices.push((kind, source, label));
+            }
+        };
+        add(
+            &p.flux,
+            &p.flux_units,
+            ChartKind::Time,
+            format!("Flux · subaperture {}", i + 1),
+            &[(i, "Flux")],
+        );
+        for kind in ChartKind::ALL {
+            add(
+                &p.slopes,
+                &p.slope_units,
+                kind,
+                format!("Slopes · subaperture {}", i + 1),
+                &[(2 * i, "Slope X"), (2 * i + 1, "Slope Y")],
+            );
+        }
+        if let Some(summary) = &p.summary {
+            add(
+                summary,
+                &p.flux_units,
+                ChartKind::Time,
+                "Mean flux".into(),
+                &[(2, "Mean flux")],
+            );
+            add(
+                summary,
+                &p.slope_units,
+                ChartKind::Time,
+                "Slope RMS".into(),
+                &[(3, "RMS X"), (4, "RMS Y"), (5, "Magnitude")],
+            );
+        }
+        choices
     }
 }
 

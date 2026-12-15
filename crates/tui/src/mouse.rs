@@ -173,7 +173,7 @@ impl MouseTargets {
         }
         if self.workspace.contains(position) {
             if step.is_none() && self.workspace_chart.contains(position) {
-                app.measurements.begin_chart(app.graph.snapshot());
+                app.begin_chart();
                 return true;
             }
             if step.is_none() && self.workspace_add.contains(position) {

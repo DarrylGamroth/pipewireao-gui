@@ -85,6 +85,199 @@ fn snapshot(frame: NdArrayFrameSnapshot) -> ClientSnapshot {
     snapshot
 }
 
+#[test]
+fn chart_names_are_local_to_each_copy_and_restore_by_id() {
+    use crate::workspace::panel_routing::ViewRole;
+    let mut v = ViewPanel::new(OperatorViewSpec::TimeSeries(spec()));
+    let tab = v.add_view(ViewRole::Primary).unwrap();
+    v.chart_settings().unwrap().rename("Primary").unwrap();
+    let mut copy = v.chart_mut(1).unwrap().chart_settings().unwrap();
+    copy.rename("  Focus Δ  ").unwrap();
+    assert!(copy.rename("bad\nname").is_err());
+    assert!(copy.rename(&"α".repeat(81)).is_err());
+    let mut restored = ViewPanel::new(OperatorViewSpec::TimeSeries(spec()));
+    restored.restore_charts(&v.saved_charts());
+    assert_eq!(restored.id(), "measurements");
+    assert_eq!(restored.title(), "Primary");
+    assert_eq!(tab.title(std::slice::from_ref(&restored)), "Focus Δ");
+    restored
+        .chart_mut(1)
+        .unwrap()
+        .chart_settings()
+        .unwrap()
+        .rename("")
+        .unwrap();
+    assert_eq!(
+        tab.title(std::slice::from_ref(&restored)),
+        "Owner measurements 2"
+    );
+    restored.chart_settings().unwrap().rename(" ").unwrap();
+    assert_eq!(restored.title(), "Owner measurements");
+}
+
+#[test]
+fn admitted_history_expires_once_and_replay_does_not_extend_it() {
+    let mut panel = TimeSeriesPanel::new(&spec());
+    panel.update(&snapshot(frame(1, 1, 11)), &spec());
+    let deadline = panel.deadline().unwrap();
+    assert!(!panel.expire_history(deadline - Duration::from_millis(1)));
+    panel.update(&snapshot(frame(2, 1, 11)), &spec());
+    assert_eq!(panel.deadline(), Some(deadline));
+    assert!(panel.expire_history(deadline));
+    assert_eq!(panel.status(), DATA_STALE);
+    assert!(!panel.expire_history(deadline));
+    assert_eq!(panel.measurement_plot(&spec()).unwrap().points().len(), 1);
+    panel.paused = true;
+    assert_eq!(panel.status(), "Paused");
+    panel.paused = false;
+    panel.update(&snapshot(frame(3, 0, 0)), &spec());
+    assert_eq!(panel.status(), "Observed measurements");
+    assert_eq!(panel.history.len(), 1);
+}
+
+#[test]
+fn analysis_uses_only_visible_samples_and_snaps_to_real_source_timestamps() {
+    let mut spec = spec();
+    spec.channels[0].title = "=input,\"a\"".into();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    for (i, x) in [99., 1., 3.].into_iter().enumerate() {
+        let mut f = frame(i as u64, i as u64, i as i64 * 1_000_000_000);
+        f.bytes = Arc::new(SampleBytes::new(
+            [x, 5f32].into_iter().flat_map(f32::to_le_bytes).collect(),
+        ));
+        panel.update(&snapshot(f), &spec);
+    }
+    let mut c = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    c.set_time_window(1.).unwrap();
+    c.toggle_channel(1);
+    c.set_cursor(Some(0.7)).unwrap();
+    assert_eq!(c.cursor_timestamp(), Some(1_000_000_000));
+    assert_eq!(c.cursor_age(), Some(1.));
+    assert!(c.set_cursor(Some(2.)).is_err());
+    assert!(c.set_cursor(Some(f64::NAN)).is_err());
+    let rows = c.statistics();
+    assert_eq!(rows.len(), 2);
+    for expected in [
+        "At cursor 1",
+        "mean 2.00000e0",
+        "σ 1.00000e0",
+        "RMS 2.23607e0",
+        "min 1.00000e0",
+        "max 3.00000e0",
+    ] {
+        assert!(rows[1].1.contains(expected), "{}", rows[1].1);
+    }
+    let csv = c.history_csv().unwrap();
+    assert!(csv.contains("\"'=input,\"\"a\"\" (nm)\""), "{csv}");
+    assert!(csv.ends_with("1000000000,1,1\n2000000000,2,3\n"));
+    assert!(!csv.contains("Output"));
+    c.link_cursor(true);
+    c.follow_cursor(Some(0));
+    assert_eq!(c.cursor_age(), None);
+    c.follow_cursor(Some(1_900_000_000));
+    assert_eq!(c.cursor_age(), Some(0.));
+    c.set_cursor(None).unwrap();
+    c.toggle_channel(0);
+    assert!(c.history_csv().is_none());
+}
+
+#[test]
+fn analysis_controls_link_clear_and_export_the_xy_window() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let spec = xy_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(frame(1, 1, 200)), &spec);
+    panel.update(&snapshot(frame(2, 2, 400)), &spec);
+    panel.cursor_ns = Some(200);
+    let id = analysis::cursor_id(panel.source);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(440., 700.))
+        .build_ui_state(
+            |ui, panel| {
+                crate::export::set_available(ui.ctx());
+                panel.analysis_settings(ui, &spec);
+            },
+            panel,
+        );
+    for label in [
+        "Analysis",
+        "Link cursor by source timestamp",
+        "Export window CSV…",
+    ] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    assert!(harness.state().presentation.link_cursor);
+    assert_eq!(
+        harness.ctx.data(|d| d.get_temp::<Option<i64>>(id)),
+        Some(Some(200))
+    );
+    let (filename, csv) = crate::export::take_text(&harness.ctx).unwrap();
+    assert_eq!(filename, "measurements.csv");
+    assert!(
+        csv.starts_with("timestamp_ns,elapsed_s,\"Mean X slope (pixel)\",\"Mean Y slope (pixel)\""),
+        "{csv}"
+    );
+    assert_eq!(csv.lines().count(), 3);
+    harness.get_by_label("Clear cursor").click();
+    harness.run();
+    assert_eq!(
+        harness.ctx.data(|d| d.get_temp::<Option<i64>>(id)),
+        Some(None)
+    );
+    assert_eq!(harness.state().cursor_ns, None);
+}
+
+#[test]
+fn source_metadata_tracks_identity_and_duplicate_headers_do_not_refresh_idle_images() {
+    use crate::client::{
+        ObservationId, ObservationKind, ObservationSnapshot, ObservationState, ViewBinding,
+    };
+    use crate::view_panel::SourceHealth;
+    let sample = frame(1, 1, 10);
+    let source = sample.source;
+    let mut s = snapshot(sample);
+    s.connection_generation = Some(source.connection_generation);
+    s.observations.push(ObservationSnapshot {
+        id: ObservationId::new("image", ViewBinding::Source),
+        kind: ObservationKind::NdArray,
+        source,
+        state: ObservationState::Established,
+    });
+    s.nodes[0].info_properties = Arc::new(
+        [
+            ("object.serial".into(), "999".into()),
+            ("device.product.name".into(), "Camera".into()),
+        ]
+        .into(),
+    );
+    let mut h = SourceHealth::default();
+    let now = Instant::now();
+    h.observe(
+        &s,
+        "image",
+        ViewBinding::Source,
+        now - Duration::from_secs(6),
+    );
+    assert_eq!(h.fields(), &[("Model", "Camera".into())]);
+    assert!(h.stale() && h.tick() && !h.tick());
+    s.ndarray_frames.get_mut(&source).unwrap().sample_revision += 1;
+    s.graph_revision += 1;
+    Arc::make_mut(&mut s.nodes[0].info_properties).insert("device.serial".into(), "CAM-1".into());
+    h.observe(&s, "image", ViewBinding::Source, now);
+    assert!(h.stale());
+    assert_eq!(h.fields()[1], ("Device serial", "CAM-1".into()));
+    s.ndarray_frames.insert(source, frame(3, 2, 20));
+    h.observe(&s, "image", ViewBinding::Source, now);
+    assert!(!h.stale() && h.tick());
+    s.connection_generation = None;
+    h.observe(&s, "image", ViewBinding::Source, now);
+    assert!(h.fields().is_empty());
+}
+
 const INDICATOR_CONFIG: &str = r#"
 schema_version: 11
 view:
@@ -666,7 +859,9 @@ fn paused_chart_revalidates_source_connection_and_new_samples_before_retaining_h
             assert!(!panel.awaiting_resume);
             assert_eq!(
                 panel.status(),
-                if failure == 1 {
+                if failure == 0 {
+                    "Disconnected"
+                } else if failure == 1 {
                     AWAITING_DATA
                 } else {
                     DATA_UNAVAILABLE
@@ -787,6 +982,7 @@ fn interaction_fixture() -> (TimeSeriesView, TimeSeriesPanel, PanelDetails) {
     let mut panel = TimeSeriesPanel::new(&spec);
     for (index, values) in [[2., 8.], [4., 6.], [7., 3.]].into_iter().enumerate() {
         panel.history.push_back(Measurement {
+            timestamp_ns: index as i64 * 1_000_000_000,
             elapsed_seconds: index as f64,
             values: values.to_vec(),
         });
@@ -896,6 +1092,51 @@ fn ordinary_wheel_zooms_about_the_pointer_without_panning() {
             assert!(!after.auto_bounds.any());
         }
     }
+}
+
+#[test]
+fn hover_links_time_and_xy_plots_only_for_a_matching_connection_and_visible_sample() {
+    let (spec, mut trace, details) = interaction_fixture();
+    let (_, mut xy, xy_details) = interaction_fixture();
+    let context = egui::Context::default();
+    let id = egui::Id::unique("linked-waveform");
+    trace.presentation.link_cursor = true;
+    trace.source = Some(frame(1, 1, 0).source);
+    for _ in 0..3 {
+        interaction_frame(&context, &mut trace, &spec, &details, id, vec![]);
+    }
+    let memory = egui_plot::PlotMemory::load(&context, id.with("measurement-series")).unwrap();
+    let pointer = memory
+        .transform()
+        .position_from_point(&egui_plot::PlotPoint::new(0.8, 7.8));
+    interaction_frame(
+        &context,
+        &mut trace,
+        &spec,
+        &details,
+        id,
+        vec![egui::Event::PointerMoved(pointer)],
+    );
+    let id = egui::Id::unique("linked-xy");
+    xy.presentation.link_cursor = true;
+    let draw = |xy: &mut TimeSeriesPanel| {
+        interaction_frame(
+            &context,
+            xy,
+            &xy_spec(),
+            &xy_details,
+            id,
+            vec![egui::Event::PointerGone],
+        )
+    };
+    draw(&mut xy);
+    assert!(xy.cursor().is_none());
+    xy.source = trace.source;
+    draw(&mut xy);
+    assert_eq!(xy.cursor().unwrap().values, [4., 6.]);
+    xy.presentation.time_window_seconds = 0.5;
+    draw(&mut xy);
+    assert!(xy.cursor().is_none());
 }
 
 #[test]
@@ -1480,6 +1721,7 @@ fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
         times
             .iter()
             .map(|&elapsed_seconds| Measurement {
+                timestamp_ns: 0,
                 elapsed_seconds,
                 values: vec![],
             })
@@ -1620,6 +1862,7 @@ fn xy_lock_uses_the_selected_sources_visible_samples_and_survives_restore() {
     // Keep an older, larger sample outside the visible time window.
     panel.history.back_mut().unwrap().values = vec![100., 200.];
     panel.history.push_back(Measurement {
+        timestamp_ns: 0,
         elapsed_seconds: 30.,
         values: vec![-0.012, 0.017],
     });
@@ -1926,6 +2169,7 @@ fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label(
     panel.presentation.selected_channels = vec![true, false];
     for (time, values) in [(0.0, [9000.0, 9000.0]), (0.01, [0.012, 9000.0])] {
         panel.history.push_back(Measurement {
+            timestamp_ns: 0,
             elapsed_seconds: time,
             values: values.to_vec(),
         });
@@ -1984,6 +2228,7 @@ fn xy_prefix_uses_fixed_override_then_autoscaled_samples() {
     axes.y_range = Some([-1.0, 1.0]);
     let mut panel = TimeSeriesPanel::new(&spec);
     panel.history.push_back(Measurement {
+        timestamp_ns: 0,
         elapsed_seconds: 0.0,
         values: vec![8e-7, -8e-7],
     });
@@ -2049,6 +2294,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
         let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
         let mut panel = TimeSeriesPanel::new(&spec);
         panel.history.push_back(Measurement {
+            timestamp_ns: 0,
             elapsed_seconds: 0.,
             values: vec![1e-7, 2e-7],
         });
@@ -2068,6 +2314,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
             }
         }
         panel.history.push_back(Measurement {
+            timestamp_ns: 0,
             elapsed_seconds: 1.,
             values: vec![100., -50.],
         });
@@ -2328,7 +2575,7 @@ fn spectrum_expires_once_without_source_progress_and_accepts_a_restarted_clock()
         assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
     }
     panel.update(&ClientSnapshot::default(), &spec);
-    assert_eq!(panel.status(), DATA_UNAVAILABLE);
+    assert_eq!(panel.status(), "Disconnected");
 }
 
 #[test]

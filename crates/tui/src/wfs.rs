@@ -42,6 +42,9 @@ struct Sensor {
     instance: u16,
     display: WfsDisplay,
     shwfs: bool,
+    health: pipewireao_gui::view_panel::SourceHealth,
+    image: bool,
+    center: [f64; 2],
     title: String,
     source: SourceBinding,
     kind: &'static str,
@@ -110,10 +113,25 @@ impl Wfs {
                         let overlay = document
                             .overlays()
                             .iter()
-                            .find(|overlay| Some(overlay.id()) == view.overlay())?;
-                        let products = wfs_products(Some(overlay));
-                        if products.is_none()
-                            && !matches!(overlay, OverlaySpec::PyramidWavefrontSensor(spec)
+                            .find(|overlay| Some(overlay.id()) == view.overlay());
+                        let image = match view {
+                            OperatorViewSpec::NdArray(s) => {
+                                s.overlay.is_none()
+                                    && s.plane_name.is_none()
+                                    && s.expected_schema.is_none()
+                                    && s.ratatui.is_none()
+                                    && s.source.trigger_state.is_none()
+                                    && s.source.optical_classification.is_none()
+                                    && s.egui
+                                        .as_ref()
+                                        .is_none_or(|p| p.metadata_indicator.is_none())
+                            }
+                            _ => false,
+                        };
+                        let products = wfs_products(overlay);
+                        if !image
+                            && products.is_none()
+                            && !matches!(overlay, Some(OverlaySpec::PyramidWavefrontSensor(spec))
                                 if spec.native_flux.is_some())
                         {
                             return None;
@@ -141,7 +159,10 @@ impl Wfs {
                             title: title.clone(),
                             source: source.clone(),
                             kind,
-                            readout: WfsReadout::new(overlay).map(Rc::new),
+                            image,
+                            health: Default::default(),
+                            center: [0.5; 2],
+                            readout: overlay.and_then(WfsReadout::new).map(Rc::new),
                             flux: ColourScale::flux(),
                             detector: Detector::new(
                                 palette.unwrap_or(ScalarColormap::Grayscale),
@@ -186,7 +207,7 @@ impl Wfs {
 
     pub fn saved_views(&self) -> WfsViews {
         let mut saved = WfsViews::new();
-        for s in self.sensors.iter().filter(|s| s.shwfs) {
+        for s in self.sensors.iter().filter(|s| s.shwfs || s.image) {
             saved
                 .entry(s.id.clone())
                 .or_default()
@@ -207,7 +228,7 @@ impl Wfs {
             let Some(primary) = self
                 .sensors
                 .iter()
-                .position(|s| s.shwfs && &s.id == id && s.instance == 0)
+                .position(|s| (s.shwfs || s.image) && &s.id == id && s.instance == 0)
             else {
                 continue;
             };
@@ -227,8 +248,10 @@ impl Wfs {
                 s.detector.colors.restore(&view.detector, &self.catalog);
                 s.detector.zoom = view.zoom.clamp(1, s.zoom_limit());
                 s.flux.restore(&view.flux, &self.catalog);
-                s.display = view.display;
-                s.show_table = view.table;
+                if !s.image {
+                    s.display = view.display;
+                    s.show_table = view.table;
+                }
                 s.scale = if view.compact {
                     MapScale::Compact
                 } else {
@@ -240,18 +263,21 @@ impl Wfs {
 
     pub fn can_add_view(&self, index: usize) -> bool {
         self.sensors.get(index).is_some_and(|sensor| {
-            sensor.shwfs && self.sensors.iter().filter(|s| s.id == sensor.id).count() < MAX_PANELS
+            (sensor.shwfs || sensor.image)
+                && self.sensors.iter().filter(|s| s.id == sensor.id).count() < MAX_PANELS
         })
     }
 
     pub fn add_view(&mut self, index: usize) -> Option<usize> {
         let mut copy = self.sensors.get(index)?.clone();
         let count = self.sensors.iter().filter(|s| s.id == copy.id).count();
-        if !copy.shwfs || count >= MAX_PANELS {
+        if !(copy.shwfs || copy.image) || count >= MAX_PANELS {
             return None;
         }
         copy.instance = count as u16;
-        copy.display = copy.display.cycle(false);
+        if !copy.image {
+            copy.display = copy.display.cycle(false);
+        }
         copy.show_table = false;
         self.sensors.push(copy);
         Some(self.sensors.len() - 1)
@@ -309,6 +335,22 @@ impl Wfs {
         }
     }
 
+    pub fn chart_presets(
+        &self,
+        i: usize,
+        snapshot: &ClientSnapshot,
+    ) -> Vec<(
+        pipewireao_gui::view_panel::ChartKind,
+        pipewireao_gui::view_panel::ChartSource,
+        String,
+    )> {
+        let s = &self.sensors[i];
+        s.readout
+            .as_ref()
+            .map(|r| pipewireao_gui::view_panel::ChartSource::sensor(snapshot, r, &s.title))
+            .unwrap_or_default()
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }
@@ -341,7 +383,8 @@ impl Wfs {
     }
 
     pub fn showing_detector(&self) -> bool {
-        self.showing_map() && self.sensors[self.selected].display == WfsDisplay::Detector
+        self.sensors.get(self.selected).is_some_and(|s| s.image)
+            || self.showing_map() && self.sensors[self.selected].display == WfsDisplay::Detector
     }
 
     pub fn zoom(&mut self, key: KeyCode) {
@@ -557,6 +600,29 @@ impl Wfs {
         let Some(sensor) = self.sensors.get(self.selected) else {
             return Vec::new();
         };
+        if sensor.image {
+            let mut sections = sensor.colors().sections().into_iter().collect::<Vec<_>>();
+            sections.push(Section::new(
+                "Source",
+                "Source",
+                vec![Setting::read_only(
+                    Field::ReadOnly("Source"),
+                    "Source",
+                    sensor.source.node_name.clone(),
+                )],
+            ));
+            sections.push(Section::new(
+                "Details",
+                "Details",
+                sensor
+                    .health
+                    .fields()
+                    .iter()
+                    .map(|(k, v)| Setting::read_only(Field::ReadOnly(k), *k, v.clone()))
+                    .collect(),
+            ));
+            return sections;
+        }
         let Some(readout) = &sensor.readout else {
             return Vec::new();
         };
@@ -608,7 +674,15 @@ impl Wfs {
             Section::new(
                 "Details",
                 "Details",
-                vec![read_only("View ID", sensor.id.clone())],
+                std::iter::once(read_only("View ID", sensor.id.clone()))
+                    .chain(
+                        sensor
+                            .health
+                            .fields()
+                            .iter()
+                            .map(|(k, v)| read_only(k, v.clone())),
+                    )
+                    .collect(),
             ),
         ]);
         sections
@@ -625,6 +699,18 @@ impl Wfs {
     }
 
     pub fn select_from_map(&mut self, area: Rect, position: Position, zoom: Option<u32>) {
+        if let Some(sensor) = self.sensors.get_mut(self.selected).filter(|s| s.image)
+            && area.contains(position)
+        {
+            let side = 1. / f64::from(sensor.detector.zoom);
+            for (c, f) in sensor.center.iter_mut().zip([
+                (f64::from(position.y - area.y) + 0.5) / f64::from(area.height),
+                (f64::from(position.x - area.x) + 0.5) / f64::from(area.width),
+            ]) {
+                *c = ((*c - side / 2.).clamp(0., 1. - side) + side * f).clamp(0., 1.);
+            }
+            return;
+        }
         if let Some(layout) = self.shack_hartmann_layout()
             && let Some(index) = map::hit(
                 layout,
@@ -677,6 +763,13 @@ impl Wfs {
         }
     }
 
+    pub fn tick_sources(&mut self) -> bool {
+        let mut changed = false;
+        for sensor in &mut self.sensors {
+            changed |= sensor.health.tick();
+        }
+        changed
+    }
     pub fn meters_settling(&self) -> bool {
         self.sensors.iter().any(|s| s.detector.meters.is_settling())
     }
@@ -693,6 +786,10 @@ impl Wfs {
         // All visible siblings use the same canonical observation identity.
         // Only request the detector while its image (not its table) is shown.
         for (index, sensor) in self.sensors.iter_mut().enumerate() {
+            let role = sensor.display.binding();
+            sensor
+                .health
+                .observe(snapshot, &sensor.id, role, std::time::Instant::now());
             let maximum = snapshot
                 .resolve_ndarray_source(&sensor.source)
                 .and_then(|node| snapshot.detector_max_adu(node.identity?));
@@ -709,13 +806,16 @@ impl Wfs {
             .into_iter()
             .filter_map(|index| {
                 let panel = self.sensors.get(index)?;
-                let readout = panel.readout.as_ref()?;
+                let readout = panel.readout.as_ref();
+                if !panel.image && readout.is_none() {
+                    return None;
+                }
                 let primary = self
                     .sensors
                     .iter()
                     .position(|s| s.id == panel.id && s.instance == 0)?;
                 if panel.display == WfsDisplay::Detector
-                    && readout.shack_hartmann_layout().is_some()
+                    && readout.is_some_and(|r| r.shack_hartmann_layout().is_some())
                     && panel.kind == "ndarray"
                     && !panel.show_table
                 {
@@ -753,6 +853,10 @@ impl Wfs {
                 let sensor = &self.sensors[index];
                 if let Some(readout) = &sensor.readout {
                     intents.extend(readout.hide(&sensor.id));
+                } else if sensor.image {
+                    intents.push(pipewireao_gui::view_panel::WfsDetector::image_intent(
+                        snapshot, &sensor.id, None,
+                    ));
                 }
             }
         }
@@ -760,6 +864,12 @@ impl Wfs {
             let sensor = &self.sensors[index];
             if let Some(readout) = &sensor.readout {
                 intents.extend(readout.observe(snapshot, &sensor.id));
+            } else if sensor.image {
+                intents.push(pipewireao_gui::view_panel::WfsDetector::image_intent(
+                    snapshot,
+                    &sensor.id,
+                    Some(&sensor.source),
+                ));
             }
         }
         self.observing = visible;
@@ -788,6 +898,25 @@ impl Wfs {
         sensor.sync_row();
         let label = sensor.label();
         let block = style.block(&label);
+        let block = if sensor.health.stale() {
+            block.title_top(Line::from("Stale").yellow().right_aligned())
+        } else {
+            block
+        };
+        if sensor.image
+            && let Some(pixels) = pipewireao_gui::view_panel::WfsDetector::scalar(
+                snapshot,
+                &sensor.id,
+                &sensor.source,
+            )
+        {
+            let area = block.inner(content);
+            frame.render_widget(block, content);
+            let raster = sensor.detector.prepare(pixels, &sensor.id);
+            let map = map::scalar(frame, area, raster, sensor.center);
+            mouse.wfs_maps.push((map, Some(sensor.detector.zoom)));
+            return;
+        }
         let Some(readout) = &sensor.readout else {
             frame.render_widget(Paragraph::new(DATA_UNAVAILABLE).block(block), content);
             return;
@@ -966,6 +1095,9 @@ impl Wfs {
 
 impl Sensor {
     fn zoom_limit(&self) -> u32 {
+        if self.image {
+            return 64;
+        }
         let Some(layout) = self
             .readout
             .as_ref()
@@ -999,6 +1131,8 @@ impl Sensor {
     fn label(&self) -> String {
         if self.shwfs {
             self.display.title(&self.title, self.instance)
+        } else if self.instance > 0 {
+            format!("{} {}", self.title, self.instance + 1)
         } else {
             self.title.clone()
         }
