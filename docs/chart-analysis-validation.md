@@ -67,3 +67,39 @@ read-only bridge on loopback port 18091 used Classic's operator views and
   case downloaded CSV containing the replayed sample followed by the
   live sample. The `workspace` case restored both graph-only and configured
   connections. Neither case reported a page error.
+
+## Merged Classic release check
+
+The release check started from clean `main` at `cc98bc7` in the primary
+checkout after the fast-forward from `926f1ae`. The production browser
+requested replay on port 8081 but received only live frames. The native
+reader and metadata registry use different connection generations. The
+bridge projected the live sample onto the registry connection before
+looking up the reader's history, so the source identity check rejected it.
+
+The bridge now looks up the exact reader sample before changing its
+connection identity for delivery. The regression test
+`history_before_remapping_a_reader_to_the_registry_generation` received
+zero bytes before the fix and one 21-byte record afterward. It also
+checks the projected identity, live revision and replay watermark.
+
+Classic kept its original CPU session throughout the rollout. In the
+installed TUI the chart advanced from 27 to 47 samples. In a fresh
+production Chromium session on the LAN, four streams received history
+before their first live frame. Wavefront RMS opened with 202 samples.
+On loopback it opened with 631. Two successive Residual RMS exports on
+each host contained finite, nonnegative measurements and increasing
+timestamps. Under build load the loopback browser reported four sample
+acknowledgement timeouts and recovered. On a repeat LAN run after
+coverage, Wavefront RMS opened with 3,475 samples across 7.004 seconds
+and flagged 28 gaps. The two exports contained 3,586 and 3,627 samples.
+Chromium received 84 history messages and reported no timeouts or page
+errors. The cause of the intermittent timeouts remains unconfirmed.
+
+Formatting, workspace Clippy with warnings denied and the shared
+WebAssembly check passed. The native coverage script passed with
+89,258 of 96,944 lines (92.07%). Of 98 added Rust lines in this fix
+mapped by LCOV, 97 ran. The live release check also exercised the history
+message path. LLVM repeated the single profile mismatch warning described
+above. The private fixture tests used `TMPDIR=/tmp` to keep the owner
+socket names within the Unix socket path limit.

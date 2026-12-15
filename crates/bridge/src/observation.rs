@@ -114,6 +114,13 @@ struct EntryState {
 }
 
 impl EntryState {
+    fn publish_raw(&mut self, sample: Arc<SampleSnapshot>) {
+        if let SampleSnapshot::NdArray(frame) = sample.as_ref() {
+            self.history.push(frame);
+        }
+        self.latest = Some(sample);
+    }
+
     fn period(&self) -> Option<Duration> {
         self.periods.values().copied().min()
     }
@@ -259,10 +266,12 @@ impl SharedObservations {
         source: NodeIdentity,
         kind: ObservationKind,
         period: Duration,
-        sample: SampleSnapshot,
+        samples: impl IntoIterator<Item = SampleSnapshot>,
     ) -> Result<Observation, String> {
         self.subscribe_with(source, kind, period, move |entry, _| {
-            entry.state.lock().unwrap().latest = Some(Arc::new(sample));
+            for sample in samples {
+                entry.state.lock().unwrap().publish_raw(Arc::new(sample));
+            }
             Ok(thread::spawn(move || {
                 let mut state = entry.state.lock().unwrap();
                 while !state.stopping {
@@ -777,10 +786,7 @@ impl SourceObservation {
                             .any(|current| current == selection)
                     {
                         if selection.is_raw() {
-                            if let SampleSnapshot::NdArray(frame) = shared.as_ref() {
-                                state.history.push(frame);
-                            }
-                            state.latest = Some(shared);
+                            state.publish_raw(shared);
                         } else {
                             state.selected.insert(*selection, shared);
                         }

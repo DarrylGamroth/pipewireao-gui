@@ -89,26 +89,21 @@ impl Observation {
         if let Some(subscription) = &mut self.subscription {
             match subscription.poll_snapshot(now, Some(&snapshot)) {
                 Ok(delivery) => {
-                    if let Some(d) = &delivery {
-                        let prefix = subscription.history_prefix(&d.sample);
+                    if let Some((delivery, prefix)) = delivery {
                         for chunk in prefix.chunks(512 * 1024) {
                             batch.messages.push(wire::message(
                                 Kind::History,
-                                d.id,
+                                delivery.id,
                                 generation,
                                 Value::Bytes(chunk.to_vec()),
                             )?);
                         }
+                        batch.sample = Some(Sample::from_delivery(
+                            delivery,
+                            generation,
+                            profile(self.full).max_sample_bytes(),
+                        )?);
                     }
-                    batch.sample = delivery
-                        .map(|delivery| {
-                            Sample::from_delivery(
-                                delivery,
-                                generation,
-                                profile(self.full).max_sample_bytes(),
-                            )
-                        })
-                        .transpose()?;
                     batch.wake_at = subscription.next_wake(now);
                 }
                 Err(error) => {

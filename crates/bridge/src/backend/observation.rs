@@ -480,7 +480,7 @@ pub struct SampleSubscription {
     retired: bool,
 }
 impl SampleSubscription {
-    pub(crate) fn history_prefix(&mut self, sample: &SampleSnapshot) -> Vec<u8> {
+    fn history_prefix(&mut self, sample: &SampleSnapshot) -> Vec<u8> {
         let (Some(after), SampleSnapshot::NdArray(frame)) = (&mut self.history, sample) else {
             return vec![];
         };
@@ -551,14 +551,14 @@ impl SampleSubscription {
         Ok(sample)
     }
     fn poll_at(&mut self, now: Instant) -> Result<Option<SampleDelivery>, String> {
-        self.poll_snapshot(now, None)
+        Ok(self.poll_snapshot(now, None)?.map(|(delivery, _)| delivery))
     }
 
     pub(crate) fn poll_snapshot(
         &mut self,
         now: Instant,
         snapshot: Option<&pipewire_worker::GraphSnapshot>,
-    ) -> Result<Option<SampleDelivery>, String> {
+    ) -> Result<Option<(SampleDelivery, Vec<u8>)>, String> {
         // Mark only publications visible before reading the latest sample.
         // A publication racing the read still leaves a wakeup for the socket.
         self.changes().borrow_and_update();
@@ -598,16 +598,22 @@ impl SampleSubscription {
         } else {
             now + self.request.period
         };
+        // The ring is keyed by the native reader's generation. Look up its exact
+        // watermark before projecting the live sample into the registry session.
+        let prefix = self.history_prefix(&sample);
         let mut sample = (*sample).clone();
         match &mut sample {
             SampleSnapshot::Video(frame) => frame.source = self.request.source,
             SampleSnapshot::NdArray(frame) => frame.source = self.request.source,
         }
-        Ok(Some(SampleDelivery {
-            id,
-            deadline,
-            sample,
-        }))
+        Ok(Some((
+            SampleDelivery {
+                id,
+                deadline,
+                sample,
+            },
+            prefix,
+        )))
     }
     /// Whether this subscription is retired or its acknowledgement deadline expired.
     pub fn expired(&self) -> bool {
@@ -938,6 +944,75 @@ mod tests {
         assert_eq!(sample.source(), source());
     }
     #[test]
+    fn history_before_remapping_a_reader_to_the_registry_generation() {
+        let mut graph = snapshot();
+        graph.nodes[0].media_class = "Data/Source".into();
+        let session = ObservationSession::from_worker(
+            PipeWireWorker::for_test_snapshot(graph),
+            Arc::new(SharedObservations::new("unused".into())),
+            Profile::Restricted,
+        );
+        let request = SubscriptionRequest {
+            kind: ObservationKind::NdArray,
+            ..request()
+        };
+        let reader = NodeIdentity {
+            connection_generation: ConnectionGeneration(42),
+            ..request.source
+        };
+        let frames = [1, 2].map(|sequence| {
+            SampleSnapshot::NdArray(client::NdArrayFrameSnapshot {
+                source: reader,
+                sample_revision: sequence,
+                header: Some(client::SampleHeader {
+                    sequence,
+                    flags: 0,
+                    offset: 0,
+                    timestamp_nanoseconds: Some(sequence as i64 * 100),
+                    discontinuity: false,
+                    corrupted: false,
+                }),
+                metadata_records: vec![],
+                acquisition: None,
+                trigger_classification: None,
+                optical_classification: None,
+                native_shape: vec![1],
+                native_rank: 1,
+                rows: 1,
+                columns: 1,
+                element_type: client::NdArrayElementType::F32Le,
+                layout: client::NdArrayLayout::RowMajor,
+                schema: "bridge/test-f32/1".into(),
+                bytes: Arc::new(client::SampleBytes::new(
+                    (sequence as f32).to_le_bytes().to_vec(),
+                )),
+            })
+        });
+        let observation = session
+            .shared
+            .subscribe_owned_for_test(reader, request.kind, request.period, frames)
+            .unwrap();
+        let mut sub = SampleSubscription {
+            worker: Arc::downgrade(session.worker.as_ref().unwrap()),
+            profile: Profile::Restricted,
+            request,
+            observation,
+            revision: None,
+            history: Some(None),
+            next_delivery: Instant::now(),
+            credit: CreditLease::reserve(&session.credit).unwrap(),
+            retired: false,
+        };
+        let (delivery, prefix) = sub.poll_snapshot(Instant::now(), None).unwrap().unwrap();
+        assert_eq!(delivery.sample.source(), source());
+        assert_eq!(delivery.sample.sample_revision(), 2);
+        assert_eq!(prefix.len(), 17 + 4);
+        assert_eq!(prefix[..8], 1_u64.to_le_bytes());
+        assert_eq!(prefix[17..], 1_f32.to_le_bytes());
+        assert_eq!(sub.history, Some(Some(2)));
+    }
+
+    #[test]
     fn typed_credit_rejects_wrong_ack_and_retires_stalled_or_detached_consumer() {
         let session = ObservationSession::from_worker(
             PipeWireWorker::for_test_snapshot(snapshot()),
@@ -959,7 +1034,7 @@ mod tests {
                 source(),
                 ObservationKind::Video,
                 Duration::from_millis(20),
-                sample,
+                [sample],
             )
             .unwrap();
         let mut sub = SampleSubscription {
@@ -1024,7 +1099,7 @@ mod tests {
                     source(),
                     ObservationKind::Video,
                     request().period,
-                    sample,
+                    [sample],
                 )
                 .unwrap();
             SampleSubscription {
