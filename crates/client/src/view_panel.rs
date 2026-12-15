@@ -323,6 +323,9 @@ impl ViewPanel {
         &mut self,
         catalog: std::sync::Arc<crate::operator_view::ColormapCatalog>,
     ) {
+        if let Some(overlay) = self.overlay_mut() {
+            overlay.catalog = catalog.clone();
+        }
         match &mut self.state {
             ViewState::DeformableMirror { panel, .. } => panel.set_colormaps(catalog),
             ViewState::VideoSource { panel, .. } => panel.display.set_colormaps(catalog),
@@ -453,10 +456,10 @@ impl ViewPanel {
                     wfs_overlay::WfsOverlay::new((*overlay).clone(), Rc::clone(model))
                 });
                 let mut panel = Self::new(spec);
-                panel.set_colormaps(document.colormaps().clone());
                 if let Some(overlay) = overlay {
                     panel.set_overlay(overlay);
                 }
+                panel.set_colormaps(document.colormaps().clone());
                 panel
             })
             .collect()

@@ -164,7 +164,7 @@ impl Normalization {
         (self.fraction(value) * 255.0).round() as u8
     }
 
-    pub(super) fn fraction(self, value: f64) -> f64 {
+    pub(crate) fn fraction(self, value: f64) -> f64 {
         if value.is_nan() || value <= self.black {
             return 0.0;
         }

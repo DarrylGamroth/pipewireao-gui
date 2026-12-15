@@ -19,15 +19,15 @@ use measurements::StatisticsCache;
 #[cfg(test)]
 use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
-pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport};
-pub(crate) use render::format_level;
+pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, ScaleSettings, Viewport};
 pub use render::{DEFAULT_SCALE_PERCENTILE, SCALE_PERCENTILE_RANGE};
+pub(crate) use render::{format_level, percentile_bounds};
 
 pub(crate) struct AdditionalScale<'a> {
     pub automatic_levels: Option<DisplayLevels>,
-    pub levels: &'a Cell<Option<DisplayLevels>>,
+    pub settings: &'a ScaleSettings,
     pub drag_start: &'a Cell<Option<(f64, f64)>>,
-    pub color: fn(u8) -> egui::Color32,
+    pub gradient: fn(f64) -> [u8; 3],
     pub title: &'a str,
     pub units: Option<&'a str>,
 }
@@ -49,28 +49,30 @@ impl AdditionalScale<'_> {
             rect,
             levels.map(|levels| (levels.black, levels.white)),
             egui::Align::Min,
-            self.color,
+            |value| {
+                let [r, g, b] = self.settings.rgb(f64::from(value) / 255.0, self.gradient);
+                egui::Color32::from_rgb(r, g, b)
+            },
         );
     }
 
     fn update(&self, response: &egui::Response) -> Option<DisplayLevels> {
         if response.double_clicked_by(egui::PointerButton::Primary) {
-            self.levels.set(None);
+            self.settings.levels.set(None);
             self.drag_start.set(None);
         }
-        if let Some(levels) = self.levels.get().or(self.automatic_levels) {
+        if let Some(levels) = self.settings.levels.get().or(self.automatic_levels) {
             let mut start = self.drag_start.get();
             if let Some(((black, white), delta)) =
                 colorbar_drag(response, (levels.black, levels.white), &mut start)
             {
                 let (black, white) = dragged_levels(black, white, delta, response.rect.height());
-                if black.is_finite() && white.is_finite() && black < white {
-                    self.levels.set(Some(DisplayLevels { black, white }));
-                }
+                // Ignore drags outside the domain of the selected scale.
+                let _ = self.settings.set_levels(DisplayLevels { black, white });
             }
             self.drag_start.set(start);
         }
-        self.levels.get().or(self.automatic_levels)
+        self.settings.levels.get().or(self.automatic_levels)
     }
 }
 
@@ -170,6 +172,103 @@ pub(crate) struct ArrayDisplay {
     colorbar_drag_start: Option<(f64, f64)>,
     viewport: Viewport,
     viewport_dimensions: Option<[u32; 2]>,
+}
+
+/// Shared detector and lenslet controls. A new stretch or percentile needs
+/// fresh automatic bounds, while editing an exponent keeps the current limits.
+pub(crate) fn scale_controls(
+    ui: &mut egui::Ui,
+    scale: &mut Scale,
+    linear_threshold: &mut Option<f64>,
+    power_exponent: &mut f64,
+    scale_percentile: &mut f64,
+    limits: DisplayLevels,
+) -> bool {
+    let label = ui.label("Scale");
+    let previous_scale = *scale;
+    egui::ComboBox::from_id_salt("array-scale-mode")
+        .selected_text(scale.label())
+        .show_ui(ui, |ui| {
+            for choice_mode in Scale::ALL {
+                let choice = ui.selectable_value(scale, choice_mode, choice_mode.label());
+                if choice_mode == Scale::Log {
+                    choice.on_hover_text("Positive values only");
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+    if matches!(*scale, Scale::SymmetricLog | Scale::Asinh) {
+        let label = ui.label("Linear threshold");
+        let mut threshold =
+            linear_threshold.unwrap_or_else(|| automatic_threshold(limits.black, limits.white));
+        let speed = threshold * 0.01;
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::DragValue::new(&mut threshold)
+                        .range(f64::MIN_POSITIVE..=f64::MAX)
+                        .speed(speed)
+                        .custom_formatter(|value, _| format!("{value:.3e}")),
+                )
+                .labelled_by(label.id)
+                .changed()
+            {
+                *linear_threshold = Some(threshold);
+                ui.ctx().request_repaint();
+            }
+            if ui
+                .small_button("↺")
+                .on_hover_text("Auto: 1% of the display range magnitude")
+                .clicked()
+            {
+                *linear_threshold = None;
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.end_row();
+    }
+
+    if *scale == Scale::Power {
+        let label = ui.label("Exponent");
+        ui.add(
+            egui::DragValue::new(power_exponent)
+                .range(POWER_EXPONENT_RANGE)
+                .speed(0.01),
+        )
+        .labelled_by(label.id);
+        ui.end_row();
+    }
+
+    let label = ui.label("Percentile");
+    let previous = *scale_percentile;
+    let mut percentile = previous;
+    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let response = ui
+        .add(
+            egui::DragValue::new(&mut percentile)
+                .range(SCALE_PERCENTILE_RANGE)
+                .speed(0.01)
+                .max_decimals(2)
+                .suffix("%")
+                .update_while_editing(false),
+        )
+        .labelled_by(label.id)
+        .on_hover_text("Black: 100 − p · White: p");
+    let cancel_id = response.id.with("cancelled-percentile-edit");
+    let cancelled = ui
+        .data_mut(|data| data.remove_temp::<bool>(cancel_id))
+        .unwrap_or(false);
+    if escape && response.lost_focus() {
+        // egui 0.37 retains DragValue's text until the following focus-loss
+        // pass. Discard that delayed commit as well as the Escape frame.
+        ui.data_mut(|data| data.insert_temp(cancel_id, true));
+    } else if !cancelled {
+        *scale_percentile = percentile;
+    }
+    ui.end_row();
+    *scale != previous_scale || *scale_percentile != previous
 }
 
 impl ArrayDisplay {
@@ -884,104 +983,24 @@ impl ArrayDisplay {
 
     fn show_scale_settings(&mut self, ui: &mut egui::Ui, frame: Option<&dyn ScalarFrame>) {
         show_settings_grid(ui, "array-scale-grid", |ui| {
-            ui.label("Scale");
-            let previous_scale = self.scale;
-            egui::ComboBox::from_id_salt("array-scale-mode")
-                .selected_text(self.scale.label())
-                .show_ui(ui, |ui| {
-                    for scale in Scale::ALL {
-                        let choice = ui.selectable_value(&mut self.scale, scale, scale.label());
-                        if scale == Scale::Log {
-                            choice.on_hover_text("Positive values only");
-                        }
-                    }
-                });
-            ui.end_row();
-            if self.scale != previous_scale {
+            let limits = DisplayLevels {
+                black: self.black,
+                white: self.white,
+            };
+            if scale_controls(
+                ui,
+                &mut self.scale,
+                &mut self.linear_threshold,
+                &mut self.power_exponent,
+                &mut self.scale_percentile,
+                limits,
+            ) {
                 self.levels_initialized = false;
                 self.colorbar_drag_start = None;
                 if let Some(frame) = frame {
                     self.reset_levels(frame);
                 }
-                ui.ctx().request_repaint();
             }
-            if matches!(self.scale, Scale::SymmetricLog | Scale::Asinh) {
-                ui.label("Linear threshold");
-                let mut threshold = self
-                    .linear_threshold
-                    .unwrap_or_else(|| automatic_threshold(self.black, self.white));
-                let speed = threshold * 0.01;
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut threshold)
-                                .range(f64::MIN_POSITIVE..=f64::MAX)
-                                .speed(speed)
-                                .custom_formatter(|value, _| format!("{value:.3e}")),
-                        )
-                        .changed()
-                    {
-                        self.linear_threshold = Some(threshold);
-                        ui.ctx().request_repaint();
-                    }
-                    if ui
-                        .small_button("↺")
-                        .on_hover_text("Auto: 1% of the display range magnitude")
-                        .clicked()
-                    {
-                        self.linear_threshold = None;
-                        ui.ctx().request_repaint();
-                    }
-                });
-                ui.end_row();
-            }
-
-            if self.scale == Scale::Power {
-                let label = ui.label("Exponent");
-                ui.add(
-                    egui::DragValue::new(&mut self.power_exponent)
-                        .range(POWER_EXPONENT_RANGE)
-                        .speed(0.01),
-                )
-                .labelled_by(label.id);
-                ui.end_row();
-            }
-
-            let label = ui.label("Percentile");
-            let previous = self.scale_percentile;
-            let mut percentile = previous;
-            let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            let response = ui
-                .add(
-                    egui::DragValue::new(&mut percentile)
-                        .range(SCALE_PERCENTILE_RANGE)
-                        .speed(0.01)
-                        .max_decimals(2)
-                        .suffix("%")
-                        .update_while_editing(false),
-                )
-                .labelled_by(label.id)
-                .on_hover_text("Black: 100 − p · White: p");
-            let cancel_id = response.id.with("cancelled-percentile-edit");
-            let cancelled = ui
-                .data_mut(|data| data.remove_temp::<bool>(cancel_id))
-                .unwrap_or(false);
-            if escape && response.lost_focus() {
-                // egui 0.37 retains DragValue's text until the following focus-loss
-                // pass. Discard that delayed commit as well as the Escape frame.
-                ui.data_mut(|data| data.insert_temp(cancel_id, true));
-            } else if !cancelled {
-                self.scale_percentile = percentile;
-            }
-            if self.scale_percentile != previous {
-                if let Some(frame) = frame {
-                    self.reset_levels(frame);
-                } else {
-                    self.levels_initialized = false;
-                }
-                ui.ctx().request_repaint();
-            }
-            ui.end_row();
             if self.scale == Scale::Log
                 && self.levels_initialized
                 && (self.black <= 0.0 || self.white <= 0.0)

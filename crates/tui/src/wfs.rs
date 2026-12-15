@@ -6,7 +6,10 @@ use pipewireao_gui::{
         ColormapCatalog, OperatorViewDocument, OperatorViewSpec, OverlaySpec, ScalarColormap,
         SourceBinding,
     },
-    view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages},
+    view_panel::{
+        DATA_UNAVAILABLE, ShackHartmannFluxScale as FluxScale, WfsReadout, WfsSamples, pupil_color,
+        pupil_flux_percentages,
+    },
     workspace::{
         PanelTab, WfsDisplay,
         arrange::{MAX_PANELS, WfsViewSettings, WfsViews},
@@ -31,7 +34,7 @@ use crate::{
 };
 mod detector;
 mod map;
-use detector::Detector;
+use detector::{ColourScale, Detector};
 
 #[derive(Clone)]
 struct Sensor {
@@ -45,6 +48,7 @@ struct Sensor {
     readout: Option<Rc<WfsReadout>>,
     scale: MapScale,
     detector: Detector,
+    flux: ColourScale,
     rows: TableState,
     show_table: bool,
 }
@@ -72,7 +76,7 @@ enum Choice {
     Table(bool),
     Scale(MapScale),
     Stretch(Scale),
-    Colormap(ScalarColormap),
+    Colormap(Option<ScalarColormap>),
 }
 
 #[derive(Default)]
@@ -135,6 +139,7 @@ impl Wfs {
                             source: source.clone(),
                             kind,
                             readout: WfsReadout::new(overlay).map(Rc::new),
+                            flux: ColourScale::flux(),
                             detector: Detector::new(palette.unwrap_or(ScalarColormap::Grayscale)),
                             scale: MapScale::default(),
                             rows: TableState::default(),
@@ -178,7 +183,8 @@ impl Wfs {
                     display: s.display,
                     table: s.show_table,
                     compact: matches!(s.scale, MapScale::Compact),
-                    detector: s.detector.settings.clone(),
+                    detector: s.detector.colors.settings.clone(),
+                    flux: s.flux.settings.clone(),
                 });
         }
         saved
@@ -206,7 +212,8 @@ impl Wfs {
                     self.sensors.len() - 1
                 };
                 let s = &mut self.sensors[index];
-                s.detector.restore(&view.detector, &self.catalog);
+                s.detector.colors.restore(&view.detector, &self.catalog);
+                s.flux.restore(&view.flux, &self.catalog);
                 s.display = view.display;
                 s.show_table = view.table;
                 s.scale = if view.compact {
@@ -363,12 +370,13 @@ impl Wfs {
                         Choice::Table(table) => sensor.show_table = table,
                         Choice::Scale(scale) => sensor.scale = scale,
                         Choice::Stretch(scale) => {
-                            if sensor.detector.settings.scale != scale {
-                                sensor.detector.settings.scale = scale;
-                                sensor.detector.reset_levels();
+                            let colors = sensor.colors_mut();
+                            if colors.settings.scale != scale {
+                                colors.settings.scale = scale;
+                                colors.reset_levels();
                             }
                         }
-                        Choice::Colormap(map) => sensor.detector.settings.colormap = Some(map),
+                        Choice::Colormap(map) => sensor.colors_mut().settings.colormap = map,
                     }
                     self.changed = true;
                 }
@@ -404,7 +412,7 @@ impl Wfs {
                             .map(|(scale, label, current)| (Choice::Scale(scale), label, current)),
                     ),
                     Field::Stretch => {
-                        let current = self.sensors[self.selected].detector.settings.scale;
+                        let current = self.sensors[self.selected].colors().settings.scale;
                         settings.begin_choices(
                             row,
                             Scale::ALL.map(|mode| {
@@ -413,18 +421,19 @@ impl Wfs {
                         );
                     }
                     Field::Colormap => {
-                        let current = self.sensors[self.selected].detector.palette();
-                        settings.begin_choices(
-                            row,
-                            self.catalog.choices().map(|map| {
-                                let selected = current.id() == map.id();
-                                let name = map.name().to_owned();
+                        let sensor = &self.sensors[self.selected];
+                        let current = sensor.colors().palette();
+                        let choices = FluxScale::palettes(&self.catalog)
+                            .filter(|map| map.is_some() || sensor.display == WfsDisplay::Flux)
+                            .map(|map| {
+                                let selected = map.as_ref() == current;
+                                let name = FluxScale::palette_name(map.as_ref()).to_owned();
                                 (Choice::Colormap(map), name, selected)
-                            }),
-                        );
+                            });
+                        settings.begin_choices(row, choices);
                     }
                     Field::ResetLevels => {
-                        self.sensors[self.selected].detector.reset_levels();
+                        self.sensors[self.selected].colors_mut().reset_levels();
                         self.changed = true;
                     }
                     Field::Selection
@@ -437,7 +446,7 @@ impl Wfs {
                 },
                 Some(Action::Apply(edit)) if edit.field != Field::Selection => {
                     match self.sensors[self.selected]
-                        .detector
+                        .colors_mut()
                         .edit(edit.field, edit.text.text())
                     {
                         Ok(()) => self.changed = true,
@@ -518,8 +527,8 @@ impl Wfs {
             ),
             Section::new("Display", "Display", display),
         ];
-        if sensor.shwfs && sensor.display == WfsDisplay::Detector {
-            sections.extend(sensor.detector.sections());
+        if sensor.shwfs && matches!(sensor.display, WfsDisplay::Detector | WfsDisplay::Flux) {
+            sections.extend(sensor.colors().sections());
         }
         sections.extend([
             Section::new("Metadata", "Metadata", metadata),
@@ -718,6 +727,10 @@ impl Wfs {
         if !sensor.show_table
             && let Some(layout) = readout.shack_hartmann_layout()
         {
+            let rows = samples.as_ref().and_then(|samples| match samples {
+                WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
+                WfsSamples::Pupils(_) => None,
+            });
             let map = map::draw(
                 frame,
                 inner,
@@ -726,10 +739,8 @@ impl Wfs {
                     layout,
                     product: sensor.display,
                     detector: detector.map(|pixels| sensor.detector.prepare(pixels)),
-                    samples: samples.as_ref().and_then(|samples| match samples {
-                        WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
-                        WfsSamples::Pupils(_) => None,
-                    }),
+                    samples: rows,
+                    flux: &mut sensor.flux,
                     scale: sensor.scale,
                 },
             );
@@ -849,6 +860,20 @@ impl Wfs {
 }
 
 impl Sensor {
+    fn colors(&self) -> &ColourScale {
+        if self.display == WfsDisplay::Flux {
+            &self.flux
+        } else {
+            &self.detector.colors
+        }
+    }
+    fn colors_mut(&mut self) -> &mut ColourScale {
+        if self.display == WfsDisplay::Flux {
+            &mut self.flux
+        } else {
+            &mut self.detector.colors
+        }
+    }
     fn tab(&self) -> PanelTab {
         instance_tab(&self.id, self.instance)
     }

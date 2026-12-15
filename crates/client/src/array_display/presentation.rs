@@ -28,6 +28,87 @@ pub struct DisplayLevels {
     pub white: f64,
 }
 
+/// User choices only. Automatic levels are local to the live source.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScaleSettings {
+    pub colormap: Option<ScalarColormap>,
+    pub scale: super::Scale,
+    pub percentile: f64,
+    pub linear_threshold: Option<f64>,
+    pub power_exponent: f64,
+    pub levels: std::cell::Cell<Option<DisplayLevels>>,
+}
+
+impl Default for ScaleSettings {
+    fn default() -> Self {
+        Self {
+            colormap: None,
+            scale: Default::default(),
+            percentile: super::DEFAULT_SCALE_PERCENTILE,
+            linear_threshold: None,
+            power_exponent: super::default_power_exponent(),
+            levels: Default::default(),
+        }
+    }
+}
+
+impl ScaleSettings {
+    /// Preserve the full valid range used by the original flux maps.
+    pub fn flux() -> Self {
+        Self {
+            percentile: 100.0,
+            ..Self::default()
+        }
+    }
+
+    pub fn resolve(&mut self, catalog: &crate::operator_view::ColormapCatalog) {
+        self.colormap = self
+            .colormap
+            .as_ref()
+            .and_then(|map| catalog.resolve(map.id()));
+        self.power_exponent = super::valid_power_exponent(self.power_exponent);
+        self.linear_threshold = self.linear_threshold.filter(|v| v.is_finite() && *v > 0.0);
+        if !super::SCALE_PERCENTILE_RANGE.contains(&self.percentile) {
+            self.percentile = 100.0;
+        }
+        self.levels.set(
+            self.levels
+                .get()
+                .filter(|levels| self.normalize(*levels).is_some()),
+        );
+    }
+
+    pub fn normalize(&self, levels: DisplayLevels) -> Option<super::Normalization> {
+        super::Normalization::new(
+            self.scale,
+            levels.black,
+            levels.white,
+            self.linear_threshold,
+            self.power_exponent,
+        )
+    }
+
+    pub fn set_levels(&self, levels: DisplayLevels) -> Result<(), &'static str> {
+        if self.normalize(levels).is_none() {
+            return Err(if self.scale == super::Scale::Log {
+                "Log requires 0 < Black < White"
+            } else {
+                "Black must be below White"
+            });
+        }
+        self.levels.set(Some(levels));
+        Ok(())
+    }
+
+    pub fn rgb(&self, fraction: f64, fallback: fn(f64) -> [u8; 3]) -> [u8; 3] {
+        match &self.colormap {
+            Some(map) => map.rgb((fraction * 255.0).round() as u8),
+            None => fallback(fraction),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(from = "SavedArrayPresentation")]
 pub struct ArrayPresentation {

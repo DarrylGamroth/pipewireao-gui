@@ -61,6 +61,9 @@ impl ViewPanel {
         let Some(overlay) = self.overlay_mut() else {
             return;
         };
+        if product == WfsDisplay::Flux && content != PanelContent::Display {
+            overlay.show_flux_settings(ui, snapshot, &id);
+        }
         let (
             Some(readout),
             Some(native),
@@ -135,12 +138,12 @@ impl ViewPanel {
                 super::WfsOverlay::flux_bar(
                     layers,
                     &overlay.flux_drag_start,
-                    super::flux_scale(&data),
+                    super::flux_scale(&data, &layers.flux),
                     Some(readout.flux_units()),
                 )
                 .show(ui, rect, response.id.with("flux-scale"));
             }
-            presentation.flux_levels.set(layers.flux_levels.get());
+            presentation.flux = layers.flux.clone();
             presentation.show_subapertures = !presentation.show_flux || samples.is_empty();
             presentation.slope_scale = layers.slope_scale;
             presentation.overlay_opacity = 1.0;

@@ -528,7 +528,7 @@ fn detector_uses_full_frame_levels_and_zooms_into_the_selected_pixels() {
         first[(area.right() + 1, area.y)].fg,
         Color::Rgb(255, 255, 255)
     );
-    wfs.sensors[0].detector.settings.colormap = Some(ScalarColormap::Viridis);
+    wfs.sensors[0].detector.colors.settings.colormap = Some(ScalarColormap::Viridis);
     wfs.zoom(KeyCode::Char('='));
     let (second, (area, zoom)) = draw(&mut wfs);
     assert_eq!(zoom, Some(2));
@@ -583,12 +583,72 @@ fn detector_uses_full_frame_levels_and_zooms_into_the_selected_pixels() {
             .collect::<String>()
     };
     assert!(small.contains("1 ████████ 16"));
-    wfs.sensors[0].detector.settings.scale = Scale::Power;
+    wfs.sensors[0].detector.colors.settings.scale = Scale::Power;
     assert_eq!(draw(&mut wfs).0[pixel].fg, viridis(0));
-    wfs.sensors[0].detector.edit(Field::White, "11").unwrap();
+    wfs.sensors[0]
+        .detector
+        .colors
+        .edit(Field::White, "11")
+        .unwrap();
     let (fourth, _) = draw(&mut wfs);
     assert_eq!(fourth[(area.right() - 2, area.y + 1)].fg, viridis(140));
     assert!(observe(&mut wfs, &mut model, true).is_empty());
+}
+
+fn choose(wfs: &mut Wfs, field: &str, value: &str) {
+    for key in [KeyCode::Char('/')]
+        .into_iter()
+        .chain(std::iter::repeat_n(KeyCode::Backspace, 24))
+        .chain(field.chars().map(KeyCode::Char))
+        .chain([KeyCode::Enter, KeyCode::Enter])
+        .chain(value.chars().map(KeyCode::Char))
+        .chain([KeyCode::Enter])
+    {
+        assert!(wfs.settings_key(key));
+    }
+}
+
+#[test]
+fn flux_choices_are_independent_of_detector_and_other_views() {
+    use pipewireao_gui::array_display::{DisplayLevels, ScaleSettings};
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let copy = wfs.add_view().unwrap();
+    wfs.select_sensor(copy);
+    wfs.toggle_settings();
+    choose(&mut wfs, "Colormap", "vir");
+    choose(&mut wfs, "Colour scale", "log");
+    choose(&mut wfs, "Percentile", "98");
+    wfs.sensors[copy].flux.automatic = Some(DisplayLevels {
+        black: 1.,
+        white: 100.,
+    });
+    choose(&mut wfs, "Black", "3");
+    let mut expected = ScaleSettings::flux();
+    expected.colormap = Some(ScalarColormap::Viridis);
+    expected.scale = Scale::Log;
+    expected.percentile = 98.;
+    expected
+        .set_levels(DisplayLevels {
+            black: 3.,
+            white: 100.,
+        })
+        .unwrap();
+    assert_eq!(wfs.sensors[copy].flux.settings, expected);
+    assert_eq!(
+        wfs.sensors[copy].detector.colors.settings,
+        ScaleSettings::default()
+    );
+    assert_eq!(wfs.sensors[0].flux.settings, ScaleSettings::flux());
+    let saved = serde_json::to_string(&wfs.saved_views()).unwrap();
+    let mut restored = Wfs::default();
+    restored.configure(Some(&views()));
+    restored.restore_views(&serde_json::from_str(&saved).unwrap());
+    assert_eq!(restored.sensors[copy].flux.settings, expected);
+    choose(&mut wfs, "Reset levels", "");
+    assert_eq!(wfs.sensors[copy].flux.settings.levels.get(), None);
+    choose(&mut wfs, "Colormap", "blue");
+    assert_eq!(wfs.sensors[copy].flux.settings.colormap, None);
 }
 
 #[test]
@@ -597,51 +657,56 @@ fn detector_choices_filter_validate_and_restore_per_view() {
     wfs.configure(Some(&views()));
     let copy = wfs.add_view().unwrap();
     wfs.toggle_settings();
-    let choose = |wfs: &mut Wfs, field: &str, value: &str| {
-        for key in [KeyCode::Char('/')]
-            .into_iter()
-            .chain(std::iter::repeat_n(KeyCode::Backspace, 24))
-            .chain(field.chars().map(KeyCode::Char))
-            .chain([KeyCode::Enter, KeyCode::Enter])
-            .chain(value.chars().map(KeyCode::Char))
-            .chain([KeyCode::Enter])
-        {
-            assert!(wfs.settings_key(key));
-        }
-    };
     choose(&mut wfs, "Colormap", "vir");
-    assert_eq!(*wfs.sensors[0].detector.palette(), ScalarColormap::Viridis);
+    assert_eq!(
+        *wfs.sensors[0].detector.colors.palette().unwrap(),
+        ScalarColormap::Viridis
+    );
     choose(&mut wfs, "Percentile", "97");
-    assert_eq!(wfs.sensors[0].detector.settings.percentile, 97.);
+    assert_eq!(wfs.sensors[0].detector.colors.settings.percentile, 97.);
     choose(&mut wfs, "Percentile", "101");
     assert!(wfs.settings_input().is_some());
     wfs.settings_key(KeyCode::Esc);
-    assert_eq!(wfs.sensors[0].detector.settings.percentile, 97.);
+    assert_eq!(wfs.sensors[0].detector.colors.settings.percentile, 97.);
     choose(&mut wfs, "Colour scale", "log");
-    let detector = &mut wfs.sensors[0].detector;
+    let detector = &mut wfs.sensors[0].detector.colors;
     assert_eq!(detector.settings.scale, Scale::Log);
-    detector.settings.levels = Some(pipewireao_gui::array_display::DisplayLevels {
-        black: 1.,
-        white: 10.,
-    });
+    detector
+        .settings
+        .levels
+        .set(Some(pipewireao_gui::array_display::DisplayLevels {
+            black: 1.,
+            white: 10.,
+        }));
     assert!(detector.edit(Field::Black, "0").is_err());
     assert!(detector.edit(Field::White, "NaN").is_err());
     detector.edit(Field::Black, "0.5").unwrap();
     choose(&mut wfs, "Colour scale", "asinh");
-    let detector = &mut wfs.sensors[0].detector;
-    assert!(detector.settings.levels.is_none());
+    let detector = &mut wfs.sensors[0].detector.colors;
+    assert!(detector.settings.levels.get().is_none());
     assert!(detector.edit(Field::Threshold, "-1").is_err());
     detector.edit(Field::Threshold, "1").unwrap();
     detector.edit(Field::Threshold, "auto").unwrap();
     assert!(detector.settings.linear_threshold.is_none());
     choose(&mut wfs, "Colour scale", "power");
-    let detector = &mut wfs.sensors[0].detector;
+    let detector = &mut wfs.sensors[0].detector.colors;
     assert!(detector.edit(Field::Exponent, "0").is_err());
     choose(&mut wfs, "Exponent", "2");
-    assert_eq!(wfs.sensors[0].detector.settings.power_exponent, 2.);
+    assert_eq!(wfs.sensors[0].detector.colors.settings.power_exponent, 2.);
     choose(&mut wfs, "Reset levels", "");
-    assert!(wfs.sensors[0].detector.settings.levels.is_none());
-    assert_eq!(wfs.sensors[copy].detector.settings, Default::default());
+    assert!(
+        wfs.sensors[0]
+            .detector
+            .colors
+            .settings
+            .levels
+            .get()
+            .is_none()
+    );
+    assert_eq!(
+        wfs.sensors[copy].detector.colors.settings,
+        Default::default()
+    );
     let saved = wfs.saved_views();
     let json = serde_json::to_string(&saved).unwrap();
     let mut restored = Wfs::default();
@@ -650,6 +715,10 @@ fn detector_choices_filter_validate_and_restore_per_view() {
     assert_eq!(restored.saved_views(), saved);
     let legacy: WfsViewSettings = serde_json::from_str(r#"{"compact":true}"#).unwrap();
     assert_eq!(legacy.detector, Default::default());
+    assert_eq!(
+        legacy.flux,
+        pipewireao_gui::array_display::ScaleSettings::flux()
+    );
     let mut catalog = ColormapCatalog::default();
     catalog
         .append_yaml(
@@ -661,10 +730,18 @@ fn detector_choices_filter_validate_and_restore_per_view() {
     restored.catalog = Arc::new(catalog);
     restored
         .restore_views(&serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap());
-    assert_eq!(restored.sensors[0].detector.palette().rgb(255), [4, 5, 6]);
+    assert_eq!(
+        restored.sensors[0]
+            .detector
+            .colors
+            .palette()
+            .unwrap()
+            .rgb(255),
+        [4, 5, 6]
+    );
     restored.configure(Some(&views()));
     assert_eq!(
-        *restored.sensors[0].detector.palette(),
+        *restored.sensors[0].detector.colors.palette().unwrap(),
         ScalarColormap::Grayscale
     );
 }

@@ -38,6 +38,19 @@ pub(super) fn scale_range(frame: &dyn ScalarFrame, percentile: f64) -> (f64, f64
     if values.is_empty() {
         return (0.0, 1.0);
     }
+    let (mut black, mut white) = percentile_bounds(&mut values, percentile);
+    if frame.integer_values() {
+        black = black.round();
+        white = white.round();
+    }
+    if black < white {
+        (black, white)
+    } else {
+        (black, black + minimum_level_span(black))
+    }
+}
+
+pub(crate) fn percentile_bounds(values: &mut [f64], percentile: f64) -> (f64, f64) {
     let percentile = if percentile.is_finite() {
         percentile.clamp(
             *SCALE_PERCENTILE_RANGE.start(),
@@ -50,17 +63,9 @@ pub(super) fn scale_range(frame: &dyn ScalarFrame, percentile: f64) -> (f64, f64
     // This is not the percentage of pixels retained between the cutoffs.
     let lower = (100.0 - percentile) / 100.0;
     let upper = percentile / 100.0;
-    let mut black = select_quantile(&mut values, lower);
-    let mut white = select_quantile(&mut values, upper);
-    if frame.integer_values() {
-        black = black.round();
-        white = white.round();
-    }
-    if black < white {
-        (black, white)
-    } else {
-        (black, black + minimum_level_span(black))
-    }
+    let black = select_quantile(values, lower);
+    let white = select_quantile(values, upper);
+    (black, white)
 }
 
 fn select_quantile(values: &mut [f64], probability: f64) -> f64 {

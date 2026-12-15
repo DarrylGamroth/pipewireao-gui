@@ -1,22 +1,28 @@
-//! Display-only SHWFS image controls. Pixel values stay in detector units.
+//! SHWFS detector sampling and shared scale editors for the detector and flux map.
 use pipewireao_gui::{
     array_display::{
         DisplayLevels, Normalization, POWER_EXPONENT_RANGE, SCALE_PERCENTILE_RANGE, Scale,
+        ScaleSettings,
     },
     client::NodeIdentity,
     operator_view::{ColormapCatalog, ScalarColormap},
     view_panel::WfsDetector,
-    workspace::arrange::DetectorSettings,
 };
 
 use super::{Field, Section, Setting};
 
 #[derive(Clone)]
 pub(super) struct Detector {
-    configured: ScalarColormap,
-    pub settings: DetectorSettings,
-    automatic: Option<(NodeIdentity, DisplayLevels)>,
+    pub colors: ColourScale,
+    source: Option<NodeIdentity>,
     pub zoom: u32,
+}
+
+#[derive(Clone)]
+pub(super) struct ColourScale {
+    configured: Option<ScalarColormap>,
+    pub settings: ScaleSettings,
+    pub automatic: Option<DisplayLevels>,
 }
 
 pub(super) struct Raster<'a> {
@@ -29,73 +35,64 @@ pub(super) struct Raster<'a> {
 impl Detector {
     pub fn new(configured: ScalarColormap) -> Self {
         Self {
-            configured,
-            settings: DetectorSettings::default(),
-            automatic: None,
+            colors: ColourScale {
+                configured: Some(configured),
+                settings: ScaleSettings::default(),
+                automatic: None,
+            },
+            source: None,
             zoom: 1,
         }
     }
 
-    pub fn restore(&mut self, saved: &DetectorSettings, catalog: &ColormapCatalog) {
-        self.settings = saved.clone();
-        self.settings.colormap = saved
-            .colormap
-            .as_ref()
-            .and_then(|map| catalog.resolve(map.id()));
-        self.automatic = None;
-    }
-
-    pub fn palette(&self) -> &ScalarColormap {
-        self.settings.colormap.as_ref().unwrap_or(&self.configured)
-    }
-
-    fn levels(&self) -> Option<DisplayLevels> {
-        self.settings
-            .levels
-            .or_else(|| self.automatic.map(|(_, levels)| levels))
-    }
-
-    fn normalize(&self, levels: DisplayLevels) -> Option<Normalization> {
-        let s = &self.settings;
-        Normalization::new(
-            s.scale,
-            levels.black,
-            levels.white,
-            s.linear_threshold,
-            s.power_exponent,
-        )
-    }
-
     pub fn prepare<'a>(&'a mut self, image: WfsDetector<'a>) -> Raster<'a> {
-        // Hold the initial scale across frames and zoom changes. Do not lock
-        // onto a blank startup frame or inherit a replaced producer's range.
-        if self.settings.levels.is_none()
-            && self
-                .automatic
-                .is_none_or(|(source, _)| source != image.source())
+        let colors = &mut self.colors;
+        let settings = &colors.settings;
+        if settings.levels.get().is_none()
+            && (colors.automatic.is_none() || self.source != Some(image.source()))
         {
-            let levels = image.levels(self.settings.scale, self.settings.percentile);
-            self.automatic = Some((image.source(), levels));
+            colors.automatic = Some(image.levels(settings.scale, settings.percentile));
+            self.source = Some(image.source());
         }
-        let levels = self
+        let levels = colors
             .levels()
             .expect("manual or initialized detector levels");
-        let normalization = self.normalize(levels);
-        // Admitted SHWFS detectors contain integer pixels.
+        let normalization = settings.normalize(levels);
+        // Do not lock the scale to a blank integer startup frame.
         if normalization.is_none() || levels.white - levels.black < 1.0 {
-            self.automatic = None;
+            colors.automatic = None;
         }
         Raster {
             image,
-            palette: self.palette(),
+            palette: colors.palette().expect("configured detector palette"),
             normalization,
             zoom: self.zoom,
         }
     }
+}
 
+impl ColourScale {
+    pub fn flux() -> Self {
+        Self {
+            configured: None,
+            settings: ScaleSettings::flux(),
+            automatic: None,
+        }
+    }
+    pub fn restore(&mut self, saved: &ScaleSettings, catalog: &ColormapCatalog) {
+        self.settings = saved.clone();
+        self.settings.resolve(catalog);
+        self.automatic = None;
+    }
+    pub fn palette(&self) -> Option<&ScalarColormap> {
+        self.settings.colormap.as_ref().or(self.configured.as_ref())
+    }
+    pub fn levels(&self) -> Option<DisplayLevels> {
+        self.settings.levels.get().or(self.automatic)
+    }
     pub fn reset_levels(&mut self) {
         self.automatic = None;
-        self.settings.levels = None;
+        self.settings.levels.set(None);
     }
 
     pub fn sections(&self) -> [Section<&'static str, Field>; 2] {
@@ -135,7 +132,7 @@ impl Detector {
                 vec![Setting::choice(
                     Field::Colormap,
                     "Colormap",
-                    self.palette().name(),
+                    super::FluxScale::palette_name(self.palette()),
                 )],
             ),
         ]
@@ -167,22 +164,15 @@ impl Detector {
             Field::Threshold if value > 0.0 => self.settings.linear_threshold = Some(value),
             Field::Threshold => return Err("Enter a positive threshold or Auto"),
             Field::Black | Field::White => {
-                let mut levels = self.levels().ok_or("Waiting for detector levels")?;
+                let mut levels = self.levels().ok_or("Waiting for display levels")?;
                 if field == Field::Black {
                     levels.black = value;
                 } else {
                     levels.white = value;
                 }
-                if self.normalize(levels).is_none() {
-                    return Err(if self.settings.scale == Scale::Log {
-                        "Log requires 0 < Black < White"
-                    } else {
-                        "Black must be below White"
-                    });
-                }
-                self.settings.levels = Some(levels);
+                self.settings.set_levels(levels)?;
             }
-            _ => unreachable!("numeric detector field"),
+            _ => unreachable!("numeric scale field"),
         }
         Ok(())
     }

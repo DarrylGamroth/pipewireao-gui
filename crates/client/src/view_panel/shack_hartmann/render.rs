@@ -46,17 +46,12 @@ pub(in crate::view_panel) fn paint_layers(
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(canvas));
 
     let alpha = (presentation.overlay_opacity * 255.0).round() as u8;
-    let flux_scale = presentation
+    let flux_colors = presentation
         .show_flux
         .then(|| {
-            presentation
-                .flux_levels
-                .get()
-                .map(|levels| ShackHartmannFluxScale {
-                    low: levels.black,
-                    high: levels.white,
-                })
-                .or_else(|| flux_scale(data))
+            let settings = &presentation.flux;
+            ShackHartmannFluxScale::effective(settings, flux_scale(data, settings))
+                .map(|range| range.colors(settings))
         })
         .flatten();
     for index in 0..data.len() {
@@ -73,7 +68,7 @@ pub(in crate::view_panel) fn paint_layers(
         {
             let color = match data.validity(index) {
                 Some(false) if presentation.show_validity => Some(ShackHartmannFluxScale::INVALID),
-                Some(true) => flux_scale.map(|scale| scale.color(flux)),
+                Some(true) => flux_colors.as_ref().map(|color| color(flux)),
                 _ => None,
             };
             if let Some([red, green, blue]) = color {
@@ -141,8 +136,10 @@ pub(in crate::view_panel) fn paint_layers(
 
 pub(in crate::view_panel) fn flux_scale(
     data: &dyn ShackHartmannData,
+    settings: &crate::array_display::ScaleSettings,
 ) -> Option<ShackHartmannFluxScale> {
-    ShackHartmannFluxScale::new(
+    ShackHartmannFluxScale::automatic(
+        settings,
         (0..data.len())
             .filter(|&index| data.validity(index) == Some(true))
             .filter_map(|index| data.flux(index)),
@@ -376,7 +373,8 @@ mod tests {
             }));
         }
         assert_eq!(
-            flux_scale(&fixture).map(|scale| (scale.low, scale.high)),
+            flux_scale(&fixture, &crate::array_display::ScaleSettings::flux())
+                .map(|scale| (scale.low, scale.high)),
             Some((0.5, 16.0))
         );
     }

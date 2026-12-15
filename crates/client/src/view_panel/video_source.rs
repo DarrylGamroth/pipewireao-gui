@@ -346,7 +346,7 @@ impl VideoSourcePanel {
                                     });
                             }
                             if let Some(overlay) = self.overlay.as_deref_mut() {
-                                overlay.show_settings(ui);
+                                overlay.show_settings(ui, snapshot, view_id);
                             }
                             let frame = self
                                 .overlay

@@ -672,7 +672,7 @@ impl Panel for NdArrayPanel {
                                     });
                             }
                             if let Some(overlay) = self.overlay.as_deref_mut() {
-                                overlay.show_settings(ui);
+                                overlay.show_settings(ui, snapshot, view_id);
                             }
                             if let Some(outline) = &self.pixel_outline {
                                 Section::new("Overlay")

@@ -4,11 +4,10 @@ pub(super) mod fixture;
 pub(super) mod input;
 pub(super) mod render;
 
-use std::cell::Cell;
-
 use serde::{Deserialize, Serialize};
 
-use crate::array_display::DisplayLevels;
+use crate::array_display::{DisplayLevels, Scale, ScaleSettings, percentile_bounds};
+use crate::operator_view::{ColormapCatalog, ScalarColormap};
 
 /// Existing Shack–Hartmann summary measurements available in each pixel panel.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -88,13 +87,77 @@ impl ShackHartmannFluxScale {
         Some(Self { low, high })
     }
 
+    pub const DEFAULT_PALETTE: &str = "Blue–cyan";
+
+    pub fn palettes(
+        catalog: &ColormapCatalog,
+    ) -> impl Iterator<Item = Option<ScalarColormap>> + '_ {
+        std::iter::once(None).chain(catalog.choices().map(Some))
+    }
+
+    pub fn palette_name(map: Option<&ScalarColormap>) -> &str {
+        map.map_or(Self::DEFAULT_PALETTE, ScalarColormap::name)
+    }
+
+    /// Flux is already calibrated. Ignore rejected lenslets before computing
+    /// quantiles, and never round fractional measurements to detector counts.
+    pub fn automatic(settings: &ScaleSettings, values: impl Iterator<Item = f32>) -> Option<Self> {
+        let values = values.filter(|v| v.is_finite() && (settings.scale != Scale::Log || *v > 0.0));
+        if settings.percentile == 100.0 {
+            return Self::new(values);
+        }
+        let mut values: Vec<_> = values.map(f64::from).collect();
+        if values.is_empty() {
+            return None;
+        }
+        let (low, high) = percentile_bounds(&mut values, settings.percentile);
+        Some(Self { low, high })
+    }
+
+    pub fn from_samples(
+        settings: &ScaleSettings,
+        samples: &[super::SubapertureMeasurement],
+    ) -> Option<Self> {
+        Self::automatic(
+            settings,
+            samples.iter().filter(|s| s.valid).filter_map(|s| s.flux),
+        )
+    }
+
+    pub fn levels(self) -> DisplayLevels {
+        DisplayLevels {
+            black: self.low,
+            white: self.high,
+        }
+    }
+
+    pub fn effective(settings: &ScaleSettings, automatic: Option<Self>) -> Option<Self> {
+        settings
+            .levels
+            .get()
+            .map(|l| Self {
+                low: l.black,
+                high: l.white,
+            })
+            .or(automatic)
+    }
+
+    /// Build the nonlinear transform once per map. A uniform field retains
+    /// its midpoint colour without inventing a nonzero measured range.
+    pub fn colors(self, settings: &ScaleSettings) -> impl Fn(f32) -> [u8; 3] + '_ {
+        let normalization = settings.normalize(self.levels());
+        move |flux| {
+            let fraction = if settings.scale == Scale::Log && flux <= 0.0 {
+                0.0
+            } else {
+                normalization.map_or(0.5, |n| n.fraction(f64::from(flux)))
+            };
+            settings.rgb(fraction, Self::gradient)
+        }
+    }
+
     pub fn color(self, flux: f32) -> [u8; 3] {
-        let fraction = if self.low == self.high {
-            0.5
-        } else {
-            ((f64::from(flux) - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
-        };
-        Self::gradient(fraction)
+        self.colors(&ScaleSettings::flux())(flux)
     }
 
     pub fn gradient(fraction: f64) -> [u8; 3] {
@@ -115,8 +178,10 @@ pub struct ShackHartmannPresentation {
     pub show_validity: bool,
     pub overlay_opacity: f32,
     pub slope_scale: f32,
-    #[serde(default, skip_serializing_if = "no_flux_levels")]
-    pub(super) flux_levels: Cell<Option<DisplayLevels>>,
+    #[serde(default = "ScaleSettings::flux")]
+    pub(super) flux: ScaleSettings,
+    #[serde(default, rename = "flux_levels", skip_serializing)]
+    legacy_flux_levels: Option<DisplayLevels>,
     // Older workspaces saved a radius multiplier for flux circles.
     #[serde(default, rename = "flux_scale", skip_serializing)]
     legacy_flux_scale: f32,
@@ -134,7 +199,8 @@ impl ShackHartmannPresentation {
             show_validity: true,
             overlay_opacity: 0.85,
             slope_scale: 1.0,
-            flux_levels: Cell::new(None),
+            flux: ScaleSettings::flux(),
+            legacy_flux_levels: None,
             legacy_flux_scale: 0.0,
             measurements: ShackHartmannMeasurement::all(),
         }
@@ -143,10 +209,9 @@ impl ShackHartmannPresentation {
     pub(super) fn normalized(mut self) -> Self {
         self.overlay_opacity = finite_or(self.overlay_opacity, 0.85).clamp(0.05, 1.0);
         self.slope_scale = finite_or(self.slope_scale, 1.0).clamp(0.1, 8.0);
-        self.flux_levels
-            .set(self.flux_levels.get().filter(|levels| {
-                levels.black.is_finite() && levels.white.is_finite() && levels.black < levels.white
-            }));
+        if self.flux.levels.get().is_none() {
+            self.flux.levels.set(self.legacy_flux_levels.take());
+        }
         self.legacy_flux_scale = 0.0;
         self
     }
@@ -156,6 +221,88 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
-fn no_flux_levels(levels: &Cell<Option<DisplayLevels>>) -> bool {
-    levels.get().is_none()
+#[cfg(test)]
+mod tests {
+    use super::{ShackHartmannFluxScale as Flux, *};
+    use crate::view_panel::SubapertureMeasurement;
+
+    #[test]
+    fn flux_percentiles_ignore_invalid_and_missing_samples_without_rounding() {
+        let sample = |flux, valid| SubapertureMeasurement {
+            slope: None,
+            flux,
+            valid,
+        };
+        let samples = [
+            sample(Some(3.), true),
+            sample(Some(1000.), false),
+            sample(None, true),
+            sample(Some(2.), true),
+            sample(Some(f32::NAN), true),
+            sample(Some(1.), true),
+        ];
+        let mut settings = ScaleSettings::flux();
+        let full = Flux::from_samples(&settings, &samples).unwrap();
+        assert_eq!((full.low, full.high), (1., 3.));
+        assert_eq!(full.colors(&settings)(2.), Flux::gradient(0.5));
+        settings.percentile = 75.;
+        let clipped = Flux::from_samples(&settings, &samples).unwrap();
+        assert_eq!((clipped.low, clipped.high), (1.5, 2.5));
+        assert_eq!(clipped.colors(&settings)(1.), Flux::gradient(0.));
+        assert!(Flux::from_samples(&settings, &samples[1..3]).is_none());
+    }
+
+    #[test]
+    fn log_flux_uses_positive_limits_and_manual_levels_override_only_the_range() {
+        let mut settings = ScaleSettings::flux();
+        settings.scale = Scale::Log;
+        assert!(Flux::automatic(&settings, [-1., 0.].into_iter()).is_none());
+        let flat = Flux::automatic(&settings, [-1., 0., 10.].into_iter()).unwrap();
+        assert_eq!((flat.low, flat.high), (10., 10.));
+        assert_eq!(flat.colors(&settings)(0.), Flux::gradient(0.));
+        assert_eq!(flat.colors(&settings)(10.), Flux::gradient(0.5));
+        settings
+            .set_levels(DisplayLevels {
+                black: 1.,
+                white: 100.,
+            })
+            .unwrap();
+        assert!(
+            settings
+                .set_levels(DisplayLevels {
+                    black: 0.,
+                    white: 100.
+                })
+                .is_err()
+        );
+        let manual = Flux::effective(&settings, Some(flat)).unwrap();
+        assert_eq!(manual.colors(&settings)(10.), Flux::gradient(0.5));
+        settings.colormap = Some(ScalarColormap::Viridis);
+        assert_eq!(manual.colors(&settings)(0.), [68, 1, 84]);
+        assert_eq!(manual.colors(&settings)(150.), [253, 231, 37]);
+    }
+
+    #[test]
+    fn saved_flux_levels_from_older_overlays_keep_their_palette_and_range() {
+        let mut old = serde_json::to_value(ShackHartmannPresentation::new(true)).unwrap();
+        old.as_object_mut().unwrap().remove("flux");
+        old["flux_levels"] = serde_json::json!({"black":4.25,"white":10.5});
+        let restored = serde_json::from_value::<ShackHartmannPresentation>(old)
+            .unwrap()
+            .normalized();
+        let expected = ScaleSettings::flux();
+        expected
+            .set_levels(DisplayLevels {
+                black: 4.25,
+                white: 10.5,
+            })
+            .unwrap();
+        assert_eq!(restored.flux, expected);
+        assert!(
+            serde_json::to_value(restored)
+                .unwrap()
+                .get("flux_levels")
+                .is_none()
+        );
+    }
 }

@@ -127,36 +127,24 @@ impl Layout {
 }
 
 /// Terminal view settings in stable instance order, starting with the original panel.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WfsViewSettings {
     pub display: super::WfsDisplay,
     pub table: bool,
     pub compact: bool,
-    pub detector: DetectorSettings,
+    pub detector: crate::array_display::ScaleSettings,
+    pub flux: crate::array_display::ScaleSettings,
 }
 
-/// User choices only. Automatic levels are local to the live detector source.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DetectorSettings {
-    pub colormap: Option<crate::operator_view::ScalarColormap>,
-    pub scale: crate::array_display::Scale,
-    pub percentile: f64,
-    pub linear_threshold: Option<f64>,
-    pub power_exponent: f64,
-    pub levels: Option<crate::array_display::DisplayLevels>,
-}
-
-impl Default for DetectorSettings {
+impl Default for WfsViewSettings {
     fn default() -> Self {
         Self {
-            colormap: None,
-            scale: Default::default(),
-            percentile: crate::array_display::DEFAULT_SCALE_PERCENTILE,
-            linear_threshold: None,
-            power_exponent: crate::array_display::default_power_exponent(),
-            levels: None,
+            display: Default::default(),
+            table: false,
+            compact: false,
+            detector: Default::default(),
+            flux: crate::array_display::ScaleSettings::flux(),
         }
     }
 }

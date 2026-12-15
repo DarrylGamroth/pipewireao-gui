@@ -147,8 +147,13 @@ to fit the whole detector. You can also click **Zoom +**, **Zoom -** or
 **Fit**. Changing the selected subaperture moves the zoomed region without
 rescaling its colours. The zoom is temporary. Use `+` to add a view.
 
-**Flux** colours the
-subapertures by flux. **Slopes** shows the direction of each slope with an
+In **Flux**, press `s` and use **Colormap** and **Colour scale** to adjust
+the subaperture map and its bar together. Each copy starts with blue–cyan
+and a linear scale unless it inherits another view’s choices. Adjusting
+flux leaves the detector and other views unchanged. **Black** and **White**
+use calibrated flux units. **Reset levels** resumes automatic scaling.
+
+**Slopes** shows the direction of each slope with an
 arrow. Read its X and Y components above the map. Red marks invalid
 subapertures on the product maps and yellow marks the selection.
 
@@ -444,9 +449,18 @@ In **Detector**, **Layers → Subaperture flux** fills each
 subaperture with its flux colour. The flux bar sits beside the detector
 bar and initially spans the valid subapertures in the matched frame.
 Drag vertically for brightness or horizontally for contrast. Double-click
-the flux bar to restore its automatic range. Each **Flux** view has its own
-adjustments. With **Validity** enabled in Detector,
-invalid subapertures are red.
+the flux bar to restore its automatic range. With **Validity** enabled
+in Detector, invalid subapertures are red.
+
+Open **Flux colour scale** in the detector settings with the flux layer
+enabled, or in a separate **Flux** view. Choose **Blue–cyan** (default)
+or a catalogued colormap such as **Viridis**. The GUI and TUI both offer
+Linear, Log, Symmetric log, ASINH and Power. Both start at **Percentile**
+100, spanning all valid finite readings in each frame. For example, 98
+sets the limits at the 2nd and 98th percentiles. Log takes its limits from
+positive readings. Editing **Black** or **White** fixes both limits until
+you use **Reset levels**, change the scale, or change the percentile.
+The layout saves these choices separately for each view.
 
 There is no built-in pyramid Differential signal panel or configured
 Differential-signal view kind. Adding a configured kind requires a concrete

@@ -231,6 +231,22 @@ fn native_shwfs_fixture() -> (ViewPanel, ClientSnapshot) {
     (panel, snapshot)
 }
 
+fn establish_shwfs_observations(snapshot: &mut ClientSnapshot) {
+    snapshot.observations = snapshot
+        .ndarray_observation_group("wfs")
+        .unwrap()
+        .frames
+        .iter()
+        .zip(crate::client::NDARRAY_OBSERVATION_GROUP_ROLES)
+        .map(|(frame, role)| ObservationSnapshot {
+            id: ObservationId::new("wfs", role),
+            source: frame.source,
+            kind: ObservationKind::NdArray,
+            state: ObservationState::Established,
+        })
+        .collect();
+}
+
 fn native_shwfs_output(
     context: &egui::Context,
     panel: &mut ViewPanel,
@@ -294,7 +310,6 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
 
 #[test]
 fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
-    use crate::client::{NDARRAY_OBSERVATION_GROUP_ROLES, ObservationSnapshot, ObservationState};
     use crate::workspace::{PanelTab, WfsDisplay, release_undisplayed_observations, view_tabs};
     let (mut panel, mut snapshot) = native_shwfs_fixture();
     let detector = PanelTab::View("wfs".into());
@@ -356,17 +371,7 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
         }
         frame.bytes = std::sync::Arc::new(crate::client::SampleBytes::new(bytes));
     }
-    snapshot.observations = group
-        .frames
-        .iter()
-        .zip(NDARRAY_OBSERVATION_GROUP_ROLES)
-        .map(|(frame, role)| ObservationSnapshot {
-            id: ObservationId::new("wfs", role),
-            source: frame.source,
-            kind: ObservationKind::NdArray,
-            state: ObservationState::Established,
-        })
-        .collect();
+    establish_shwfs_observations(&mut snapshot);
     panel.update(&snapshot);
     let context = egui::Context::default();
     let draw = |panel: &mut ViewPanel, product, events| {
@@ -467,6 +472,57 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
             assert_eq!(requested, crate::client::SHACK_HARTMANN_PRODUCT_ROLES);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn flux_settings_use_the_shared_palette_and_restore_independently_of_pixels() {
+    use crate::{array_display::Scale, operator_view::ScalarColormap, workspace::WfsDisplay};
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    establish_shwfs_observations(&mut snapshot);
+    panel.update(&snapshot);
+    let ViewPresentation::NdArray {
+        display: detector, ..
+    } = panel.presentation().unwrap()
+    else {
+        panic!()
+    };
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(650., 650.))
+        .build_ui_state(
+            |ui, panel: &mut ViewPanel| {
+                panel.show_wfs_product(ui, WfsDisplay::Flux, &snapshot, PanelContent::Settings)
+            },
+            panel,
+        );
+    harness.get_by_label("Flux colour scale").click();
+    harness.run_steps(4);
+    for (field, choice) in [("Colormap", "Viridis"), ("Scale", "Power")] {
+        harness
+            .get_by_role_and_label(egui::Role::ComboBox, field)
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label(choice).click();
+        harness.run_steps(3);
+    }
+    harness.get_by_label("Exponent");
+    harness.get_by_label("Black");
+    harness.get_by_label("White");
+    let saved = harness.state().presentation().unwrap();
+    let ViewPresentation::NdArray { display, .. } = &saved else {
+        panic!()
+    };
+    assert_eq!(display, &detector);
+    let (mut restored, _) = native_shwfs_fixture();
+    assert!(restored.restore_presentation(&saved));
+    let WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) =
+        restored.overlay().unwrap().presentation()
+    else {
+        panic!()
+    };
+    assert_eq!(layers.flux.colormap, Some(ScalarColormap::Viridis));
+    assert_eq!(layers.flux.scale, Scale::Power);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::detector::Raster;
+use super::detector::{ColourScale, Raster};
 use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
@@ -26,6 +26,7 @@ pub(super) struct Display<'a> {
     pub layout: &'a NativeShackHartmannLayout,
     pub samples: Option<&'a [SubapertureMeasurement]>,
     pub detector: Option<Raster<'a>>,
+    pub flux: &'a mut ColourScale,
     pub product: WfsDisplay,
     pub scale: MapScale,
 }
@@ -36,6 +37,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
         layout,
         samples,
         detector,
+        flux,
         product,
         scale,
     } = display;
@@ -51,18 +53,25 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
         11
     };
     let [details, map_area] = crate::view::map_regions(area, details_height);
-    let flux_range = samples
-        .filter(|_| product == WfsDisplay::Flux)
-        .and_then(flux_range);
+    let flux_range = if product == WfsDisplay::Flux {
+        let automatic =
+            samples.and_then(|rows| ShackHartmannFluxScale::from_samples(&flux.settings, rows));
+        flux.automatic = automatic.map(ShackHartmannFluxScale::levels);
+        ShackHartmannFluxScale::effective(&flux.settings, automatic)
+    } else {
+        None
+    };
     let levels = detector.as_ref().and_then(|r| r.normalization);
     let labels = levels.map(|n| n.labels()).or_else(|| {
         flux_range
-            .filter(|[low, high]| low < high)
-            .map(|[low, high]| (flux_label(low), flux_label(high)))
+            .filter(|range| range.low < range.high)
+            .map(|range| (flux_label(range.low), flux_label(range.high)))
     });
     let gradient = |fraction: f64| match &detector {
         Some(r) => rgb(r.palette.rgb((fraction * 255.0).round() as u8)),
-        None => flux_color(fraction),
+        None => rgb(flux
+            .settings
+            .rgb(fraction, ShackHartmannFluxScale::gradient)),
     };
     // Reserve a fixed width so changing flux values cannot change map scale.
     let colorbar = if product == WfsDisplay::Flux || detector.is_some() {
@@ -92,14 +101,19 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
             spans.extend((0..8).map(|i| Span::raw("█").fg(gradient(f64::from(i) / 7.0))));
             spans.push(Span::raw(format!(" {}", high.trim())));
             details_text.push(Line::from(spans));
-        } else if let Some([low, high]) = flux_range
+        } else if let Some(ShackHartmannFluxScale { low, high }) = flux_range
             && low == high
         {
             details_text.push(Line::from(vec![
-                Span::raw("█ ").fg(flux_color(0.5)),
+                Span::raw("█ ").fg(gradient(0.5)),
                 Span::raw(format!("{low:.1}")),
             ]));
-        } else if detector.is_some() && levels.is_none() {
+        } else if (detector.is_some() && levels.is_none())
+            || (product == WfsDisplay::Flux
+                && samples.is_some()
+                && flux_range.is_none()
+                && flux.settings.scale == pipewireao_gui::array_display::Scale::Log)
+        {
             details_text.push(Line::raw("No positive display range"));
         } else {
             details_text.push(Line::default());
@@ -130,7 +144,17 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
 
     if !map.is_empty() {
         match product {
-            WfsDisplay::Flux => draw_flux(frame, map, layout, samples, selected, flux_range),
+            WfsDisplay::Flux => {
+                let colors = flux_range.map(|range| range.colors(&flux.settings));
+                draw_flux(
+                    frame,
+                    map,
+                    layout,
+                    samples,
+                    selected,
+                    colors.as_ref().map(|c| c as &dyn Fn(f32) -> [u8; 3]),
+                );
+            }
             WfsDisplay::Slopes => draw_slopes(frame, map, readout, layout, samples),
             WfsDisplay::Detector => match detector {
                 Some(image) => draw_detector(frame, map, layout, image, selected),
@@ -353,25 +377,10 @@ fn map_rows(layout: &NativeShackHartmannLayout) -> u32 {
     layout.detector_shape[0].next_multiple_of(detector_rows_per_cell)
 }
 
-fn flux_range(samples: &[SubapertureMeasurement]) -> Option<[f64; 2]> {
-    let scale = ShackHartmannFluxScale::new(
-        samples
-            .iter()
-            .filter(|sample| sample.valid)
-            .filter_map(|sample| sample.flux),
-    )?;
-    Some([scale.low, scale.high])
-}
-
-fn flux_color(fraction: f64) -> Color {
-    let [red, green, blue] = ShackHartmannFluxScale::gradient(fraction);
-    Color::Rgb(red, green, blue)
-}
-
 fn subaperture_color(
     sample: Option<&SubapertureMeasurement>,
     selected: bool,
-    range: Option<[f64; 2]>,
+    colors: Option<&dyn Fn(f32) -> [u8; 3]>,
 ) -> Color {
     if selected {
         return SELECTED;
@@ -379,11 +388,8 @@ fn subaperture_color(
     if sample.is_some_and(|sample| !sample.valid) {
         return INVALID;
     }
-    match (sample.and_then(|sample| sample.flux), range) {
-        (Some(flux), Some([low, high])) if flux.is_finite() => {
-            let [red, green, blue] = ShackHartmannFluxScale { low, high }.color(flux);
-            Color::Rgb(red, green, blue)
-        }
+    match (sample.and_then(|sample| sample.flux), colors) {
+        (Some(flux), Some(color)) if flux.is_finite() => rgb(color(flux)),
         _ => UNAVAILABLE,
     }
 }
@@ -394,7 +400,7 @@ fn draw_flux(
     layout: &NativeShackHartmannLayout,
     samples: Option<&[SubapertureMeasurement]>,
     selected: usize,
-    range: Option<[f64; 2]>,
+    colors: Option<&dyn Fn(f32) -> [u8; 3]>,
 ) {
     let rows = map_rows(layout);
     let columns = layout.detector_shape[1];
@@ -413,7 +419,7 @@ fn draw_flux(
         let color = subaperture_color(
             samples.and_then(|samples| samples.get(index)),
             index == selected,
-            range,
+            colors,
         );
         let horizontal = span(column, width, columns, u32::from(map.width));
         for y in span(row, height, rows, u32::from(map.height) * 2) {
@@ -489,6 +495,7 @@ mod tests {
                     frame.area(),
                     Display {
                         readout: &readout,
+                        flux: &mut ColourScale::flux(),
                         layout: readout.shack_hartmann_layout().unwrap(),
                         samples: Some(&samples),
                         product: WfsDisplay::Slopes,
@@ -532,17 +539,27 @@ mod tests {
             valid,
             slope: None,
         });
-        let range = flux_range(&samples);
-        assert_eq!(range, Some([2600.0, 2700.0]));
+        let settings = pipewireao_gui::array_display::ScaleSettings::flux();
+        let range = ShackHartmannFluxScale::from_samples(&settings, &samples).unwrap();
+        assert_eq!([range.low, range.high], [2600.0, 2700.0]);
 
         let mut terminal = Terminal::new(TestBackend::new(3, 1)).unwrap();
         let area = Rect::new(0, 0, 3, 1);
         terminal
-            .draw(|frame| draw_flux(frame, area, &layout, Some(&samples), 3, range))
+            .draw(|frame| {
+                draw_flux(
+                    frame,
+                    area,
+                    &layout,
+                    Some(&samples),
+                    3,
+                    Some(&range.colors(&settings)),
+                )
+            })
             .unwrap();
         let cells = terminal.backend().buffer();
-        assert_eq!(cells[(0, 0)].fg, flux_color(0.0));
-        assert_eq!(cells[(0, 0)].bg, flux_color(1.0));
+        assert_eq!(cells[(0, 0)].fg, rgb([42, 63, 153]));
+        assert_eq!(cells[(0, 0)].bg, rgb([145, 245, 235]));
         assert_eq!(cells[(1, 0)].fg, INVALID);
         assert_eq!(cells[(2, 0)].fg, SELECTED);
         assert_eq!(cells[(2, 0)].bg, UNAVAILABLE);
@@ -572,6 +589,16 @@ mod tests {
         let views = super::super::tests::views();
         let readout = WfsReadout::new(&views.overlays()[0]).unwrap();
         let mut map = Rect::default();
+        let mut flux = ColourScale::flux();
+        flux.settings.colormap = Some(pipewireao_gui::operator_view::ScalarColormap::Viridis);
+        flux.settings.scale = pipewireao_gui::array_display::Scale::Power;
+        // The second cell lies a quarter of the way from black to white.
+        flux.settings
+            .set_levels(pipewireao_gui::array_display::DisplayLevels {
+                black: 2600.,
+                white: 3000.,
+            })
+            .unwrap();
         let mut terminal = Terminal::new(TestBackend::new(96, 20)).unwrap();
         terminal
             .draw(|frame| {
@@ -580,6 +607,7 @@ mod tests {
                     frame.area(),
                     Display {
                         readout: &readout,
+                        flux: &mut flux,
                         layout: &layout,
                         samples: Some(&samples),
                         detector: None,
@@ -592,8 +620,13 @@ mod tests {
         assert_eq!((map.width, map.height), (16, 8));
         let cells = terminal.backend().buffer();
         let x = map.right() + 1;
-        assert_eq!(cells[(x, map.y)].fg, flux_color(1.0));
-        assert_eq!(cells[(x, map.bottom() - 1)].bg, flux_color(0.0));
+        assert_eq!(cells[(x, map.y)].fg, rgb([253, 231, 37]));
+        assert_eq!(cells[(x, map.bottom() - 1)].bg, rgb([68, 1, 84]));
+        assert_eq!(
+            // The 15th subaperture row occupies the upper half of the last cell.
+            cells[(map.x, map.bottom() - 1)].fg,
+            rgb(pipewireao_gui::operator_view::ScalarColormap::Viridis.rgb(128))
+        );
         assert_eq!(hit(&layout, map, Position::new(x, map.y), None, None), None);
         let last_row = Position::new(map.x, map.bottom() - 1);
         assert_eq!(hit(&layout, map, last_row, None, None), Some(1));

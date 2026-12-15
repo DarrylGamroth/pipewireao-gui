@@ -2018,7 +2018,8 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
         black: 100.0,
         white: 200.0,
     };
-    let flux_levels = Cell::new(None);
+    let flux_settings = ScaleSettings::flux();
+    let flux_levels = &flux_settings.levels;
     let drag_start = Cell::new(None);
     let show = |display: &mut ArrayDisplay, events| {
         context.run_test_ui(
@@ -2039,9 +2040,9 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
                         |_, _| 0.0,
                         Some(AdditionalScale {
                             automatic_levels: Some(automatic),
-                            levels: &flux_levels,
+                            settings: &flux_settings,
                             drag_start: &drag_start,
-                            color: |_| egui::Color32::BLUE,
+                            gradient: |_| [0, 0, 255],
                             title: "Subaperture flux",
                             units: Some("ADU"),
                         }),
