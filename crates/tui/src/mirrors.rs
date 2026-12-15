@@ -89,19 +89,55 @@ impl Mirrors {
         self.views = views;
     }
 
-    pub fn can_add_view(&self) -> bool {
+    pub fn can_add_view(&self, index: usize) -> bool {
         self.panels
-            .get(self.selected)
+            .get(index)
             .is_some_and(|&(v, role)| self.views[v].can_add_view(role))
     }
 
-    pub fn add_view(&mut self) -> Option<usize> {
-        let (view, role) = *self.panels.get(self.selected)?;
+    pub fn add_view(&mut self, index: usize) -> Option<usize> {
+        let (view, role) = *self.panels.get(index)?;
         self.views[view].add_view(role)?;
         self.panels
             .push((view, ViewRole::Instance(self.views[view].copy_count())));
-        self.displays.push(self.displays[self.selected].clone());
+        self.displays.push(self.displays[index].clone());
         Some(self.panels.len() - 1)
+    }
+
+    pub fn is_copy(&self, index: usize) -> bool {
+        matches!(self.panels.get(index), Some((_, ViewRole::Instance(_))))
+    }
+
+    pub fn remove_view(
+        &mut self,
+        index: usize,
+    ) -> Option<pipewireao_gui::workspace::arrange::RemovedView> {
+        let &(v, ViewRole::Instance(instance)) = self.panels.get(index)? else {
+            return None;
+        };
+        let removed = self.views[v].remove_view(instance)?;
+        self.panels.remove(index);
+        self.displays.remove(index);
+        for (source, role) in &mut self.panels {
+            if *source == v
+                && let ViewRole::Instance(i) = role
+                && *i > instance
+            {
+                *i -= 1;
+            }
+        }
+        crate::workspace::remove_index(&mut self.active, index);
+        if self.selected == index {
+            self.settings = None;
+            self.selected = self
+                .panels
+                .iter()
+                .position(|(source, _)| *source == v)
+                .unwrap();
+        } else if self.selected > index {
+            self.selected -= 1;
+        }
+        Some(removed)
     }
 
     pub fn saved_views(&self) -> pipewireao_gui::workspace::arrange::LinkedViews {

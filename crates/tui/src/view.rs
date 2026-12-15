@@ -200,6 +200,31 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             ..mouse.workspace_search
         }
         .intersection(workspace);
+        let mut row = Rect {
+            y: mouse.workspace_search.y.saturating_add(2),
+            ..mouse.workspace_search
+        }
+        .intersection(workspace);
+        for (label, button, enabled) in [
+            ("[Add view]", Button::AddView, app.can_add_view()),
+            ("[Remove view]", Button::RemoveView, app.can_remove_view()),
+        ] {
+            let area = Rect {
+                width: label.len() as u16,
+                ..row
+            }
+            .intersection(row);
+            let mut line = Line::raw(label);
+            if enabled && area.width == label.len() as u16 {
+                mouse.buttons.push((area, button));
+                line = line.light_blue();
+            } else {
+                line = line.dim();
+            }
+            frame.render_widget(line, area);
+            row.x = area.right().saturating_add(1);
+            row.width = mouse.workspace_search.right().saturating_sub(row.x);
+        }
     }
 
     if app.shortcut_help.is_some() {
@@ -423,6 +448,8 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Enter", "Open"),
             ("Esc", "Return"),
             ("Space", "Show/Hide"),
+            ("+", "Add view"),
+            ("- / Del", "Remove view"),
             ("/", "Search"),
             ("↑↓", "Panel"),
             ("←→", "Expand/Collapse"),
@@ -778,7 +805,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.settings_open(),
             app.has_panel_settings(),
         ),
-        ("[Add view]", Button::AddView, false, app.can_add_view()),
         (
             if app.wfs.showing_map() {
                 "[Table]"

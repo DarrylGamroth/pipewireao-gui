@@ -165,10 +165,7 @@ impl ViewPanel {
     }
 
     pub fn can_add_view(&self, role: ViewRole) -> bool {
-        if self.copies.len() + 1 >= MAX_PANELS
-            || self.added.is_some()
-            || role == ViewRole::ShapeControl
-        {
+        if self.copies.len() + 1 >= MAX_PANELS || role == ViewRole::ShapeControl {
             return false;
         }
         if matches!(role, ViewRole::Values(_)) && !self.has_dm_panels() {
@@ -233,7 +230,6 @@ impl ViewPanel {
 
     pub fn restore_displays(&mut self, saved: &[SavedDisplay]) {
         self.copies.clear();
-        self.added = None;
         for display in saved {
             if self.append_display(display).is_none() {
                 break;
@@ -312,8 +308,13 @@ impl ViewPanel {
         self.append_display(&saved)
     }
 
-    pub fn take_added_view(&mut self) -> Option<PanelTab> {
-        self.added.take()
+    pub fn remove_view(&mut self, instance: u16) -> Option<crate::workspace::arrange::RemovedView> {
+        self.copy_at(instance)?;
+        self.copies.remove(usize::from(instance - 1));
+        Some(crate::workspace::arrange::RemovedView {
+            id: self.id().to_owned(),
+            instance,
+        })
     }
 
     // Only presentation state moves. The same renderer, binding, source
@@ -367,29 +368,20 @@ impl ViewPanel {
         let mut mode = self.wfs_display(instance);
         let values = self.mirror_values(role);
         self.exchange_display(instance);
-        let mut add = false;
         ui.push_id(id, |ui| {
-            if settings && (mode.is_some() || self.can_add_view(role)) {
+            if settings && let Some(display) = &mut mode {
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(display) = &mut mode {
-                        let label = ui.label("Display");
-                        egui::ComboBox::from_id_salt("shwfs-display")
-                            .selected_text(display.label())
-                            .show_ui(ui, |ui| {
-                                for choice in WfsDisplay::ALL {
-                                    ui.selectable_value(display, choice, choice.label());
-                                }
-                            })
-                            .response
-                            .labelled_by(label.id);
-                        self.overlay_mut().unwrap().mode = *display;
-                    }
-                    add = ui
-                        .add_enabled(self.can_add_view(role), egui::Button::new("Add view"))
-                        .on_hover_text(
-                            "Open another view with independent settings on the same source.",
-                        )
-                        .clicked();
+                    let label = ui.label("Display");
+                    egui::ComboBox::from_id_salt("shwfs-display")
+                        .selected_text(display.label())
+                        .show_ui(ui, |ui| {
+                            for choice in WfsDisplay::ALL {
+                                ui.selectable_value(display, choice, choice.label());
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    self.overlay_mut().unwrap().mode = *display;
                 });
                 ui.separator();
             }
@@ -411,8 +403,5 @@ impl ViewPanel {
             }
         });
         self.exchange_display(instance);
-        if add {
-            self.added = self.add_view(role);
-        }
     }
 }

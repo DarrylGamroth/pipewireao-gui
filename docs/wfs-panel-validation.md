@@ -108,3 +108,22 @@ LLVM reported one profile hash mismatch. On the earlier run,
 `llvm-cov report --dump` identified `pipewire__module_init` in the unchanged
 bridge module. The private core logged busy ports at teardown. Both module
 load/unload cycles and the final unload check passed.
+
+## Image range and SHWFS flux follow-up, 2026-12-14
+
+Reviewed clean branch `codex/ndarray-range-20261214` at `e4a71da` against
+`main` at `e662550` in the `ndarray-range-20261214/pipewireao-gui-public`
+worktree. Follow-up changes cover Workspace view management and Session
+controls. A test RTC reproduced an unclickable loop button when another tile
+had focus. The same test passed after separating mouse registration from
+keyboard focus. The Classic CPU session also reported Fault with no owned
+links. Failed graph reads obscured the fault in the TUI. Pausing automatic
+graph reads during Fault preserved the owner's status in the live TUI.
+The expiry log did not identify the originating command.
+
+Formatting, native Clippy, WASM checks, browser accessibility checks and
+`scripts/test-native-coverage.sh` passed. Native line coverage was
+85,217 / 92,651 (91.98%) and 840 / 896 instrumented changed Rust lines
+(93.75%) against `e662550`. LLVM reported one profile mismatch.
+The vendored Smithay toolkit still emitted five warnings. Loop writes were
+tested against a test owner. No real loop transition was needed.

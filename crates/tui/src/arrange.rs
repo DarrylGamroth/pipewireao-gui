@@ -132,20 +132,30 @@ impl Arrangement {
         &mut self,
         views: pipewireao_gui::workspace::arrange::WfsViews,
         linked: pipewireao_gui::workspace::arrange::LinkedViews,
+        removed: Option<pipewireao_gui::workspace::arrange::RemovedView>,
     ) {
-        if self.saved.wfs_views == views && self.saved.linked_views == linked {
+        if removed.is_none() && self.saved.wfs_views == views && self.saved.linked_views == linked {
             return;
         }
-        let Some(path) = &self.path else {
-            self.saved.wfs_views = views;
-            self.saved.linked_views = linked;
-            return;
-        };
-        match layout_store::update(path, None, |saved| {
+        if let (Some(removed), Some(current)) = (&removed, &mut self.current) {
+            removed.update_layout(current);
+        }
+        let update = |saved: &mut SavedLayouts| {
+            if let Some(removed) = removed {
+                for layout in saved.named.values_mut() {
+                    removed.update_layout(layout);
+                }
+                saved.current = self.current.clone();
+            }
             saved.wfs_views = views;
             saved.linked_views = linked;
             Ok(())
-        }) {
+        };
+        let Some(path) = &self.path else {
+            let _ = update(&mut self.saved);
+            return;
+        };
+        match layout_store::update(path, None, update) {
             Ok(saved) => self.saved = saved,
             Err(error) => self.message = format!("View settings save failed: {error}"),
         }

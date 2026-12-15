@@ -399,7 +399,7 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
             node.set_role(egui::Role::Navigation);
             node.set_label("Workspace");
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong("Workspace");
             header(ui);
         });

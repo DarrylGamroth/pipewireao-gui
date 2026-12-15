@@ -854,3 +854,97 @@ fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
     restored.show_page(Page::Sessions);
     assert!(!restored.can_add_view());
 }
+
+#[test]
+fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(160, 52)).unwrap();
+    let click = |app: &mut App, mouse: &MouseTargets, remove: bool| {
+        let (area, _) = mouse
+            .buttons
+            .iter()
+            .find(|(_, button)| {
+                matches!(
+                    (button, remove),
+                    (Button::AddView, false) | (Button::RemoveView, true)
+                )
+            })
+            .unwrap();
+        assert!(mouse.workspace.contains(area.as_position()));
+        assert!(mouse.handle(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x,
+                row: area.y,
+                modifiers: KeyModifiers::empty(),
+            }
+        ));
+    };
+    app.key(KeyCode::F(2));
+    search(&mut app, "Wavefront RMS");
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let count = app.measurements.panel_count();
+    assert!(!app.can_remove_view());
+    app.key(KeyCode::Delete);
+    assert_eq!(app.measurements.panel_count(), count);
+    click(&mut app, &mouse, false);
+    assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    click(&mut app, &mouse, true);
+    assert_eq!(app.measurements.panel_count(), count);
+    app.key(KeyCode::F(2));
+    search(&mut app, "Wavefront RMS");
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::Char('+'));
+    assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
+    app.key(KeyCode::F(2));
+    search(&mut app, "Wavefront RMS 2");
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::Char(' '));
+    draw(&mut app, &mut terminal);
+    assert!(!app.measurements.panel_open(count));
+    app.key(KeyCode::Delete);
+    assert_eq!(app.measurements.panel_count(), count);
+}
+
+#[test]
+fn remove_middle_chart_reindexes_pins_and_persisted_layouts() {
+    use pipewireao_gui::workspace::arrange::{Layout, SavedLayouts};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let mut client = app();
+    crate::arrange::restore(&mut client, Some(path.clone()));
+    client.show_page(Page::Measurements);
+    let tab = |instance| LayoutPanel::Tab(pipewireao_gui::workspace::instance_tab("rms", instance));
+    client.workspace.arrangement.current = Some(Layout {
+        panels: vec![tab(0)],
+        ..Default::default()
+    });
+    let first = client.measurements.panel_count();
+    client.add_view();
+    client.add_view();
+    let mut saved = SavedLayouts::decode(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    saved
+        .save("Charts", &saved.current.clone().unwrap())
+        .unwrap();
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    client.workspace.toggle_pin(Panel::Chart(first + 1));
+    client
+        .workspace
+        .record_tiles([Panel::Chart(first + 1), Panel::Chart(first)].into_iter());
+    Panel::Chart(first).focus(&mut client);
+    client.remove_view();
+    assert!(client.workspace.pinned(Panel::Chart(first)));
+    assert_eq!(client.workspace.displayed(), [Panel::Chart(first)]);
+    assert_eq!(focused_panel(&client), Some(Panel::Chart(first)));
+    let saved = SavedLayouts::decode(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.named["Charts"].panels, [tab(0), tab(1)]);
+    let mut restored = app();
+    crate::arrange::restore(&mut restored, Some(path));
+    assert_eq!(restored.measurements.panel_count(), first + 1);
+    assert_eq!(
+        arranged_panels(&restored).unwrap(),
+        [Panel::Chart(0), Panel::Chart(first)]
+    );
+}

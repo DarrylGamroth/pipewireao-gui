@@ -97,3 +97,29 @@ fn native_preview_png_is_written_only_when_requested() {
         .save(&output_path)
         .expect("save native preview PNG");
 }
+
+#[test]
+fn workspace_manages_extra_views_without_removing_the_configured_panel() {
+    let mut harness = preview_harness();
+    harness.run_steps(4);
+    select_shwfs(&mut harness);
+    let original = PanelTab::View("calibrated-pixels".into());
+    let copy = PanelTab::Instance("calibrated-pixels".into(), 1);
+    assert!(
+        harness
+            .get_by_label("Remove view")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Add view").click();
+    harness.run_steps(5);
+    assert_eq!(harness.state().navigation.selected(), Some(&copy));
+    assert!(harness.state().panel_visible(&original));
+    assert!(harness.state().panel_visible(&copy));
+    harness.get_by_label("Remove view").click();
+    harness.run_steps(5);
+    assert!(harness.state().panel_visible(&original));
+    assert!(!harness.state().panel_visible(&copy));
+    assert_eq!(harness.state().navigation.selected(), Some(&original));
+    assert_preview_is_inert(harness.state());
+}

@@ -36,6 +36,7 @@ pub enum Button {
     ToggleWfsView,
     Zoom(KeyCode),
     AddView,
+    RemoveView,
 }
 
 #[derive(Clone, Copy)]
@@ -163,7 +164,9 @@ impl MouseTargets {
             crate::arrange::begin(app);
             return true;
         }
-        if self.workspace.contains(position) {
+        if self.workspace.contains(position)
+            && !(step.is_none() && self.buttons.iter().any(|(area, _)| area.contains(position)))
+        {
             let action = if let Some(forward) = step {
                 app.workspace.focused = true;
                 app.workspace
@@ -187,7 +190,10 @@ impl MouseTargets {
                 .iter()
                 .find(|(area, _)| area.contains(position))
         {
-            if !matches!(button, Button::Workspace) {
+            if !matches!(
+                button,
+                Button::Workspace | Button::AddView | Button::RemoveView
+            ) {
                 app.workspace.leave();
             }
             match button {
@@ -219,6 +225,7 @@ impl MouseTargets {
                 Button::Maximize => app.toggle_maximize(),
                 Button::ToggleMeasurement => app.toggle_measurement(),
                 Button::AddView => app.add_view(),
+                Button::RemoveView => app.remove_view(),
                 Button::Zoom(key) => app.wfs.zoom(*key),
             }
             return true;

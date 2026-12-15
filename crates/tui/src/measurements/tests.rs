@@ -1053,7 +1053,7 @@ fn chart_copies_observe_once_retain_distinct_windows_and_rebind_together() {
     let mut plots = measurements();
     let (mut model, [rms, slopes]) =
         model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
-    let copy = plots.add_view().unwrap();
+    let copy = plots.add_view(plots.selected).unwrap();
     assert_eq!(
         plots.panel_index(&PanelTab::Instance("rms".into(), 1)),
         Some(copy)

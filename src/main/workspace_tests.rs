@@ -266,3 +266,46 @@ fn busy_or_invalid_layout_store_retains_edits_until_a_successful_retry() {
         layout
     );
 }
+
+#[test]
+fn removing_a_middle_view_keeps_other_tiles_and_layout_references_together() {
+    use pipewireao_gui::workspace::arrange::{Layout, LayoutPanel};
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    let original = PanelTab::View("calibrated-pixels".into());
+    let copy = |i| PanelTab::Instance("calibrated-pixels".into(), i);
+    app.edit_workspace_view(&original, true);
+    app.edit_workspace_view(&original, false);
+    app.edit_workspace_view(&copy(1), false);
+    app.edit_workspace_view(&copy(2), false);
+    app.set_panel_visibility(copy(1), false);
+    let layout = Layout {
+        panels: [
+            copy(3),
+            PanelTab::RtcSession,
+            copy(2),
+            original.clone(),
+            copy(1),
+        ]
+        .map(LayoutPanel::Tab)
+        .into(),
+        ..Default::default()
+    };
+    app.arrange_ui.save_named("Optics", &layout).unwrap();
+    app.arrange_ui.saved.current = Some(layout);
+    app.edit_workspace_view(&copy(2), true);
+    let merged = app.arrange_ui.prepare_save(None).unwrap().unwrap();
+    let expected = [copy(2), PanelTab::RtcSession, original.clone(), copy(1)].map(LayoutPanel::Tab);
+    assert_eq!(merged.named["Optics"].panels, expected);
+    assert_eq!(merged.current.unwrap().panels, expected);
+    assert_eq!(app.active_settings_target(), Some(copy(2)));
+    assert!(!app.panel_visible(&copy(1)));
+    let mut storage = crate::tests::TestStorage::default();
+    eframe::App::save(&mut app, &mut storage);
+    let mut restored =
+        crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), false);
+    assert_eq!(restored.active_settings_target(), Some(copy(2)));
+    assert!(!restored.panel_visible(&copy(1)));
+    assert!(!restored.panel_visible(&copy(3)));
+    restored.edit_workspace_view(&original, false);
+    assert_eq!(restored.active_settings_target(), Some(copy(3)));
+}

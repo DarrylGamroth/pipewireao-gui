@@ -56,7 +56,6 @@ struct Sensor {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
     Display,
-    AddView,
     View,
     Scale,
     Stretch,
@@ -86,7 +85,6 @@ enum Choice {
 
 #[derive(Default)]
 pub struct Wfs {
-    added: Option<usize>,
     changed: bool,
     sensors: Vec<Sensor>,
     selected: usize,
@@ -230,14 +228,14 @@ impl Wfs {
         }
     }
 
-    pub fn can_add_view(&self) -> bool {
-        self.sensors.get(self.selected).is_some_and(|sensor| {
+    pub fn can_add_view(&self, index: usize) -> bool {
+        self.sensors.get(index).is_some_and(|sensor| {
             sensor.shwfs && self.sensors.iter().filter(|s| s.id == sensor.id).count() < MAX_PANELS
         })
     }
 
-    pub fn add_view(&mut self) -> Option<usize> {
-        let mut copy = self.sensors.get(self.selected)?.clone();
+    pub fn add_view(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.sensors.get(index)?.clone();
         let count = self.sensors.iter().filter(|s| s.id == copy.id).count();
         if !copy.shwfs || count >= MAX_PANELS {
             return None;
@@ -249,8 +247,36 @@ impl Wfs {
         Some(self.sensors.len() - 1)
     }
 
-    pub fn take_added(&mut self) -> Option<usize> {
-        self.added.take()
+    pub fn is_copy(&self, index: usize) -> bool {
+        self.sensors
+            .get(index)
+            .is_some_and(|sensor| sensor.instance != 0)
+    }
+
+    pub fn remove_view(
+        &mut self,
+        index: usize,
+    ) -> Option<pipewireao_gui::workspace::arrange::RemovedView> {
+        if !self.is_copy(index) {
+            return None;
+        }
+        let sensor = self.sensors.remove(index);
+        for sibling in &mut self.sensors {
+            if sibling.id == sensor.id && sibling.instance > sensor.instance {
+                sibling.instance -= 1;
+            }
+        }
+        // Observations and detector subscriptions are indexed by original sensors.
+        if self.selected == index {
+            self.settings = None;
+            self.selected = self.sensors.iter().position(|s| s.id == sensor.id).unwrap();
+        } else if self.selected > index {
+            self.selected -= 1;
+        }
+        Some(pipewireao_gui::workspace::arrange::RemovedView {
+            id: sensor.id,
+            instance: sensor.instance,
+        })
     }
 
     pub fn take_settings_change(&mut self) -> bool {
@@ -404,10 +430,6 @@ impl Wfs {
                             }),
                         );
                     }
-                    Field::AddView => {
-                        self.added = self.add_view();
-                        self.changed = self.added.is_some();
-                    }
                     Field::View => {
                         let map = self.showing_map();
                         settings.begin_choices(
@@ -536,7 +558,6 @@ impl Wfs {
                     "Display",
                     sensor.display.label(),
                 ));
-                display.push(Setting::new(Field::AddView, "Add view", "Enter"));
             }
             display.extend([
                 Setting::choice(

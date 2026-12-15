@@ -111,7 +111,62 @@ impl Default for Workspace {
     }
 }
 
+pub fn remove_index(indices: &mut Vec<usize>, removed: usize) {
+    indices.retain_mut(|index| {
+        if *index == removed {
+            return false;
+        }
+        if *index > removed {
+            *index -= 1;
+        }
+        true
+    });
+}
+
 impl Workspace {
+    pub fn view_target(&self, active: Option<Panel>) -> Option<Panel> {
+        if !self.focused {
+            return active;
+        }
+        let tree = if self.query().trim().is_empty() {
+            &self.tree
+        } else {
+            &self.search_tree
+        };
+        match tree.selected().last()? {
+            Item::Panel(panel) => Some(*panel),
+            _ => None,
+        }
+    }
+
+    pub fn removed_view(&mut self, removed: Panel) {
+        for entries in [
+            &mut self.opened,
+            &mut self.displayed,
+            &mut self.pins,
+            &mut self.retained_tiles,
+        ] {
+            entries.retain_mut(|panel| {
+                if *panel == removed {
+                    return false;
+                }
+                match (panel, removed) {
+                    (Panel::Chart(index), Panel::Chart(i))
+                    | (Panel::Mirror(index), Panel::Mirror(i))
+                    | (Panel::Wfs(index), Panel::Wfs(i))
+                        if *index > i =>
+                    {
+                        *index -= 1
+                    }
+                    _ => {}
+                }
+                true
+            });
+        }
+        self.tree.select(Vec::new());
+        self.search_tree.select(Vec::new());
+    }
+
     pub fn record_tiles(&mut self, panels: impl Iterator<Item = Panel>) {
         self.displayed.clear();
         self.displayed.extend(panels);
@@ -301,7 +356,8 @@ impl Workspace {
         if !self.pins.is_empty() {
             block = block.title_top(Line::from("◆ Pinned".yellow()).right_aligned());
         }
-        let [search, arrange, list] = Layout::vertical([
+        let [search, arrange, _views, list] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),

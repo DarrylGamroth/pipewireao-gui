@@ -136,8 +136,7 @@ subscription, and revealing it or reconnecting starts a fresh history.
 Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For a Shack–Hartmann sensor with native products, start on **Detector** and
 press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
-(`s`), open **Display** to choose a mode. You can also choose
-**Add view** here.
+(`s`), open **Display** to choose a mode.
 **Detector** keeps the brightest pixel in each bin, with two colour samples
 per terminal cell. In **Settings**, use **Colormap** to choose a palette and
 **Colour scale** to choose Linear, Log, Symmetric log, ASINH or Power.
@@ -305,10 +304,15 @@ configuration. The sample rate must match the source clock.
 
 ## Compare views of the same source
 
-In the GUI, select a panel and choose **Settings → Add view**. In the TUI,
-focus the panel and press `+` or click **Add view**. You can repeat the
-action on the new view. Numbered views appear in **Workspace** and **Arrange
-layout**. Hide a view in Workspace and show it again to reuse its settings.
+Select a panel in **Workspace** and choose **Add view** to open a numbered
+copy with independent display settings. Select a copy and choose **Remove
+view** to delete its settings and remove it from the current and named
+layouts. The remaining copies are renumbered. Configured panels stay available.
+Use the eye or checkbox to hide a view and keep its settings.
+
+In the TUI, press `F2` to focus Workspace, highlight a row and press `+` to
+add a view or `Delete` to remove a copy. From a focused panel, `+` also
+opens a copy. Use `-` on a detector to zoom out.
 
 - **Shack–Hartmann** views share the selected subaperture. A new view
   starts on the next display in the order Detector, Flux, Slopes. Choose
@@ -439,7 +443,7 @@ all earlier operator-view schemas are rejected.
 
 In the GUI, select the Shack–Hartmann panel and choose **Settings →
 Display** to switch between **Detector**, **Flux** and **Slopes**. Choose
-**Add view** to keep the current display open alongside another one.
+**Workspace → Add view** to keep the current display open alongside another one.
 Click a subaperture in any view or set its number in **Settings**. The yellow
 outline and compact readout follow that selection across views of the same
 sensor in this client. **Display scale** changes arrow length in Slopes

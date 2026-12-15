@@ -182,7 +182,6 @@ impl PixelPanelContext<'_> {
 pub struct ViewPanel {
     state: ViewState,
     copies: Vec<instances::DisplayCopy>,
-    added: Option<crate::workspace::PanelTab>,
     panel_preview: bool,
     instrument_error: Option<String>,
 }
@@ -431,7 +430,6 @@ impl ViewPanel {
         Self {
             state,
             copies: Vec::new(),
-            added: None,
             panel_preview: false,
             instrument_error: None,
         }

@@ -16,10 +16,33 @@ use pipewireao_gui::{
 impl PipeWireAoApp {
     pub(super) fn show_panel_navigation(&mut self, ui: &mut egui::Ui) {
         let groups = self.navigation_groups();
+        let target = self.navigation.selected().cloned();
+        let view = target.as_ref().and_then(|tab| {
+            let PanelRoute::View(id, role) = tab.route() else {
+                return None;
+            };
+            self.views
+                .iter()
+                .find(|view| view.id() == id)
+                .map(|view| (view, role))
+        });
         let mut arrange = false;
+        let mut add = false;
+        let mut remove = false;
         let actions = self.navigation.show_with_header(ui, &groups, |ui| {
             arrange = ui.small_button("Arrange layout…").clicked();
+            ui.end_row();
+            add = ui.add_enabled(view.is_some_and(|(view, role)| view.can_add_view(role)), egui::Button::new("Add view").small())
+                .on_hover_text("Open another view of the selected source with independent display settings.").clicked();
+            remove = ui.add_enabled(matches!(target, Some(PanelTab::Instance(..))), egui::Button::new("Remove view").small())
+                .on_hover_text("Delete the selected extra view and its settings from all layouts. Use the eye to hide it instead.").clicked();
         });
+        if (add || remove)
+            && let Some(tab) = target
+        {
+            self.edit_workspace_view(&tab, remove);
+            ui.ctx().request_repaint();
+        }
         if arrange && let Some(tiles) = &self.tiles_workspace {
             self.arrange_ui
                 .open(tiles, &super::workspace::panel_choices(&self.views));
@@ -27,17 +50,35 @@ impl PipeWireAoApp {
         self.process_navigation_actions(actions);
     }
 
-    pub(super) fn show_arrange_layout(&mut self, context: &egui::Context) {
-        if let Some(tiles) = &mut self.tiles_workspace {
-            for view in &mut self.views {
-                if let Some(tab) = view.take_added_view() {
-                    tiles.register(tab.clone());
-                    tiles.reveal(&tab);
-                    self.navigation.select(tab);
-                    context.request_repaint();
-                }
-            }
+    pub(super) fn edit_workspace_view(&mut self, target: &PanelTab, remove: bool) {
+        let PanelRoute::View(id, role) = target.route() else {
+            return;
+        };
+        let Some(tiles) = &mut self.tiles_workspace else {
+            return;
+        };
+        let Some(view) = self.views.iter_mut().find(|view| view.id() == id) else {
+            return;
+        };
+        if remove {
+            let Some(removed) = view.remove_view(role.instance()) else {
+                return;
+            };
+            tiles.remove_view(&removed);
+            self.arrange_ui.remove_view(&removed);
+            self.settings_popup = None;
+            let tab = tiles
+                .selected_target()
+                .unwrap_or_else(|| PanelTab::View(id.to_owned()));
+            self.navigation.select(tab);
+        } else if let Some(tab) = view.add_view(role) {
+            tiles.register(tab.clone());
+            tiles.reveal(&tab);
+            self.navigation.select(tab);
         }
+    }
+
+    pub(super) fn show_arrange_layout(&mut self, context: &egui::Context) {
         let choices = super::workspace::panel_choices(&self.views);
         if let Some(layout) = self.arrange_ui.show(context, &choices)
             && let Some(tiles) = &mut self.tiles_workspace

@@ -42,6 +42,19 @@ impl ArrangeUi {
         std::mem::take(&mut self.pending_save)
     }
 
+    pub fn remove_view(&mut self, removed: &super::arrange::RemovedView) {
+        self.editor = None;
+        for (name, layout) in &mut self.saved.named {
+            if removed.update_layout(layout) {
+                self.changed_names.insert(name.clone());
+            }
+        }
+        if let Some(layout) = &mut self.saved.current {
+            self.changed_current |= removed.update_layout(layout);
+        }
+        self.pending_save = true;
+    }
+
     /// Save an explicitly named draft and request immediate host persistence.
     pub fn save_named(&mut self, name: &str, layout: &Layout) -> Result<(), &'static str> {
         self.saved.save(name, layout)?;

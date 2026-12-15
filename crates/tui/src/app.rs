@@ -265,19 +265,32 @@ impl App {
         }
     }
 
-    pub fn can_add_view(&self) -> bool {
-        if self.edit.is_some() || self.editing_settings() {
-            return false;
+    fn view_target(&self) -> Option<Panel> {
+        if self.edit.is_some() || self.editing_settings() || self.workspace.searching() {
+            return None;
         }
-        match self.page {
-            Page::Measurements => self.measurements.can_add_view(),
-            Page::Mirrors => self.mirrors.can_add_view(),
-            Page::Wfs => self.wfs.can_add_view(),
+        self.workspace.view_target(focused_panel(self))
+    }
+
+    pub fn can_add_view(&self) -> bool {
+        match self.view_target() {
+            Some(Panel::Chart(i)) => self.measurements.can_add_view(i),
+            Some(Panel::Mirror(i)) => self.mirrors.can_add_view(i),
+            Some(Panel::Wfs(i)) => self.wfs.can_add_view(i),
             _ => false,
         }
     }
 
-    fn save_views(&mut self) {
+    pub fn can_remove_view(&self) -> bool {
+        match self.view_target() {
+            Some(Panel::Chart(i)) => self.measurements.is_copy(i),
+            Some(Panel::Mirror(i)) => self.mirrors.is_copy(i),
+            Some(Panel::Wfs(i)) => self.wfs.is_copy(i),
+            _ => false,
+        }
+    }
+
+    fn save_views(&mut self, removed: Option<pipewireao_gui::workspace::arrange::RemovedView>) {
         let mut linked = self.mirrors.saved_views();
         for view in self
             .measurements
@@ -289,7 +302,7 @@ impl App {
         }
         self.workspace
             .arrangement
-            .save_views(self.wfs.saved_views(), linked);
+            .save_views(self.wfs.saved_views(), linked, removed);
     }
 
     pub fn toggle_panel_display(&mut self) {
@@ -298,25 +311,46 @@ impl App {
             Page::Wfs => self.wfs.toggle_view(),
             _ => return,
         }
-        self.save_views();
+        self.save_views(None);
     }
 
     pub fn add_view(&mut self) {
         if !self.can_add_view() {
             return;
         }
-        let panel = match self.page {
-            Page::Mirrors => self.mirrors.add_view().map(Panel::Mirror),
-            Page::Measurements => self.measurements.add_view().map(Panel::Chart),
-            Page::Wfs => self.wfs.add_view().map(Panel::Wfs),
+        let panel = match self.view_target() {
+            Some(Panel::Mirror(i)) => self.mirrors.add_view(i).map(Panel::Mirror),
+            Some(Panel::Chart(i)) => self.measurements.add_view(i).map(Panel::Chart),
+            Some(Panel::Wfs(i)) => self.wfs.add_view(i).map(Panel::Wfs),
             _ => None,
         };
         if let Some(panel) = panel {
-            self.save_views();
+            self.save_views(None);
             crate::workspace::apply(
                 self,
-                pipewireao_gui::workspace_navigation::Action::SetVisibility(panel, true),
+                pipewireao_gui::workspace_navigation::Action::Reveal(panel),
             );
+        }
+    }
+
+    pub fn remove_view(&mut self) {
+        let Some(panel) = self.view_target().filter(|_| self.can_remove_view()) else {
+            return;
+        };
+        // Use the usual hide transition to hand focus to another visible panel.
+        crate::workspace::apply(
+            self,
+            pipewireao_gui::workspace_navigation::Action::SetVisibility(panel, false),
+        );
+        let removed = match panel {
+            Panel::Mirror(i) => self.mirrors.remove_view(i),
+            Panel::Chart(i) => self.measurements.remove_view(i),
+            Panel::Wfs(i) => self.wfs.remove_view(i),
+            _ => None,
+        };
+        if let Some(removed) = removed {
+            self.workspace.removed_view(panel);
+            self.save_views(Some(removed));
         }
     }
 
@@ -1633,9 +1667,22 @@ impl App {
             self.toggle_maximize();
             return false;
         }
-        if self.workspace.focused && !self.workspace.searching() && key == KeyCode::Char('A') {
-            crate::arrange::begin(self);
-            return false;
+        if self.workspace.focused && !self.workspace.searching() && plain_press {
+            match key {
+                KeyCode::Char('A') => {
+                    crate::arrange::begin(self);
+                    return false;
+                }
+                KeyCode::Char('+') => {
+                    self.add_view();
+                    return false;
+                }
+                KeyCode::Delete | KeyCode::Char('-') => {
+                    self.remove_view();
+                    return false;
+                }
+                _ => {}
+            }
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab)
             && !self.workspace.searching()
@@ -1668,17 +1715,8 @@ impl App {
                 Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
                 Page::Wfs => {
                     let handled = self.wfs.settings_key(key);
-                    if let Some(index) = self.wfs.take_added() {
-                        crate::workspace::apply(
-                            self,
-                            pipewireao_gui::workspace_navigation::Action::SetVisibility(
-                                crate::workspace::Panel::Wfs(index),
-                                true,
-                            ),
-                        );
-                    }
                     if self.wfs.take_settings_change() {
-                        self.save_views();
+                        self.save_views(None);
                     }
                     handled
                 }
@@ -1694,7 +1732,7 @@ impl App {
                     .chain(self.measurements.views())
                     .any(|view| view.copy_count() > 0)
             {
-                self.save_views();
+                self.save_views(None);
             }
             return false;
         }

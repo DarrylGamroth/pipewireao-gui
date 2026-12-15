@@ -109,6 +109,43 @@ impl crate::operator_view::LayoutPreset {
     }
 }
 
+/// Display copies are numbered densely, starting at one. Removing one
+/// shifts later copies of the same source in every layout and dock.
+pub struct RemovedView {
+    pub id: String,
+    pub instance: u16,
+}
+
+impl RemovedView {
+    pub fn retain_tab(&self, tab: &mut PanelTab) -> bool {
+        if let PanelTab::Instance(id, index) = tab
+            && *id == self.id
+        {
+            if *index == self.instance {
+                return false;
+            }
+            if *index > self.instance {
+                *index -= 1;
+            }
+        }
+        true
+    }
+
+    pub fn update_layout(&self, layout: &mut Layout) -> bool {
+        let mut changed = false;
+        layout.panels.retain_mut(|panel| {
+            let LayoutPanel::Tab(tab) = panel else {
+                return true;
+            };
+            let before =
+                matches!(&*tab, PanelTab::Instance(id, i) if *id == self.id && *i >= self.instance);
+            changed |= before;
+            self.retain_tab(tab)
+        });
+        changed
+    }
+}
+
 impl Layout {
     pub fn retain_available(&mut self, mut available: impl FnMut(&LayoutPanel) -> bool) {
         let mut seen = HashSet::new();

@@ -1344,11 +1344,11 @@ fn settings_search_and_explicit_shape_submission_keep_hidden_readback() {
 fn duplicate_mirror_shares_selection_without_duplicating_controls_or_observations() {
     let (mut maps, model, _) = shape_fixture();
     maps.select_panel(maps.panel_count() - 1);
-    assert!(!maps.can_add_view());
-    assert_eq!(maps.add_view(), None);
+    assert!(!maps.can_add_view(maps.selected));
+    assert_eq!(maps.add_view(maps.selected), None);
     maps.select_panel(0);
     let original = maps.observe(model.snapshot(), vec![0]);
-    let copy = maps.add_view().unwrap();
+    let copy = maps.add_view(maps.selected).unwrap();
     assert_eq!(
         maps.observe(model.snapshot(), vec![0, copy]).len(),
         original.len()
@@ -1371,4 +1371,26 @@ fn duplicate_mirror_shares_selection_without_duplicating_controls_or_observation
     restored.reset();
     assert_eq!(restored.saved_views(), saved);
     assert_eq!(restored.title(copy), maps.title(copy));
+}
+
+#[test]
+fn deleting_an_active_mirror_copy_preserves_settings_on_later_maps() {
+    let (mut maps, model, _) = shape_fixture();
+    assert!(maps.remove_view(0).is_none());
+    let first = maps.add_view(0).unwrap();
+    let second = maps.add_view(0).unwrap();
+    maps.select_panel(second);
+    maps.toggle_correction_roles();
+    let roles = maps.display(second).presentation.show_correction_roles;
+    maps.observe(model.snapshot(), vec![first, second]);
+    maps.remove_view(first).unwrap();
+    assert_eq!(maps.active, [first]);
+    assert_eq!(maps.selected(), first);
+    assert_eq!(
+        maps.display(first).presentation.show_correction_roles,
+        roles
+    );
+    maps.remove_view(first).unwrap();
+    assert_eq!(maps.selected(), 0);
+    assert!(maps.active.is_empty());
 }

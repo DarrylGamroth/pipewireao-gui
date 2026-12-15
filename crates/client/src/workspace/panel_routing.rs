@@ -239,7 +239,7 @@ impl PanelRenderer<'_> {
             PanelRoute::View(id, role) => {
                 if let Some(view) = self.views.iter().find(|view| view.id() == id) {
                     if view.can_add_view(role) && view.wfs_display(role.instance()).is_none() {
-                        ui.label("Use Add view in Settings to compare display settings on the same source.");
+                        ui.label("Use Add view in Workspace to compare display settings on the same source.");
                     }
                     if let Some(product) = view.mirror_values(role) {
                         view.show_dm_values_help(ui, product);
@@ -248,7 +248,7 @@ impl PanelRenderer<'_> {
                     match role {
                         ViewRole::Primary | ViewRole::Instance(_) => {
                             if let Some(display) = view.wfs_display(role.instance()) {
-                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view opens another copy with independent display settings. Click a subaperture to select it in every view of this sensor.");
+                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view in Workspace opens another copy with independent display settings. Click a subaperture to select it in every view of this sensor.");
                                 match display {
                                     super::WfsDisplay::Detector => view.show_help(ui),
                                     super::WfsDisplay::Flux => {

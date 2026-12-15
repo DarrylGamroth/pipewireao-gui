@@ -143,7 +143,7 @@ fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
 fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
-    let flux_panel = wfs.add_view().unwrap();
+    let flux_panel = wfs.add_view(wfs.selected).unwrap();
     wfs.select_sensor(flux_panel);
     assert!(wfs.showing_map());
     wfs.toggle_view();
@@ -613,7 +613,7 @@ fn flux_choices_are_independent_of_detector_and_other_views() {
     use pipewireao_gui::array_display::{DisplayLevels, ScaleSettings};
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
-    let copy = wfs.add_view().unwrap();
+    let copy = wfs.add_view(wfs.selected).unwrap();
     wfs.select_sensor(copy);
     wfs.toggle_settings();
     choose(&mut wfs, "Colormap", "vir");
@@ -655,7 +655,7 @@ fn flux_choices_are_independent_of_detector_and_other_views() {
 fn detector_choices_filter_validate_and_restore_per_view() {
     let mut wfs = Wfs::default();
     wfs.configure(Some(&views()));
-    let copy = wfs.add_view().unwrap();
+    let copy = wfs.add_view(wfs.selected).unwrap();
     wfs.toggle_settings();
     choose(&mut wfs, "Colormap", "vir");
     assert_eq!(
@@ -752,9 +752,9 @@ fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
     wfs.configure(Some(&views()));
     let detector = wfs.panel_index(&PanelTab::View("shwfs".into())).unwrap();
     wfs.select_sensor(detector);
-    let flux = wfs.add_view().unwrap();
+    let flux = wfs.add_view(wfs.selected).unwrap();
     wfs.select_sensor(flux);
-    let slopes = wfs.add_view().unwrap();
+    let slopes = wfs.add_view(wfs.selected).unwrap();
     assert_eq!(wfs.sensors[slopes].display, WfsDisplay::Slopes);
     wfs.select_sensor(detector);
     let (mut model, mut frames) = detector_fixture();
@@ -827,9 +827,7 @@ fn added_shwfs_views_keep_their_identity_and_settings_on_reload() {
             assert!(wfs.settings_key(key));
         }
     };
-    find(&mut wfs, "Add view");
-    assert!(wfs.settings_key(KeyCode::Enter));
-    let added = wfs.take_added().unwrap();
+    let added = wfs.add_view(wfs.selected).unwrap();
     let tab = wfs.sensors[added].tab();
     assert_eq!(wfs.sensors[added].display, WfsDisplay::Flux);
     wfs.select_sensor(added);
@@ -877,7 +875,7 @@ fn relative_flux_settings_label_the_bar_and_keep_the_raw_readout() {
     let (mut model, frames) = detector_fixture();
     observe(&mut wfs, &mut model, true);
     model.reduce_event(group(frames));
-    let copy = wfs.add_view().unwrap();
+    let copy = wfs.add_view(wfs.selected).unwrap();
     wfs.select_sensor(copy);
     wfs.navigate_rows(KeyCode::Down);
     wfs.toggle_settings();
@@ -953,4 +951,21 @@ fn detector_auto_tracks_new_frames_while_hold_freezes_display_only() {
     }
     choose(&mut wfs, "Reset levels", "");
     assert_eq!(levels(&mut wfs, &model), 36.);
+}
+
+#[test]
+fn deleting_a_flux_copy_keeps_its_sibling_mode_and_original_sensor() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    assert!(wfs.remove_view(0).is_none());
+    let flux = wfs.add_view(0).unwrap();
+    let slopes = wfs.add_view(flux).unwrap();
+    wfs.select_sensor(slopes);
+    wfs.remove_view(flux).unwrap();
+    assert_eq!(wfs.selected(), flux);
+    assert_eq!(wfs.sensors[flux].instance, 1);
+    assert_eq!(wfs.sensors[flux].display, WfsDisplay::Slopes);
+    wfs.remove_view(flux).unwrap();
+    assert_eq!(wfs.selected(), 0);
+    assert_eq!(wfs.add_view(0), Some(flux));
 }

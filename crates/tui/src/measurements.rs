@@ -95,19 +95,52 @@ impl Measurements {
             i => ViewRole::Instance(i),
         }
     }
-    pub fn can_add_view(&self) -> bool {
+    pub fn can_add_view(&self, index: usize) -> bool {
         self.panels
-            .get(self.selected)
-            .is_some_and(|&(v, _)| self.views[v].can_add_view(self.role(self.selected)))
+            .get(index)
+            .is_some_and(|&(v, _)| self.views[v].can_add_view(self.role(index)))
     }
 
-    pub fn add_view(&mut self) -> Option<usize> {
-        let (v, _) = *self.panels.get(self.selected)?;
-        let role = self.role(self.selected);
+    pub fn add_view(&mut self, index: usize) -> Option<usize> {
+        let (v, _) = *self.panels.get(index)?;
+        let role = self.role(index);
         self.views[v].add_view(role)?;
         self.panels.push((v, self.views[v].copy_count()));
         self.open.push(true);
         Some(self.panels.len() - 1)
+    }
+
+    pub fn is_copy(&self, index: usize) -> bool {
+        self.panels.get(index).is_some_and(|&(_, i)| i != 0)
+    }
+
+    pub fn remove_view(
+        &mut self,
+        index: usize,
+    ) -> Option<pipewireao_gui::workspace::arrange::RemovedView> {
+        let &(v, instance) = self.panels.get(index)?;
+        let removed = self.views[v].remove_view(instance)?;
+        self.panels.remove(index);
+        self.open.remove(index);
+        for (source, i) in &mut self.panels {
+            if *source == v && *i > instance {
+                *i -= 1;
+            }
+        }
+        // Let the next observation pass release the source if this was its
+        // last visible chart. Original charts occupy the first slots.
+        let observed = self.observing.contains(&index);
+        crate::workspace::remove_index(&mut self.observing, index);
+        if observed && !self.observing.iter().any(|&i| self.panels[i].0 == v) {
+            self.observing.push(v);
+        }
+        if self.selected == index {
+            self.settings = None;
+            self.selected = v;
+        } else if self.selected > index {
+            self.selected -= 1;
+        }
+        Some(removed)
     }
 
     pub fn restore_views(&mut self, saved: &pipewireao_gui::workspace::arrange::LinkedViews) {

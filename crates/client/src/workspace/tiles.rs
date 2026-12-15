@@ -164,6 +164,44 @@ impl TileWorkspace {
         self.sync_visibility();
     }
 
+    pub fn remove_view(&mut self, removed: &super::arrange::RemovedView) {
+        self.remove_panels(&HashSet::from([PanelTab::Instance(
+            removed.id.clone(),
+            removed.instance,
+        )]));
+        for (_, tile) in self.tree.tiles.iter_mut() {
+            if let Tile::Pane(tab) = tile {
+                removed.retain_tab(tab);
+            }
+        }
+        for panel in &mut self.panels {
+            removed.retain_tab(&mut panel.tab);
+        }
+        for target in [
+            &mut self.selected,
+            &mut self.maximized,
+            &mut self.reveal_title,
+        ] {
+            if let Some(tab) = target
+                && !removed.retain_tab(tab)
+            {
+                *target = None;
+            }
+        }
+        for action in &mut self.pending_actions {
+            match action {
+                PanelAction::Hide(tab)
+                | PanelAction::Dock(tab)
+                | PanelAction::Detach(tab)
+                | PanelAction::Maximize(tab)
+                | PanelAction::Settings(tab, ..) => {
+                    removed.retain_tab(tab);
+                }
+                PanelAction::Restore => {}
+            }
+        }
+    }
+
     /// Remove session-only panels and any tile containers emptied by their removal.
     pub fn remove_panels(&mut self, tabs: &HashSet<PanelTab>) {
         for tab in tabs {
