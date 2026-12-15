@@ -41,7 +41,7 @@ selection.
 
 Press `z` or click **Maximize** to give the active panel the full work area.
 Press `z` again, click **Restore**, or press Esc in the panel to return to
-the grid. Pins and the saved layout stay intact. Use `s` to bring up Settings
+the grid. The saved layout stays intact. Use `s` to bring up Settings
 while maximized. Only the displayed panel is visible for observation purposes,
 so enable background history on charts that should keep collecting.
 
@@ -50,9 +50,19 @@ Press `h` or click **Workspace** to show or hide it. Press `F2` to move
 directly between Workspace and the panel. Use `/` to search panel
 names and bindings, Enter to accept the search, and Enter again to open
 the selected panel. Press Space on any panel row or click its checkbox to
-show or hide it. `[x]` means the panel is in the current grid. `[ ]` means
-it is outside the grid, and choosing it brings it into view. On a narrow
-terminal, Workspace overlays the grid, and Esc returns to the panels.
+show or hide it. `[x]` includes a panel in the layout, even on another page.
+`[ ]` hides it. On a narrow terminal, Workspace overlays the grid, and Esc
+returns to the panels.
+
+When the layout needs more room, the TUI divides it into pages in layout
+order. For example, nine panels at four per page give pages of four, four
+and one. Use `<` and `>` or click the arrows around **Page 1/3** to move
+between pages. Moving past either end wraps around. Enter on a Workspace
+row jumps to that panel. Resizing keeps the focused panel on screen and
+recalculates the pages. Save Workspace keeps the whole layout. Only the
+current page requests images and mirror maps. Enable background history
+for charts that should continue collecting on other pages.
+
 Use **RTC → Session** for **Attach** and **Disconnect**.
 Use [Arrange and save layouts](#arrange-and-save-layouts) to place panels
 and keep an arrangement for the next launch.
@@ -80,17 +90,9 @@ timing as in the graphical viewer. The readout shows the selected actuator's
 correction role and current clipping side when matching feedback is available.
 Click **Correction roles** or press `v` to colour the map by role.
 
-Press `p` or click **Pin** on any panel to keep it visible as you open other
-panels. A yellow diamond marks a pinned panel in its title and in
-**Workspace**. Click a panel or open it from **Workspace** to give it keyboard
-focus. Press `p` again or click **Unpin** to remove its priority. Hiding a
-panel also clears its pin. The grid balances panels across rows and columns
-using the terminal's width and height.
-Pinned panels outside the grid show `[ ] ◆` and return as room opens up.
-
-Select **Shape control** to open its map and settings, then pin it if you want
-to keep it visible alongside other mirror panels. Press `s` or click
-**Settings** to toggle the pane. It opens beside the maps when there is room
+To compare mirror products, check the rows for **Shape control** and the
+other products in Workspace. Click a panel to give it keyboard focus.
+Press `s` or click **Settings** to toggle the pane. It opens beside the maps when there is room
 and below them on a narrow terminal.
 
 Use up and down to select a setting, and left and right to collapse or expand
@@ -125,13 +127,12 @@ to select a plot and Enter to show or hide it.
 Press `s` to open **Settings** for the selected chart. Use `/` to search,
 then Enter to edit or apply a setting.
 
-To plot another measurement, connect to PipeWire and choose **New chart**
-in the Workspace header. In the TUI, focus Workspace with `F2` and press
-Shift+N or click **[N] Chart**. Choose **Time series** or **X–Y** and a
-live ndarray source. The TUI lists both plot types for each source.
+To plot another measurement, connect to PipeWire and choose **Add** (`+`)
+in Workspace. In the TUI, press `F2` and then `+`. Both clients list
+**Time series** and **X–Y** choices for each compatible live source.
 Type part of the node or media name to filter the list.
 
-Select an actuator or a subaperture before opening **New chart** to see
+Select an actuator or a subaperture before opening **Add** to see
 shortcuts for its available measurements. A mirror offers demanded and
 applied values. **Compare demanded and applied** opens two histories with
 linked cursors. Each history retains its own samples. A Shack–Hartmann
@@ -156,8 +157,8 @@ Choose channels in **Settings**. For example, on Classic, filter for
 under **X/Y axes**. Sources without channel descriptions use element
 indices. The source must provide enough elements for the selected axes.
 
-**New chart** gives each plot an independent source and history. Use
-**Add view** on a configured chart to share its source. Save Workspace
+Choosing a chart from **Add** gives it an independent source and history. Use
+**Another view** on a configured chart to share its source. Save Workspace
 to retain chart definitions, display settings and layout locally. Samples
 start fresh on reconnect. Use **−** or the TUI Delete key on a runtime
 chart to remove it. These actions leave the instrument configuration and
@@ -390,7 +391,7 @@ configuration. The sample rate must match the source clock.
 
 ## Compare views of the same source
 
-Select a panel in **Workspace** and click **+** in the header to open a numbered
+Select a panel in **Workspace** and choose **Add → Another view** to open a numbered
 copy with independent display settings. The checkbox on the right is checked
 when a panel is shown. Clear it to hide the panel and keep its settings.
 Click **−** on a copy to delete its settings and remove it from the current
@@ -398,8 +399,8 @@ and named layouts, even when hidden.
 The remaining copies are renumbered. Configured panels can only be hidden.
 
 In the TUI, press `F2` to focus Workspace, highlight a row and press `+` to
-add a view or `Delete` to remove a copy. From a focused panel, `+` also
-opens a copy. Use `-` on a detector to zoom out.
+open **Add** or `Delete` to remove a copy. From a focused panel, `+` also
+opens **Add**. Use `-` on a detector to zoom out.
 
 - **Shack–Hartmann** views share the selected subaperture. A new view
   starts on the next display in the order Detector, Flux, Slopes. Choose
@@ -540,7 +541,7 @@ all earlier operator-view schemas are rejected.
 
 In the GUI, select the Shack–Hartmann panel and choose **Settings →
 Display** to switch between **Detector**, **Flux** and **Slopes**. Choose
-**Workspace → Add view** to keep the current display open alongside another one.
+**Workspace → Add → Another view** to keep the current display open alongside another one.
 Hover over a subaperture in any view to see its origin, slopes, flux and
 validity. **Detector** also shows the pixel coordinates and intensity.
 Click to select a subaperture across views of that sensor, or set its

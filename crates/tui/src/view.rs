@@ -18,7 +18,7 @@ use crate::{
     app::{App, ArtifactImportView, Edit, Page, value_text},
     mouse::{Button, List as MouseList, MouseTargets},
     settings::InputMode,
-    workspace::{PIN_MARKER, Panel, focused_panel, visible_panels},
+    workspace::{Panel, focused_panel, layout_panels, page_slice},
 };
 
 const MIN_PANEL_COLUMNS: u16 = 42;
@@ -37,15 +37,14 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
 pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
     let browser = app.workspace.regions(areas(area, app)[2])[1];
     let [content, _] = data_regions(browser, app);
-    panel_grid(content, app).0
+    let panels = layout_panels(app);
+    let (slots, _, _) = panel_grid(content, app);
+    page_slice(&panels, focused_panel(app), slots).to_vec()
 }
 
-fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize, usize) {
-    if app.workspace.maximized
-        && !area.is_empty()
-        && let Some(panel) = focused_panel(app)
-    {
-        return (vec![panel], 1, 1);
+fn panel_grid(area: Rect, app: &App) -> (usize, usize, usize) {
+    if app.workspace.maximized && !area.is_empty() && focused_panel(app).is_some() {
+        return (1, 1, 1);
     }
     let columns = usize::from((area.width / MIN_PANEL_COLUMNS).max(1));
     let rows = usize::from((area.height / MIN_PANEL_ROWS).max(1));
@@ -76,7 +75,7 @@ fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize, usize) {
         columns * rows
     };
     let slots = slots.min(capacity);
-    (visible_panels(app, slots), columns, rows)
+    (slots, columns, rows)
 }
 
 fn panel_rows(area: Rect, panels: usize, max_columns: usize, max_rows: usize) -> usize {
@@ -195,14 +194,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         header,
     );
 
-    draw_toolbar(frame, toolbar, app, &mut mouse);
     if app.shortcut_help.is_none() {
         draw_tiles(frame, browser, app, &mut mouse);
-        app.workspace
-            .record_tiles(mouse.tiles.iter().map(|&(panel, _)| panel));
     }
+    draw_toolbar(frame, toolbar, app, &mut mouse);
     if app.shortcut_help.is_none() && !workspace.is_empty() {
-        let groups = crate::workspace::groups(app, app.workspace.displayed());
+        let groups = crate::workspace::groups(app, app.workspace.checked());
         let active = focused_panel(app);
         mouse.workspace = workspace;
         mouse.workspace_search = app.workspace.draw(frame, workspace, &groups, active);
@@ -211,30 +208,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             ..mouse.workspace_search
         }
         .intersection(workspace);
-        mouse.workspace_arrange = Rect {
-            width: bar.width.min(19),
-            ..bar
-        };
-        // Drawing the tree resolves the highlighted result of a new search.
-        if workspace.width >= 25 {
-            let button = Rect::new(workspace.right() - 14, workspace.y, 9, 1);
-            mouse.workspace_chart = button;
-            frame.render_widget("[N] Chart".light_blue(), button);
-        }
-        if workspace.width >= 15 {
-            let button = Rect::new(workspace.right() - 4, workspace.y, 3, 1);
-            let plus = if app.can_add_view() {
-                mouse.workspace_add = button;
-                "[+]".light_blue()
-            } else {
-                "[+]".dim()
-            };
-            frame.render_widget(plus, button);
-        }
-        if bar.width >= 28 {
-            let save = Rect::new(bar.right() - 8, bar.y, 8, 1);
-            frame.render_widget("[S] Save".light_blue(), save);
-            mouse.workspace_save = save;
+        let mut left = bar.x;
+        for (rect, label) in [
+            (&mut mouse.workspace_add, "[+] Add"),
+            (&mut mouse.workspace_arrange, "[A] Arrange"),
+            (&mut mouse.workspace_save, "[S] Save"),
+        ] {
+            let width = label.len() as u16;
+            if left + width > bar.right() || bar.is_empty() {
+                break;
+            }
+            *rect = Rect::new(left, bar.y, width, 1);
+            frame.render_widget(label.light_blue(), *rect);
+            left += width + 1;
         }
     }
 
@@ -248,7 +234,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
 #[derive(Clone, Copy, Default)]
 pub struct PanelStyle {
     focused: bool,
-    pinned: bool,
 }
 
 impl PanelStyle {
@@ -257,17 +242,16 @@ impl PanelStyle {
         if self.focused {
             title = title.reversed();
         }
-        let mut line = Line::from(title);
-        if self.pinned {
-            line.spans.insert(0, PIN_MARKER.yellow());
-        }
-        Block::bordered().title(line)
+        Block::bordered().title(Line::from(title))
     }
 }
 
 fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
     let [content, sidebar] = data_regions(area, app);
-    let (panels, max_columns, max_rows) = panel_grid(content, app);
+    let (slots, max_columns, max_rows) = panel_grid(content, app);
+    let layout = layout_panels(app);
+    let panels = page_slice(&layout, focused_panel(app), slots).to_vec();
+    app.workspace.record_layout(layout, slots);
     if !sidebar.is_empty() {
         let focused = app.settings_focused();
         mouse.settings = match app.page {
@@ -339,7 +323,6 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
         mouse.tiles.push((panel, cell));
         let style = PanelStyle {
             focused: Some(panel) == focused && !app.workspace.focused && !app.settings_focused(),
-            pinned: app.workspace.pinned(panel),
         };
         match panel {
             Panel::Simulator(index) => draw_simulator(frame, cell, app, index, mouse, style),
@@ -462,10 +445,9 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Enter", "Open"),
             ("Esc", "Return"),
             ("Space", "Show/Hide"),
-            ("N", "New chart"),
             ("F3", "Rename chart"),
             ("S", "Save workspace"),
-            ("+", "Add view"),
+            ("+", "Add"),
             ("- / Del", "Remove view"),
             ("/", "Search"),
             ("↑↓", "Panel"),
@@ -609,29 +591,16 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("q", "Quit"),
         ],
     };
-    let pin_hint = focused_panel(app)
-        .filter(|_| {
-            app.edit.is_none()
-                && !app.workspace.focused
-                && !app.editing_settings()
-                && !app.confirming_release()
-        })
-        .map(|panel| {
-            (
-                "p",
-                if app.workspace.pinned(panel) {
-                    "Unpin"
-                } else {
-                    "Pin"
-                },
-            )
-        });
-    let add = pin_hint
-        .filter(|_| app.can_add_view())
-        .map(|_| ("+", "Add view"));
-    let zoom = pin_hint
+    let panel_controls = focused_panel(app).filter(|_| {
+        app.edit.is_none()
+            && !app.workspace.focused
+            && !app.editing_settings()
+            && !app.confirming_release()
+    });
+    let add = panel_controls.map(|_| ("+", "Add"));
+    let zoom = panel_controls
         .filter(|_| app.page == Page::Wfs && app.wfs.showing_detector() && !app.settings_focused());
-    let maximize = pin_hint.map(|_| {
+    let maximize = panel_controls.map(|_| {
         (
             "z",
             if app.workspace.maximized {
@@ -641,13 +610,17 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             },
         )
     });
-    pin_hint
-        .into_iter()
-        .chain(add)
+    let pages = app
+        .workspace
+        .pages(focused_panel(app))
+        .filter(|_| !app.workspace.searching() && !app.editing_settings() && app.edit.is_none())
+        .map(|_| ("< / >", "Previous/next page"));
+    add.into_iter()
         .chain(zoom.map(|_| ("=/-", "Zoom")))
         .chain(zoom.map(|_| ("0", "Fit")))
         .chain(hints.iter().copied())
         .chain(maximize)
+        .chain(pages)
         .collect()
 }
 
@@ -788,6 +761,10 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         return;
     }
     let detector = app.page == Page::Wfs && app.wfs.showing_detector();
+    let pages = app
+        .workspace
+        .pages(focused_panel(app))
+        .filter(|_| app.edit.is_none() && !app.editing_settings() && !app.workspace.searching());
     for (label, button, active, visible) in [
         (
             "[Workspace]",
@@ -806,16 +783,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             (app.workspace.maximized || focused_panel(app).is_some())
                 && app.edit.is_none()
                 && !app.editing_settings(),
-        ),
-        (
-            if focused_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
-                "[Unpin]"
-            } else {
-                "[Pin]"
-            },
-            Button::PinPanel,
-            false,
-            focused_panel(app).is_some() && app.edit.is_none() && !app.editing_settings(),
         ),
         (
             "[Settings]",
@@ -920,10 +887,31 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Line::from(label)
         };
         frame.render_widget(Paragraph::new(line), bounds);
+        let workspace = matches!(button, Button::Workspace);
         mouse.buttons.push((bounds, button));
         let used = width.saturating_add(1).min(area.width);
         area.x += used;
         area.width -= used;
+        if workspace && let Some((index, total)) = pages {
+            let mut text = format!("[<] Page {}/{total} [>]", index + 1);
+            if text.len() > usize::from(area.width) {
+                text = format!("[<]{}/{total}[>]", index + 1);
+            }
+            let width = text.len() as u16;
+            if width <= area.width {
+                frame.render_widget(Line::raw(text), Rect::new(area.x, area.y, width, 1));
+                mouse
+                    .buttons
+                    .push((Rect::new(area.x, area.y, 3, 1), Button::Page(false)));
+                mouse.buttons.push((
+                    Rect::new(area.x + width - 3, area.y, 3, 1),
+                    Button::Page(true),
+                ));
+                let used = (width + 1).min(area.width);
+                area.x += used;
+                area.width -= used;
+            }
+        }
     }
 }
 

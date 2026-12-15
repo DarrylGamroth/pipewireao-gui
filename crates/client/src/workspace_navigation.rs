@@ -5,13 +5,44 @@ use std::{collections::HashMap, hash::Hash};
 use crate::{
     operator_view::{GroupSpec, SourceBinding},
     panel_actions::{self, Icon},
-    view_panel::{DeformableMirrorValues, ViewPanel},
+    view_panel::{ChartKind, ChartSource, DeformableMirrorValues, ViewPanel},
     workspace::{
         PanelTab,
         panel_routing::{PanelRoute, ViewRole},
         view_tabs,
     },
 };
+
+/// The same choices are available from Workspace in both clients.
+pub enum AddChoice {
+    AnotherView,
+    Chart(ChartKind, Box<ChartSource>),
+}
+
+/// Keep the selected panel first, then its presets, then all live sources.
+pub fn add_choices(
+    snapshot: &crate::client::ClientSnapshot,
+    copy_title: Option<String>,
+    presets: Vec<(ChartKind, ChartSource, String)>,
+) -> impl Iterator<Item = (AddChoice, String)> {
+    let copy = copy_title.map(|title| (AddChoice::AnotherView, format!("Another view · {title}")));
+    let sources = ChartSource::choices(snapshot)
+        .into_iter()
+        .flat_map(|(source, label)| {
+            ChartKind::ALL.map(|kind| (kind, source.clone(), label.clone()))
+        });
+    copy.into_iter().chain(
+        presets
+            .into_iter()
+            .chain(sources)
+            .map(|(kind, source, label)| {
+                (
+                    AddChoice::Chart(kind, Box::new(source)),
+                    format!("{} · {label}", kind.label()),
+                )
+            }),
+    )
+}
 
 /// An existing panel identity and its current presentation metadata.
 pub struct Panel<K> {
@@ -146,7 +177,7 @@ impl<'a, K> ViewGroups<'a, K> {
         let (id, title) = match kind {
             "deformable_mirror_actuator_map" => ("deformable-mirrors", "Deformable mirrors"),
             "video_source" => ("video-sources", "Video/Source"),
-            "ndarray" => ("ndarrays", "ndarray"),
+            "ndarray" => ("ndarrays", "Images"),
             "node_properties" => ("node-properties", "Node properties"),
             "time_series" => ("charts", "Charts"),
             _ => ("status", "Status"),

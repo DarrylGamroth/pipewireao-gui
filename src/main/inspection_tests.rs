@@ -112,7 +112,11 @@ fn workspace_manages_extra_views_without_removing_the_configured_panel() {
             .count(),
         0
     );
-    harness.get_by_label("Add view").click();
+    harness.get_by_label("Add").click();
+    harness.run_steps(4);
+    harness
+        .get_by_label(&format!("Another view · {original_name}"))
+        .click();
     harness.run_steps(5);
     assert_eq!(harness.state().navigation.selected(), Some(&copy));
     assert!(harness.state().panel_visible(&original));

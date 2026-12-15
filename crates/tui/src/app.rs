@@ -259,12 +259,6 @@ impl App {
         }
     }
 
-    pub fn toggle_panel_pin(&mut self) {
-        if let Some(panel) = focused_panel(self) {
-            self.workspace.toggle_pin(panel);
-        }
-    }
-
     fn view_target(&self) -> Option<Panel> {
         if self.edit.is_some() || self.editing_settings() || self.workspace.searching() {
             return None;
@@ -314,14 +308,25 @@ impl App {
         self.save_views(None);
     }
 
-    pub fn begin_chart(&mut self) {
+    pub fn begin_add(&mut self) {
         let snapshot = self.graph.snapshot();
-        let presets = match self.view_target() {
+        let target = self.view_target();
+        let presets = match target {
             Some(Panel::Mirror(i)) => self.mirrors.chart_presets(i, snapshot),
             Some(Panel::Wfs(i)) => self.wfs.chart_presets(i, snapshot),
             _ => vec![],
         };
-        self.measurements.begin_chart(snapshot, presets);
+        let copy = target.filter(|_| self.can_add_view()).and_then(|panel| {
+            crate::workspace::layout_catalog(self)
+                .into_iter()
+                .find(|(_, p, _)| *p == panel)
+                .map(|(_, _, title)| title)
+        });
+        let choices = pipewireao_gui::workspace_navigation::add_choices(snapshot, copy, presets);
+        self.measurements.picker = Some(crate::settings::Picker::new(
+            "Add · another view or a new chart".into(),
+            choices.map(|(value, label)| (value, label, false)),
+        ));
     }
 
     pub fn add_view(&mut self) {
@@ -955,11 +960,21 @@ impl App {
         }
     }
 
-    pub fn toggle_settings(&mut self) {
-        if self.settings_open() && !self.settings_focused() {
-            self.focus_settings();
-            return;
+    pub fn close_panel_settings(&mut self) {
+        if self.settings_open() {
+            self.toggle_panel_sidebar();
+            self.settings_focus = false;
         }
+    }
+
+    pub fn toggle_settings(&mut self) {
+        if !self.settings_open() || self.settings_focused() {
+            self.toggle_panel_sidebar();
+        }
+        self.focus_settings();
+    }
+
+    fn toggle_panel_sidebar(&mut self) {
         match self.page {
             Page::Sessions => {
                 self.session_settings = if self.session_settings.is_some() {
@@ -973,7 +988,6 @@ impl App {
             Page::Wfs => self.wfs.toggle_settings(),
             _ => {}
         }
-        self.focus_settings();
     }
 
     fn mirror_settings_key(&mut self, key: KeyCode) -> bool {
@@ -1578,33 +1592,40 @@ impl App {
             match key {
                 KeyCode::Esc => {}
                 KeyCode::Enter if plain_press && !picker.empty() => {
-                    if let Some((kind, source)) = picker.finish() {
-                        match self
-                            .measurements
-                            .create_chart(kind, source, self.graph.snapshot())
-                        {
-                            Ok(i) => {
-                                self.save_views(None);
-                                for companion in i + 1..self.measurements.panel_count() {
-                                    crate::workspace::apply(
+                    use pipewireao_gui::workspace_navigation::AddChoice;
+                    match picker.finish() {
+                        Some(AddChoice::AnotherView) => self.add_view(),
+                        None => {}
+                        Some(AddChoice::Chart(kind, source)) => {
+                            match self.measurements.create_chart(
+                                kind,
+                                *source,
+                                self.graph.snapshot(),
+                            ) {
+                                Ok(i) => {
+                                    self.save_views(None);
+                                    for companion in i + 1..self.measurements.panel_count() {
+                                        crate::workspace::apply(
                                         self,
                                         pipewireao_gui::workspace_navigation::Action::SetVisibility(
                                             Panel::Chart(companion),
                                             true,
                                         ),
                                     );
+                                    }
+                                    self.workspace.reveal_created_chart(i);
+                                    crate::workspace::apply(
+                                        self,
+                                        pipewireao_gui::workspace_navigation::Action::Reveal(
+                                            Panel::Chart(i),
+                                        ),
+                                    );
+                                    self.toggle_settings();
+                                    self.status =
+                                        "Chart created. Choose channels in Settings.".into();
                                 }
-                                self.workspace.reveal_created_chart(i);
-                                crate::workspace::apply(
-                                    self,
-                                    pipewireao_gui::workspace_navigation::Action::Reveal(
-                                        Panel::Chart(i),
-                                    ),
-                                );
-                                self.toggle_settings();
-                                self.status = "Chart created. Choose channels in Settings.".into();
+                                Err(error) => self.status = error.into(),
                             }
-                            Err(error) => self.status = error.into(),
                         }
                     }
                 }
@@ -1731,6 +1752,14 @@ impl App {
             self.toggle_maximize();
             return false;
         }
+        if press
+            && matches!(key, KeyCode::Char('<' | '>'))
+            && !self.workspace.searching()
+            && !self.editing_settings()
+        {
+            crate::workspace::change_page(self, key == KeyCode::Char('>'));
+            return false;
+        }
         // Some terminals report Shift separately even for an uppercase character.
         if self.workspace.focused && !self.workspace.searching() && press {
             match key {
@@ -1745,8 +1774,8 @@ impl App {
                     }
                     return false;
                 }
-                KeyCode::Char('N') => {
-                    self.begin_chart();
+                KeyCode::Char('N' | '+') => {
+                    self.begin_add();
                     return false;
                 }
                 KeyCode::Char('S') => {
@@ -1755,10 +1784,6 @@ impl App {
                 }
                 KeyCode::Char('A') => {
                     crate::arrange::begin(self);
-                    return false;
-                }
-                KeyCode::Char('+') => {
-                    self.add_view();
                     return false;
                 }
                 KeyCode::Delete | KeyCode::Char('-') if plain_press => {
@@ -1788,8 +1813,8 @@ impl App {
         {
             return false;
         }
-        if key == KeyCode::Char('+') && self.can_add_view() {
-            self.add_view();
+        if key == KeyCode::Char('+') && !self.editing_settings() && press {
+            self.begin_add();
             return false;
         }
         if self.settings_focused()
@@ -1918,7 +1943,6 @@ impl App {
             KeyCode::Char('v') if matches!(self.page, Page::Mirrors | Page::Wfs) => {
                 self.toggle_panel_display()
             }
-            KeyCode::Char('p') if plain_press => self.toggle_panel_pin(),
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
                 if self.page == Page::Mirrors =>
             {

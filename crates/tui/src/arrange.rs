@@ -142,7 +142,6 @@ impl Arrangement {
         }
         let update = |saved: &mut SavedLayouts| {
             if let Some(removed) = removed {
-                removed.update_panels(&mut saved.pinned);
                 for layout in saved.named.values_mut() {
                     removed.update_layout(layout);
                 }
@@ -199,13 +198,6 @@ pub fn restore(app: &mut App, path: Option<PathBuf>) {
     app.mirrors.restore_views(&saved.linked_views);
     app.mirrors.restore_maps(&saved.mirror_maps);
     app.measurements.restore_views(&saved.linked_views);
-    let pinned = saved.pinned.clone();
-    let catalog = layout_catalog(app);
-    for (id, panel, _) in catalog {
-        if pinned.contains(&id) && !app.workspace.pinned(panel) {
-            app.workspace.toggle_pin(panel);
-        }
-    }
     reconcile_arrangement(app);
     if app.target.is_some() {
         app.show_page(Page::Sessions);
@@ -220,7 +212,7 @@ fn current_layout(app: &App, catalog: &[(LayoutPanel, Panel, String)]) -> PanelL
         .clone()
         .unwrap_or_else(|| PanelLayout {
             template: Template::Auto,
-            panels: crate::workspace::visible_panels(app, usize::MAX)
+            panels: crate::workspace::layout_panels(app)
                 .iter()
                 .filter_map(|panel| {
                     catalog
@@ -248,11 +240,6 @@ pub fn save_workspace(app: &mut App) {
     let catalog = layout_catalog(app);
     let current = current_layout(app, &catalog);
     let result = layout_store::update(path, None, |saved| {
-        saved.pinned = catalog
-            .iter()
-            .filter(|(_, panel, _)| app.workspace.pinned(*panel))
-            .map(|(id, _, _)| id.clone())
-            .collect();
         saved.mirror_maps = catalog
             .iter()
             .filter_map(|(id, panel, _)| {

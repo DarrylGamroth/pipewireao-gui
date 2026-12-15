@@ -32,10 +32,10 @@ fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> (Vec<String>, Mo
 }
 
 #[test]
-fn maximize_keeps_the_grid_and_pins_and_uses_the_same_panels_for_polling() {
+fn maximize_keeps_the_grid_and_uses_the_same_panels_for_polling() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(175, 57)).unwrap();
-    app.key(KeyCode::Char('p'));
+    apply(&mut app, Action::Reveal(Panel::Session));
     app.key(KeyCode::Char('w'));
     app.key(KeyCode::Char('s'));
     let (_, before) = draw(&mut app, &mut terminal);
@@ -81,7 +81,7 @@ fn maximize_keeps_the_grid_and_pins_and_uses_the_same_panels_for_polling() {
         }
     ));
     assert_eq!(draw(&mut app, &mut terminal).1.tiles, before.tiles);
-    assert!(app.workspace.pinned(Panel::Session));
+    assert!(app.workspace.checked().contains(&Panel::Session));
     assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
     app.key(KeyCode::Char('z'));
     app.key(KeyCode::Esc);
@@ -316,10 +316,10 @@ fn compact_workspace_can_open_wfs_without_moving_the_content() {
 }
 
 #[test]
-fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row() {
+fn closing_workspace_preserves_checked_panels_and_hiding_a_mirror_reopens_through_its_row() {
     let mut app = app();
     app.show_page(Page::Mirrors);
-    app.toggle_panel_pin();
+    apply(&mut app, Action::Reveal(Panel::Mirror(0)));
     let demanded = focused_panel(&app).unwrap();
     app.mirrors.switch_panel(true);
     let selected = focused_panel(&app).unwrap();
@@ -327,7 +327,7 @@ fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row(
     app.key(KeyCode::Char('h'));
     assert!(!app.workspace.visible());
     assert_ne!(app.mirrors.selected(), 0);
-    assert!(app.workspace.pinned(Panel::Mirror(0)));
+    assert!(layout_panels(&app).contains(&Panel::Mirror(0)));
 
     apply(&mut app, Action::SetVisibility(selected, false));
     assert_eq!(focused_panel(&app), Some(demanded));
@@ -338,7 +338,7 @@ fn closing_workspace_preserves_pins_and_hiding_a_mirror_reopens_through_its_row(
 }
 
 #[test]
-fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
+fn checked_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(146, 44)).unwrap();
     let click = |area: Rect| MouseEvent {
@@ -348,15 +348,10 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
         modifiers: KeyModifiers::empty(),
     };
     app.key(KeyCode::Char('m'));
-    app.key(KeyCode::Char('p'));
+    apply(&mut app, Action::Reveal(Panel::Mirror(0)));
     app.key(KeyCode::Char('w'));
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    let (pin, _) = mouse
-        .buttons
-        .iter()
-        .find(|(_, button)| matches!(button, Button::PinPanel))
-        .unwrap();
-    assert!(mouse.handle(&mut app, click(*pin)));
+    apply(&mut app, Action::Reveal(Panel::Wfs(0)));
+
     app.key(KeyCode::Char('t'));
     let (_, mouse) = draw(&mut app, &mut terminal);
     let panel_area = |panel| {
@@ -372,7 +367,7 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
     let chart = panel_area(Panel::Chart(0));
     assert_eq!(mirror.right(), wfs.x);
     assert!(wfs.bottom() <= chart.y);
-    app.key(KeyCode::Char('p'));
+    apply(&mut app, Action::Reveal(Panel::Chart(0)));
 
     assert!(mouse.handle(&mut app, click(wfs)));
     assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
@@ -391,7 +386,7 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
             .collect::<Vec<_>>(),
         [Panel::Wfs(0)]
     );
-    app.key(KeyCode::Char('p'));
+    apply(&mut app, Action::SetVisibility(Panel::Wfs(0), false));
     app.key(KeyCode::Char('c'));
     assert_eq!(
         draw(&mut app, &mut terminal)
@@ -415,89 +410,117 @@ fn pinned_wfs_mirror_and_chart_share_the_workspace_and_keep_their_focus() {
     assert!(mouse.handle(&mut app, click(mouse.tiles[1].1)));
     assert_eq!(focused_panel(&app), Some(Panel::Chart(0)));
     app.key(KeyCode::Enter);
-    assert!(!app.workspace.pinned(Panel::Chart(0)));
+    assert!(!layout_panels(&app).contains(&Panel::Chart(0)));
 }
 
 #[test]
-fn session_transaction_and_diagnostics_use_the_same_pins_as_data_panels() {
+fn page_controls_wrap_and_resize_keeps_focus_and_order() {
     let mut app = app();
-    let mut terminal = Terminal::new(TestBackend::new(180, 48)).unwrap();
-    let click = |area: Rect| MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: area.x,
-        row: area.y,
-        modifiers: KeyModifiers::empty(),
-    };
     let panels = [
-        (Panel::Session, "RTC session", "Session"),
-        (Panel::Transaction, "RTC transaction", "Transaction"),
-        (Panel::EventLog, "Event log", "Event log"),
-        (Panel::Graph, "PipeWire graph", "Graph"),
+        Panel::Session,
+        Panel::Transaction,
+        Panel::RequestHistory,
+        Panel::Graph,
+        Panel::EventLog,
     ];
-    for (panel, title, entry) in panels {
-        panel.focus(&mut app);
-        let (rows, mouse) = draw(&mut app, &mut terminal);
-        let (pin, _) = mouse
-            .buttons
-            .iter()
-            .find(|(_, button)| matches!(button, Button::PinPanel))
-            .unwrap();
-        assert!(rows[usize::from(pin.y)].contains("[Pin]"));
-        assert!(rows.last().unwrap().contains("[p] Pin"));
-        assert!(mouse.handle(&mut app, click(*pin)));
-
-        let (rows, _) = draw(&mut app, &mut terminal);
-        assert!(rows.iter().any(|row| row.contains(&format!("┌◆ {title}"))));
-        assert!(rows.iter().any(|row| {
-            row.starts_with('│')
-                && row
-                    .chars()
-                    .take(30)
-                    .collect::<String>()
-                    .contains(&format!("◆ {entry}"))
-        }));
-        assert!(rows.last().unwrap().contains("[p] Unpin"));
+    for panel in panels {
+        apply(&mut app, Action::Reveal(panel));
     }
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    let tile = |panel| {
-        mouse
-            .tiles
-            .iter()
-            .find(|(item, _)| *item == panel)
-            .unwrap()
-            .1
-    };
-    assert_eq!(mouse.tiles.len(), 4);
-    assert!(mouse.handle(&mut app, click(tile(Panel::Transaction))));
-    assert_eq!(focused_panel(&app), Some(Panel::Transaction));
-    app.key(KeyCode::Char('p'));
-    assert!(!app.workspace.pinned(Panel::Transaction));
+    let mut terminal = Terminal::new(TestBackend::new(120, 22)).unwrap();
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|row| row.contains("[<] Page 3/3 [>]")));
+    assert!(!rows.iter().any(|row| row.contains("[Pin]")));
+    assert_eq!(mouse.tiles.len(), 1);
+    assert_eq!(mouse.tiles[0].0, Panel::EventLog);
+    assert_eq!(app.workspace.checked(), panels);
+    let (button, _) = mouse
+        .buttons
+        .iter()
+        .find(|(_, b)| matches!(b, Button::Page(true)))
+        .unwrap();
+    assert!(mouse.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x,
+            row: button.y,
+            modifiers: KeyModifiers::empty()
+        }
+    ));
+    assert_eq!(focused_panel(&app), Some(Panel::Session));
+    for (key, page, expected) in [
+        ('>', 2, &panels[2..4]),
+        ('>', 3, &panels[4..]),
+        ('>', 1, &panels[..2]),
+        ('<', 3, &panels[4..]),
+    ] {
+        app.key(KeyCode::Char(key));
+        let (rows, mouse) = draw(&mut app, &mut terminal);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(&format!("Page {page}/3")))
+        );
+        assert_eq!(
+            mouse.tiles.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            crate::view::displayed_panels(Rect::new(0, 0, 120, 22), &app),
+            expected
+        );
+        assert_eq!(app.workspace.checked(), panels);
+    }
+    terminal.backend_mut().resize(120, 52);
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(!rows.iter().any(|row| row.contains("[<] Page")));
+    assert_eq!(mouse.tiles.len(), 5);
+    assert_eq!(focused_panel(&app), Some(Panel::EventLog));
+    app.key(KeyCode::Char('<'));
+    assert_eq!(focused_panel(&app), Some(Panel::EventLog));
+}
 
-    Panel::Mirror(0).focus(&mut app);
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    assert_eq!(
-        mouse
-            .tiles
-            .iter()
-            .map(|(panel, _)| *panel)
-            .collect::<Vec<_>>(),
-        [
-            Panel::Session,
-            Panel::Graph,
-            Panel::EventLog,
-            Panel::Mirror(0)
-        ]
+#[test]
+fn paging_past_shape_control_does_not_open_settings_or_change_capacity() {
+    let mut app = app();
+    let shape = layout_catalog(&app)
+        .into_iter()
+        .find(|(_, panel, label)| {
+            matches!(panel, Panel::Mirror(_)) && label.contains("Shape control")
+        })
+        .unwrap()
+        .1;
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    let panels = [
+        Panel::Session,
+        Panel::Transaction,
+        Panel::RequestHistory,
+        Panel::Mirror(0),
+        shape,
+    ];
+    for panel in panels {
+        apply(&mut app, Action::Reveal(panel));
+    }
+    assert!(
+        app.settings_open(),
+        "explicitly opening Shape control shows its settings"
     );
-
-    let mut narrow = Terminal::new(TestBackend::new(78, 23)).unwrap();
-    assert_eq!(draw(&mut app, &mut narrow).1.tiles.len(), 1);
-    assert!(app.workspace.pinned(Panel::Session));
+    apply(&mut app, Action::Reveal(Panel::Mirror(0)));
+    apply(&mut app, Action::Reveal(Panel::Session));
+    draw(&mut app, &mut terminal);
+    assert_eq!(app.workspace.pages(focused_panel(&app)), Some((0, 2)));
+    app.key(KeyCode::Char('>'));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(focused_panel(&app), Some(shape));
+    assert!(mouse.settings.is_empty());
+    assert_eq!(app.workspace.pages(focused_panel(&app)), Some((1, 2)));
+    app.key(KeyCode::Char('<'));
+    assert_eq!(focused_panel(&app), Some(Panel::Session));
 }
 
 #[test]
 fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
     let mut app = app();
-    let pins = [
+    let panels = [
         Panel::Session,
         Panel::Transaction,
         Panel::Graph,
@@ -505,9 +528,8 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
         Panel::Mirror(0),
         Panel::Wfs(0),
     ];
-    for panel in pins {
-        panel.focus(&mut app);
-        app.toggle_panel_pin();
+    for panel in panels {
+        apply(&mut app, Action::Reveal(panel));
     }
     Panel::Chart(0).focus(&mut app);
     let mut terminal = Terminal::new(TestBackend::new(156, 30)).unwrap();
@@ -520,9 +542,9 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
     };
 
     for (width, height, rows) in [
-        (156, 30, &[3, 3][..]),
+        (156, 30, &[2][..]),
         (155, 30, &[2, 2]),
-        (155, 42, &[2, 2, 2]),
+        (155, 42, &[2]),
         (78, 23, &[1]),
         (198, 42, &[4, 4]),
         (424, 125, &[4, 4]),
@@ -538,10 +560,14 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
             shown,
             crate::view::displayed_panels(Rect::new(0, 0, width, height), &app)
         );
-        assert!(pins.iter().all(|&panel| app.workspace.pinned(panel)));
+        assert!(
+            panels
+                .iter()
+                .all(|panel| app.workspace.checked().contains(panel))
+        );
     }
 
-    app.workspace.unpin(Panel::Graph);
+    apply(&mut app, Action::SetVisibility(Panel::Graph, false));
     terminal.backend_mut().resize(198, 120);
     let (_, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(row_sizes(&mouse), [3, 2, 2]);
@@ -551,8 +577,7 @@ fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
 fn tab_and_shift_tab_follow_the_visible_workspace_and_settings() {
     let mut app = app();
     for panel in [Panel::Session, Panel::Graph] {
-        panel.focus(&mut app);
-        app.toggle_panel_pin();
+        apply(&mut app, Action::Reveal(panel));
     }
     Panel::Wfs(0).focus(&mut app);
     let mut terminal = Terminal::new(TestBackend::new(160, 36)).unwrap();
@@ -611,7 +636,7 @@ fn workspace_search_can_be_corrected_in_place_with_only_keys() {
 }
 
 #[test]
-fn workspace_checkboxes_show_and_hide_every_panel_and_clear_its_pin() {
+fn workspace_checkboxes_show_and_hide_every_panel() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(170, 50)).unwrap();
     let panels = [
@@ -650,79 +675,46 @@ fn workspace_checkboxes_show_and_hide_every_panel_and_clear_its_pin() {
         let (rows, mouse) = draw(&mut app, &mut terminal);
         assert!(mouse.tiles.iter().any(|&(tile, _)| tile == panel));
         assert!(checkbox(&rows, "[x]", label).is_some());
-        app.key(KeyCode::F(2));
-        app.key(KeyCode::Char('p'));
-        app.key(KeyCode::F(2));
-        let (rows, _) = draw(&mut app, &mut terminal);
-        assert!(checkbox(&rows, "[x]", &format!("◆ {label}")).is_some());
+
         app.key(KeyCode::Char(' '));
         let (rows, mouse) = draw(&mut app, &mut terminal);
         assert!(!mouse.tiles.iter().any(|&(tile, _)| tile == panel));
         assert!(checkbox(&rows, "[ ]", label).is_some());
-        assert!(!app.workspace.pinned(panel));
     }
 }
 
 #[test]
-fn workspace_marks_only_drawn_tiles_and_checkbox_can_restore_an_offscreen_pin() {
+fn off_page_checkboxes_hide_without_stealing_focus_and_enter_jumps_to_page() {
     let mut app = app();
-    app.show_page(Page::Sessions);
-    app.toggle_panel_pin();
-    app.show_page(Page::Wfs);
+    for panel in [Panel::Session, Panel::Graph, Panel::EventLog] {
+        apply(&mut app, Action::Reveal(panel));
+    }
+    let mut terminal = Terminal::new(TestBackend::new(100, 22)).unwrap();
     app.key(KeyCode::F(2));
-    let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
     search(&mut app, "Session");
     let (rows, mouse) = draw(&mut app, &mut terminal);
-    assert_eq!(mouse.tiles.len(), 2);
+    assert_eq!(mouse.tiles[0].0, Panel::EventLog);
     assert!(
         rows.iter()
-            .any(|row| row.contains("◆ Session") && row.contains("[x]"))
-    );
-
-    terminal.backend_mut().resize(78, 23);
-    let (rows, mouse) = draw(&mut app, &mut terminal);
-    assert_eq!(mouse.tiles.len(), 1);
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("◆ Session") && row.contains("[ ]"))
+            .any(|row| row.contains("Session") && row.contains("[x]"))
     );
     app.key(KeyCode::Char(' '));
-    let (rows, mouse) = draw(&mut app, &mut terminal);
-    assert_eq!(mouse.tiles[0].0, Panel::Session);
+    let (rows, _) = draw(&mut app, &mut terminal);
     assert!(
         rows.iter()
-            .any(|row| row.contains("◆ Session") && row.contains("[x]"))
+            .any(|row| row.contains("Session") && row.contains("[ ]"))
     );
-    assert!(app.workspace.focused);
-}
-
-#[test]
-fn shrinking_workspace_keeps_visible_pins_ahead_of_unpinned_tiles() {
-    let mut app = app();
-    let mut terminal = Terminal::new(TestBackend::new(180, 48)).unwrap();
-    for panel in [Panel::Graph, Panel::EventLog, Panel::Transaction] {
-        draw(&mut app, &mut terminal);
-        apply(&mut app, Action::Reveal(panel));
-        if panel == Panel::EventLog {
-            app.toggle_panel_pin();
-        }
-    }
-    assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), 4);
-
-    terminal.backend_mut().resize(146, 23);
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
-    assert_eq!(panels, [Panel::Transaction, Panel::EventLog]);
-    app.key_with_panels(KeyCode::Tab.into(), &panels);
     assert_eq!(focused_panel(&app), Some(Panel::EventLog));
+    assert_eq!(app.workspace.checked(), [Panel::Graph, Panel::EventLog]);
+    app.key(KeyCode::Enter);
     let (_, mouse) = draw(&mut app, &mut terminal);
-    let panels: Vec<_> = mouse.tiles.iter().map(|&(panel, _)| panel).collect();
-    assert_eq!(panels, [Panel::Transaction, Panel::EventLog]);
-    app.key_with_panels(KeyCode::BackTab.into(), &panels);
-    assert_eq!(focused_panel(&app), Some(Panel::Transaction));
-
-    terminal.backend_mut().resize(180, 48);
-    assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), 4);
+    assert_eq!(mouse.tiles[0].0, Panel::Session);
+    app.key(KeyCode::Char('>'));
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::F(2));
+    draw(&mut app, &mut terminal);
+    app.key(KeyCode::Enter);
+    assert_eq!(focused_panel(&app), Some(Panel::Session));
 }
 
 #[test]
@@ -782,11 +774,11 @@ fn arrange_is_discoverable_and_modal_mouse_targets_are_empty() {
     let (rows, _) = draw(&mut app, &mut terminal);
     assert_eq!(
         rows.iter()
-            .filter(|row| row.contains("Arrange layout…"))
+            .filter(|row| row.contains("[+] Add [A] Arrange [S] Save"))
             .count(),
         1
     );
-    assert!(rows.iter().any(|row| row.contains("[A] Arrange layout…")));
+    assert!(rows.iter().any(|row| row.contains("[A] Arrange")));
     app.key(KeyCode::Char('A'));
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert!(rows.iter().any(|row| row.contains("Arrange layout")));
@@ -798,7 +790,7 @@ fn arrange_is_discoverable_and_modal_mouse_targets_are_empty() {
 }
 
 #[test]
-fn arranged_navigation_reveals_focus_and_overflow_keeps_pins_in_order() {
+fn arranged_navigation_reveals_focus_and_pages_in_layout_order() {
     use pipewireao_gui::workspace::arrange::{Layout, LayoutPanel, Template};
     let mut app = app();
     app.workspace.arrangement.current = Some(Layout {
@@ -812,16 +804,13 @@ fn arranged_navigation_reveals_focus_and_overflow_keeps_pins_in_order() {
     app.show_page(Page::Graph);
     app.key(KeyCode::Char('c'));
     assert!(visible_panels(&app, 1).contains(&Panel::Session));
-    app.workspace.toggle_pin(Panel::RequestHistory);
+
     assert_eq!(
         visible_panels(&app, 2),
         vec![Panel::RequestHistory, Panel::Session]
     );
     app.show_page(Page::Graph);
-    assert_eq!(
-        visible_panels(&app, 2),
-        vec![Panel::Graph, Panel::RequestHistory]
-    );
+    assert_eq!(visible_panels(&app, 2), vec![Panel::Graph, Panel::EventLog]);
     assert_eq!(
         visible_panels(&app, 10),
         vec![Panel::Graph, Panel::EventLog, Panel::RequestHistory]
@@ -842,6 +831,7 @@ fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
     original.show_page(Page::Measurements);
     original.measurements.select(0);
     original.key(KeyCode::Char('+'));
+    original.key(KeyCode::Enter);
     let added = PanelTab::Instance("rms".into(), 1);
     let copy = original.measurements.panel_index(&added).unwrap();
     assert_eq!(focused_panel(&original), Some(Panel::Chart(copy)));
@@ -870,7 +860,7 @@ fn new_chart_header_and_keyboard_open_the_same_searchable_picker() {
     let before = app.measurements.panel_count();
     app.key(KeyCode::F(2));
     let (_, mouse) = draw(&mut app, &mut terminal);
-    let rect = mouse.workspace_chart;
+    let rect = mouse.workspace_add;
     assert!(mouse.handle(
         &mut app,
         MouseEvent {
@@ -959,16 +949,17 @@ fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
     );
     app.key(KeyCode::Delete);
     assert_eq!(app.measurements.panel_count(), count);
-    let header = mouse.workspace.y;
-    assert_eq!(
-        &rows[header as usize]
-            .chars()
-            .skip(26)
-            .take(3)
-            .collect::<String>(),
-        "[+]"
+    let add = mouse.workspace_add;
+    assert!(rows[add.y as usize].contains("[+] Add [A] Arrange [S] Save"));
+    click(&mut app, &mouse, add.x, add.y);
+    let (choices, _) = draw(&mut app, &mut terminal);
+    assert!(
+        choices
+            .iter()
+            .any(|line| line.contains("Another view · Wavefront RMS"))
     );
-    click(&mut app, &mouse, 27, header);
+    app.key(KeyCode::Enter);
+
     assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
     app.show_page(Page::Sessions);
     let (rows, mouse) = draw(&mut app, &mut terminal);
@@ -991,6 +982,7 @@ fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
         KeyCode::Char('+'),
         KeyModifiers::SHIFT,
     ));
+    app.key(KeyCode::Enter);
     assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
     app.key(KeyCode::F(2));
     search(&mut app, "Wavefront RMS 2");
@@ -1003,7 +995,7 @@ fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
 }
 
 #[test]
-fn remove_middle_chart_reindexes_pins_and_persisted_layouts() {
+fn remove_middle_chart_reindexes_checked_panels_and_persisted_layouts() {
     use pipewireao_gui::workspace::arrange::{Layout, SavedLayouts};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("layout.json");
@@ -1023,14 +1015,14 @@ fn remove_middle_chart_reindexes_pins_and_persisted_layouts() {
         .save("Charts", &saved.current.clone().unwrap())
         .unwrap();
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    client.workspace.toggle_pin(Panel::Chart(first + 1));
     client
         .workspace
-        .record_tiles([Panel::Chart(first + 1), Panel::Chart(first)].into_iter());
+        .record_layout(vec![Panel::Chart(first + 1), Panel::Chart(first)], 2);
+
     Panel::Chart(first).focus(&mut client);
     client.remove_view();
-    assert!(client.workspace.pinned(Panel::Chart(first)));
-    assert_eq!(client.workspace.displayed(), [Panel::Chart(first)]);
+    assert_eq!(client.workspace.checked(), [Panel::Chart(first)]);
+
     assert_eq!(focused_panel(&client), Some(Panel::Chart(first)));
     let saved = SavedLayouts::decode(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved.named["Charts"].panels, [tab(0), tab(1)]);
@@ -1044,6 +1036,44 @@ fn remove_middle_chart_reindexes_pins_and_persisted_layouts() {
 }
 
 #[test]
+fn legacy_priorities_do_not_reorder_pages_or_survive_a_save() {
+    use pipewireao_gui::workspace::arrange::{Layout, SavedLayouts, Template};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.json");
+    let mut saved = SavedLayouts::default();
+    let graph = LayoutPanel::Tab(PanelTab::Graph);
+    let layout = Layout {
+        template: Template::Auto,
+        panels: vec![
+            LayoutPanel::Tab(PanelTab::RtcSession),
+            LayoutPanel::RequestHistory,
+            graph.clone(),
+        ],
+    };
+    saved.save("Old", &layout).unwrap();
+    saved.current = Some(layout.clone());
+    let mut legacy = serde_json::to_value(&saved).unwrap();
+    legacy["pinned"] = serde_json::json!([graph]);
+    std::fs::write(&path, legacy.to_string()).unwrap();
+    let mut app = app();
+    crate::arrange::restore(&mut app, Some(path.clone()));
+    let mut terminal = Terminal::new(TestBackend::new(120, 22)).unwrap();
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    assert_eq!(
+        mouse.tiles.iter().map(|x| x.0).collect::<Vec<_>>(),
+        [Panel::Session, Panel::RequestHistory]
+    );
+    app.key(KeyCode::Char('>'));
+    assert_eq!(focused_panel(&app), Some(Panel::Graph));
+    crate::arrange::save_workspace(&mut app);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"pinned\""));
+    let next = SavedLayouts::decode(&text).unwrap();
+    assert_eq!(next.named["Old"], layout);
+    assert_eq!(next.current, Some(layout));
+}
+
+#[test]
 fn workspace_save_restores_automatic_grid_and_displays_without_replacing_named_layouts() {
     use pipewireao_gui_native::layout_store;
     let dir = tempfile::tempdir().unwrap();
@@ -1052,7 +1082,7 @@ fn workspace_save_restores_automatic_grid_and_displays_without_replacing_named_l
     crate::arrange::restore(&mut client, Some(path.clone()));
     let mut terminal = Terminal::new(TestBackend::new(164, 45)).unwrap();
     client.mirrors.toggle_correction_roles();
-    client.toggle_panel_pin();
+    apply(&mut client, Action::Reveal(Panel::Session));
     apply(&mut client, Action::Reveal(Panel::Mirror(0)));
     apply(&mut client, Action::Reveal(Panel::Wfs(0)));
     client.wfs.zoom(KeyCode::Char('='));
@@ -1093,7 +1123,7 @@ fn workspace_save_restores_automatic_grid_and_displays_without_replacing_named_l
     let mut restored = app();
     crate::arrange::restore(&mut restored, Some(path.clone()));
     assert_eq!(arranged_panels(&restored).unwrap(), panels);
-    assert!(restored.workspace.pinned(Panel::Session));
+    assert!(layout_panels(&restored).contains(&Panel::Session));
     assert!(restored.mirrors.show_correction_roles());
     assert_eq!(restored.wfs.saved_views(), wfs);
     std::fs::write(&path, "broken").unwrap();

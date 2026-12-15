@@ -11,79 +11,68 @@ use pipewireao_gui::{
     client::ConnectionStatus,
     panel_actions::{self, Icon},
     view_panel::{ChartKind, ChartSource, DeformableMirrorValues},
-    workspace_navigation::{Action, Group, ViewGroups},
+    workspace_navigation::{Action, AddChoice, Group, ViewGroups, add_choices},
 };
 
-fn chart_picker(
+fn add_menu(
     ui: &mut egui::Ui,
     snapshot: &pipewireao_gui::client::ClientSnapshot,
-    target: Option<&pipewireao_gui::view_panel::ViewPanel>,
-) -> Option<(ChartKind, ChartSource)> {
-    let mut chart = None;
-    let button = panel_actions::workspace_button(ui, Icon::Chart, "New chart")
-        .on_hover_text("Create an independent chart from a live ndarray source");
+    target: Option<(&pipewireao_gui::view_panel::ViewPanel, ViewRole)>,
+    tab: Option<&PanelTab>,
+    views: &[pipewireao_gui::view_panel::ViewPanel],
+) -> Option<AddChoice> {
+    let mut selected = None;
+    let button = panel_actions::workspace_button(ui, Icon::Add, "Add")
+        .on_hover_text("Add another view or a new chart");
     egui::Popup::menu(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(340.);
-            let key = button.id.with("new-chart");
-            let (mut mode, mut search) = ui
-                .data(|d| d.get_temp::<(ChartKind, String)>(key))
-                .unwrap_or_default();
-            ui.horizontal(|ui| {
-                for kind in ChartKind::ALL {
-                    ui.selectable_value(&mut mode, kind, kind.label());
-                }
-            });
+            let key = button.id.with("filter");
+            let mut search = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
             ui.add(
                 egui::TextEdit::singleline(&mut search)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Filter ndarray sources"),
+                    .hint_text("Filter views and charts"),
             );
-            ui.weak("Choose a source, then select channels in Settings.");
             let filter = search.trim().to_lowercase();
+            let copy_title = tab
+                .filter(|_| target.is_some_and(|(v, role)| v.can_add_view(role)))
+                .map(|t| t.title(views));
+            let presets = target
+                .map(|(view, _)| {
+                    view.wfs_readout().map_or_else(
+                        || ChartSource::mirror(snapshot, view),
+                        |r| ChartSource::sensor(snapshot, r, view.title()),
+                    )
+                })
+                .unwrap_or_default();
             egui::ScrollArea::vertical()
                 .max_height(300.)
                 .show(ui, |ui| {
                     let mut found = false;
-                    if let Some(view) = target {
-                        let presets = view.wfs_readout().map_or_else(
-                            || ChartSource::mirror(snapshot, view),
-                            |r| ChartSource::sensor(snapshot, r, view.title()),
-                        );
-                        for (kind, source, label) in presets {
-                            if kind != mode || !label.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            found = true;
-                            if ui.button(label).clicked() {
-                                chart = Some((mode, source));
-                                search.clear();
-                                ui.close();
-                            }
-                        }
-                        if found {
-                            ui.separator();
-                        }
-                    }
-                    for (source, label) in ChartSource::choices(snapshot) {
-                        if !label.to_lowercase().contains(&filter) {
+                    for (choice, label) in add_choices(snapshot, copy_title, presets) {
+                        if !pipewireao_gui::settings_search::matches(&filter, &label) {
                             continue;
                         }
                         found = true;
                         if ui.button(label).clicked() {
-                            chart = Some((mode, source));
+                            selected = Some(choice);
                             search.clear();
                             ui.close();
                         }
                     }
                     if !found {
-                        ui.weak("No matching live ndarray sources");
+                        ui.weak(if filter.is_empty() {
+                            "Select a panel to copy or connect to a chart source."
+                        } else {
+                            "No matching views or charts"
+                        });
                     }
                 });
-            ui.data_mut(|d| d.insert_temp(key, (mode, search)));
+            ui.data_mut(|d| d.insert_temp(key, search));
         });
-    chart
+    selected
 }
 
 impl PipeWireAoApp {
@@ -100,26 +89,22 @@ impl PipeWireAoApp {
                 .map(|view| (view, role))
         });
         let mut arrange = false;
-        let mut add = false;
-        let mut chart = None;
+        let mut add = None;
         let snapshot = self.client_model.snapshot();
         let actions = self.navigation.show_with_header(ui, &groups, |ui| {
-            let enabled = view.is_some_and(|(view, role)| view.can_add_view(role));
-            add = ui.add_enabled_ui(enabled, |ui| {
-                panel_actions::workspace_button(ui, Icon::Add, "Add view")
-                    .on_hover_text("Open another view of the selected source with independent display settings")
-                    .on_disabled_hover_text("Select a panel that supports extra views")
-                    .clicked()
-            }).inner;
-            chart = chart_picker(ui,snapshot,view.map(|v|v.0));
-            arrange = panel_actions::workspace_button(ui, Icon::Arrange, "Arrange layout…").clicked();
+            add = add_menu(ui, snapshot, view, target.as_ref(), &self.views);
+            arrange =
+                panel_actions::workspace_button(ui, Icon::Arrange, "Arrange layout…").clicked();
         });
-        if let Some((kind, source)) = chart {
-            self.create_chart(kind, source);
-            ui.ctx().request_repaint();
-        }
-        if add && let Some(tab) = target {
-            self.edit_workspace_view(&tab, false);
+        if let Some(choice) = add {
+            match choice {
+                AddChoice::Chart(kind, source) => self.create_chart(kind, *source),
+                AddChoice::AnotherView => {
+                    if let Some(tab) = target {
+                        self.edit_workspace_view(&tab, false);
+                    }
+                }
+            }
             ui.ctx().request_repaint();
         }
         if arrange && let Some(tiles) = &self.tiles_workspace {

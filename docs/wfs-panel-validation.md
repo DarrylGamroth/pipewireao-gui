@@ -438,3 +438,39 @@ module load/unload cycles passed. Native coverage measured 86,479 of
 95,945 lines (90.13%) and 1,049 of 1,135 changed lines (92.42%).
 Formatting, native and WASM Clippy, shared and browser WASM builds and
 the dependency checks passed.
+
+## Workspace pages and Add, 2026-12-15
+
+The clean starting point was `main` at `b0ee538`. The implementation worktree
+was `~/.codex/worktrees/workspace-pages/pipewireao-gui-public` on
+`codex/workspace-pages`. The [operator guide](gui-guide.md) describes the
+shared Add menu and automatic TUI paging. Pages follow terminal capacity.
+Only the complete layout is saved. Old priority lists are accepted on load.
+
+With a private copy of the Classic TUI layout, moving from the applied mirror
+to a page starting with Shape control opened Settings and changed the page
+count from three to five. The regression test
+`paging_past_shape_control_does_not_open_settings_or_change_capacity` failed
+before the fix and passed after it. On the CPU simulator, nine panels at
+120×32 moved through pages 1, 2, 3, 1. At 78×23, reverse paging moved through
+1, 9, 8. At 260×70 all nine fit, and the RMS chart continued receiving data.
+The SHWFS Add menu offered another view, subaperture charts and summary
+presets. The running launcher and port 8081 installation were unchanged.
+
+- Formatting, native all-target Clippy, shared WASM and both browser WASM
+  Clippy checks passed. The vendored Smithay client toolkit emitted its
+  existing parentheses and lifetime warnings.
+- The instrumented browser passed Chromium Arrange, chart analysis and
+  accessibility checks against a separate loopback fixture.
+- Native workspace tests under `cargo llvm-cov` passed, including 1,219
+  shared client, 135 desktop and 151 TUI tests, followed by the private
+  registry, engineering fixtures and two module smoke cycles. One earlier
+  connection test failure did not repeat in isolation or in the full runs.
+- Coverage was 86,456 of 95,916 lines (90.14%) and 246 of 260 changed
+  executable Rust lines (94.62%). LLVM flagged a hash mismatch for
+  `pipewire__module_init` in the module test executable. Separate reports
+  confirmed the smoke-tested shared object covered all six entry-point
+  lines. An auxiliary LLVM diagnostic dump aborted after printing the
+  symbol. The normal reports completed and the line totals were repeatable.
+
+These checks cover software and simulated data. No hardware was tested.

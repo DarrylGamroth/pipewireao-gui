@@ -6,7 +6,6 @@ pub enum Icon {
     /// Arrange workspace panels.
     Arrange,
     /// Plot a live ndarray source independently of configured views.
-    Chart,
     /// Create an independent display of the selected source.
     Add,
     /// Remove a linked display from the workspace.
@@ -69,13 +68,6 @@ fn paint(
     let line = |from, to| painter.line_segment([from, to], stroke);
 
     match icon {
-        Icon::Chart => {
-            line(point(3., 3.), point(3., 21.));
-            line(point(3., 21.), point(22., 21.));
-            line(point(6., 16.), point(11., 9.));
-            line(point(11., 9.), point(15., 13.));
-            line(point(15., 13.), point(22., 4.));
-        }
         Icon::Arrange => {
             for x in [3.0, 14.0] {
                 for y in [3.0, 14.0] {

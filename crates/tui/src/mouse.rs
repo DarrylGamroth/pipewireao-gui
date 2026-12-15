@@ -30,7 +30,7 @@ pub enum Button {
     ReloadTransaction,
     CorrectionRoles,
     Settings,
-    PinPanel,
+    Page(bool),
     Maximize,
     ToggleMeasurement,
     ToggleWfsView,
@@ -59,7 +59,6 @@ pub struct MouseTargets {
     pub workspace_search: Rect,
     pub workspace_arrange: Rect,
     pub workspace_add: Rect,
-    pub workspace_chart: Rect,
     pub workspace_save: Rect,
     pub wfs_maps: Vec<(Rect, Option<u32>)>,
     pub event_log: Rect,
@@ -172,12 +171,8 @@ impl MouseTargets {
             return true;
         }
         if self.workspace.contains(position) {
-            if step.is_none() && self.workspace_chart.contains(position) {
-                app.begin_chart();
-                return true;
-            }
             if step.is_none() && self.workspace_add.contains(position) {
-                app.add_view();
+                app.begin_add();
                 return true;
             }
             if step.is_none() && self.workspace_save.contains(position) {
@@ -235,7 +230,7 @@ impl MouseTargets {
                 Button::ReloadTransaction => app.reload_transaction(),
                 Button::CorrectionRoles | Button::ToggleWfsView => app.toggle_panel_display(),
                 Button::Settings => app.toggle_settings(),
-                Button::PinPanel => app.toggle_panel_pin(),
+                Button::Page(next) => crate::workspace::change_page(app, *next),
                 Button::Maximize => app.toggle_maximize(),
                 Button::ToggleMeasurement => app.toggle_measurement(),
                 Button::Zoom(key) => app.wfs.zoom(*key),

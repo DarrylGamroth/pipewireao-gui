@@ -518,8 +518,10 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
         let mut origin = egui::Pos2::ZERO;
         let output = ctx.run_test_ui(input, |ui| {
             origin = ui.next_widget_position();
-            if let Some(choice) = chart_picker(ui, app.client_model.snapshot(), None) {
-                selected = Some(choice);
+            if let Some(AddChoice::Chart(kind, source)) =
+                add_menu(ui, app.client_model.snapshot(), None, None, &app.views)
+            {
+                selected = Some((kind, *source));
             }
         });
         (origin, output)
@@ -538,9 +540,7 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
             })
             .unwrap_or_else(|| panic!("picker did not show {name}"))
     };
-    let xy = label(draw(Default::default()).1, "X–Y");
-    draw(pointer_click(xy));
-    let signal = label(draw(Default::default()).1, "test-source · signal");
+    let signal = label(draw(Default::default()).1, "X–Y · test-source · signal");
     draw(pointer_click(signal));
     let (kind, source) = selected.unwrap();
     assert_eq!(kind, ChartKind::Xy);

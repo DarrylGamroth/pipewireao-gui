@@ -299,7 +299,11 @@ fn compact_session_tiles_keep_the_session_and_loop_state_visible() {
         if width > 40 {
             app.workspace.resize(width);
             app.workspace.toggle();
-            app.workspace.toggle_pin(Panel::Graph);
+            crate::workspace::apply(
+                &mut app,
+                pipewireao_gui::workspace_navigation::Action::SetVisibility(Panel::Graph, true),
+            );
+            app.show_page(Page::Sessions);
             app.toggle_settings();
         }
         let mut targets = crate::mouse::MouseTargets::default();
@@ -1606,7 +1610,10 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     };
     // A click on a visible Session tile should focus it and submit exactly
     // once, even if keyboard focus was on a different panel.
-    app.workspace.toggle_pin(Panel::Session);
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::SetVisibility(Panel::Session, true),
+    );
     app.show_page(Page::EventLog);
     let mut grid = Terminal::new(TestBackend::new(200, 36)).unwrap();
     grid.draw(|frame| targets = crate::view::draw(frame, &mut app))
@@ -1627,7 +1634,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
         }
     ));
     assert!(app.page == Page::Sessions);
-    app.workspace.toggle_pin(Panel::Session);
+    app.workspace.forget_panel(Panel::Session);
     app.workspace.clear_retained_tiles();
     let request = peer.take_request().unwrap();
     assert_eq!(
@@ -3116,7 +3123,11 @@ view:
 fn simulator_buttons_use_their_own_graph_check_when_session_is_focused() {
     use crate::mouse::{Button, MouseTargets};
     let (mut app, _peer) = simulator_app();
-    app.workspace.toggle_pin(Panel::Simulator(0));
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::SetVisibility(Panel::Simulator(0), true),
+    );
+    app.show_page(Page::Sessions);
     let mut terminal = Terminal::new(TestBackend::new(180, 36)).unwrap();
     for (remote, enabled) in [("different", false), ("fixture-remote", true)] {
         app.observed_remote = Some(remote.into());

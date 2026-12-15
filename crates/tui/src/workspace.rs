@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
-    text::{Line, Span},
+    text::Line,
     widgets::{Block, Clear},
 };
 use tui_tree_widget::{Tree, TreeItem, TreeState};
@@ -19,7 +19,6 @@ use crate::{
 
 const SIDEBAR_WIDTH: u16 = 30;
 const MIN_CONTENT_WIDTH: u16 = 64;
-pub const PIN_MARKER: &str = "◆ ";
 
 #[derive(Clone, Hash, Eq, PartialEq)]
 enum Item {
@@ -82,11 +81,11 @@ pub struct Workspace {
     search_tree: TreeState<Item>,
     initialized: bool,
     reveal_created: Option<Panel>,
-    displayed: Vec<Panel>,
+    checked: Vec<Panel>,
     opened: Vec<Panel>,
-    pins: Vec<Panel>,
+    page_size: usize,
     retained_tiles: Vec<Panel>,
-    // Presentation only. Never rewrite the arrangement, pins or open panels.
+    // Presentation only. Never rewrite the arrangement or open panels.
     pub maximized: bool,
     pub arrangement: crate::arrange::Arrangement,
 }
@@ -103,9 +102,9 @@ impl Default for Workspace {
             search_tree: TreeState::default(),
             initialized: false,
             reveal_created: None,
-            displayed: Vec::new(),
+            checked: Vec::new(),
             opened: Vec::new(),
-            pins: Vec::new(),
+            page_size: 0,
             retained_tiles: Vec::new(),
             maximized: false,
             arrangement: crate::arrange::Arrangement::default(),
@@ -150,8 +149,7 @@ impl Workspace {
     pub fn removed_view(&mut self, removed: Panel) {
         for entries in [
             &mut self.opened,
-            &mut self.displayed,
-            &mut self.pins,
+            &mut self.checked,
             &mut self.retained_tiles,
         ] {
             entries.retain_mut(|panel| {
@@ -175,35 +173,29 @@ impl Workspace {
         self.search_tree.select(Vec::new());
     }
 
-    pub fn record_tiles(&mut self, panels: impl Iterator<Item = Panel>) {
-        self.displayed.clear();
-        self.displayed.extend(panels);
+    // Checkboxes describe the entire layout, including panels on other pages.
+    pub fn record_layout(&mut self, panels: Vec<Panel>, slots: usize) {
+        self.checked = panels;
+        self.page_size = slots;
     }
 
-    pub fn displayed(&self) -> &[Panel] {
-        &self.displayed
+    pub fn checked(&self) -> &[Panel] {
+        &self.checked
     }
 
-    pub fn pinned(&self, panel: Panel) -> bool {
-        self.pins.contains(&panel)
-    }
-
-    pub fn unpin(&mut self, panel: Panel) {
-        self.pins.retain(|&pin| pin != panel);
-        self.retained_tiles.retain(|&tile| tile != panel);
+    pub fn pages(&self, focused: Option<Panel>) -> Option<(usize, usize)> {
+        if self.maximized || self.page_size == 0 || self.checked.len() <= self.page_size {
+            return None;
+        }
+        Some((
+            page_index(&self.checked, focused, self.page_size),
+            self.checked.len().div_ceil(self.page_size),
+        ))
     }
 
     pub fn forget_panel(&mut self, panel: Panel) {
         self.opened.retain(|&tile| tile != panel);
-        self.unpin(panel);
-    }
-
-    pub fn toggle_pin(&mut self, panel: Panel) {
-        if self.pinned(panel) {
-            self.unpin(panel);
-        } else {
-            self.pins.push(panel);
-        }
+        self.retained_tiles.retain(|&tile| tile != panel);
     }
 
     pub fn clear_retained_tiles(&mut self) {
@@ -265,7 +257,7 @@ impl Workspace {
     }
 
     fn toggle_panel(&self, panel: Panel) -> Action<Panel> {
-        Action::SetVisibility(panel, !self.displayed.contains(&panel))
+        Action::SetVisibility(panel, !self.checked.contains(&panel))
     }
 
     pub fn key(&mut self, key: KeyCode) -> Option<Action<Panel>> {
@@ -362,17 +354,13 @@ impl Workspace {
         } else {
             "Workspace".bold()
         };
-        let mut block = Block::bordered().title(title);
-        if !self.pins.is_empty() && area.width >= 24 {
-            block = block.title_top(Line::from("◆ Pinned    ".yellow()).right_aligned());
-        }
-        let [search, arrange, list] = Layout::vertical([
+        let block = Block::bordered().title(title);
+        let [search, _actions, list] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
         ])
         .areas(block.inner(area));
-        frame.render_widget(Line::raw("[A] Arrange layout…").light_blue(), arrange);
         frame.render_widget(block, area);
         if let Some(input) = &self.searching {
             input.draw(frame, search, "Search  ", Style::new());
@@ -391,7 +379,7 @@ impl Workspace {
             .map_or(self.query.as_str(), TextInput::text);
         let mut items = Vec::new();
         for group in groups {
-            if let Some(item) = tree_item(group, query, "", active, &self.pins) {
+            if let Some(item) = tree_item(group, query, "", active) {
                 items.push(item);
             }
         }
@@ -465,7 +453,7 @@ impl Workspace {
                     };
                     frame.render_widget(minus, remove);
                 }
-                let marker = if self.displayed.contains(&panel) {
+                let marker = if self.checked.contains(&panel) {
                     " [x]"
                 } else {
                     " [ ]"
@@ -502,18 +490,12 @@ fn tree_item(
     query: &str,
     ancestors: &str,
     active: Option<Panel>,
-    pins: &[Panel],
 ) -> Option<TreeItem<'static, Item>> {
     let path = format!("{ancestors} {}", group.title);
     let mut children = Vec::new();
     for panel in &group.panels {
         if panel.matches(query, &path) {
-            let marker = if pins.contains(&panel.id) {
-                PIN_MARKER
-            } else {
-                ""
-            };
-            let label = Line::from(vec![marker.yellow(), Span::raw(panel.label.clone())]);
+            let label = Line::raw(panel.label.clone());
             let label = if Some(panel.id) == active {
                 label.bold().light_blue()
             } else {
@@ -529,7 +511,7 @@ fn tree_item(
         group
             .groups
             .iter()
-            .filter_map(|group| tree_item(group, query, &path, active, pins)),
+            .filter_map(|group| tree_item(group, query, &path, active)),
     );
     if children.is_empty() {
         return None;
@@ -623,10 +605,10 @@ fn catalog_groups(app: &App) -> Vec<Group<PanelTab>> {
     views.finish_catalog(false, |_| false, |_| "")
 }
 
-pub fn groups(app: &App, displayed: &[Panel]) -> Vec<Group<Panel>> {
+pub fn groups(app: &App, checked: &[Panel]) -> Vec<Group<Panel>> {
     catalog_groups(app)
         .into_iter()
-        .map(|group| terminal_group(app, group, displayed))
+        .map(|group| terminal_group(app, group, checked))
         .collect()
 }
 
@@ -675,7 +657,7 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
     })
 }
 
-fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Group<Panel> {
+fn terminal_group(app: &App, group: Group<PanelTab>, checked: &[Panel]) -> Group<Panel> {
     let mut panels: Vec<_> = group
         .panels
         .into_iter()
@@ -687,7 +669,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
                 title: panel.title,
                 status: panel.status,
                 details: panel.details,
-                visible: displayed.contains(&id),
+                visible: checked.contains(&id),
                 chart: panel.chart,
                 removable: panel.removable,
             })
@@ -700,7 +682,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
             title: "Local request history".into(),
             status: String::new(),
             details: "Commands and outcomes for the attached RTC".into(),
-            visible: displayed.contains(&Panel::RequestHistory),
+            visible: checked.contains(&Panel::RequestHistory),
             chart: false,
             removable: false,
         });
@@ -712,7 +694,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
         groups: group
             .groups
             .into_iter()
-            .map(|group| terminal_group(app, group, displayed))
+            .map(|group| terminal_group(app, group, checked))
             .collect(),
     }
 }
@@ -790,52 +772,59 @@ pub fn reconcile_arrangement(app: &mut App) {
     }
 }
 
-pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
+fn page_index(panels: &[Panel], focused: Option<Panel>, slots: usize) -> usize {
+    panels
+        .iter()
+        .position(|&p| Some(p) == focused)
+        .unwrap_or_default()
+        / slots
+}
+
+pub fn page_slice(panels: &[Panel], focused: Option<Panel>, slots: usize) -> &[Panel] {
+    if slots == 0 {
+        return &[];
+    }
+    let start = page_index(panels, focused, slots) * slots;
+    &panels[start..panels.len().min(start + slots)]
+}
+
+pub fn change_page(app: &mut App, next: bool) {
+    let Some((current, count)) = app.workspace.pages(focused_panel(app)) else {
+        return;
+    };
+    let page = if next {
+        (current + 1) % count
+    } else {
+        (current + count - 1) % count
+    };
+    let target = app.workspace.checked[page * app.workspace.page_size];
+    // Paging only moves focus. A newly opened sidebar (notably Shape control)
+    // would resize the grid under the operator and skip or repeat a page.
+    let settings_open = app.settings_open();
+    focus_tile(app, target, app.workspace.checked.clone());
+    if !settings_open && app.settings_open() {
+        app.close_panel_settings();
+    }
+}
+
+/// The layout order is independent of both terminal capacity and current focus.
+pub fn layout_panels(app: &App) -> Vec<Panel> {
     if let Some(mut ordered) = arranged_panels(app) {
-        let focused = focused_panel(app);
-        if let Some(panel) = focused.filter(|panel| !ordered.contains(panel)) {
+        if let Some(panel) = focused_panel(app).filter(|panel| !ordered.contains(panel)) {
             ordered.push(panel);
         }
-        let mut selected = Vec::new();
-        for panel in focused
-            .into_iter()
-            .chain(
-                app.workspace
-                    .pins
-                    .iter()
-                    .copied()
-                    .filter(|panel| ordered.contains(panel)),
-            )
-            .chain(ordered.iter().copied())
-        {
-            if selected.len() == slots {
-                break;
-            }
-            if !selected.contains(&panel) {
-                selected.push(panel);
-            }
-        }
-        ordered.retain(|panel| selected.contains(panel));
         return ordered;
     }
     let charts = (0..app.measurements.panel_count())
         .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
         .map(Panel::Chart);
-    let pins = app.workspace.pins.iter().copied();
-    let retained = &app.workspace.retained_tiles;
-    // Keep displayed pins through a resize and restore other pins when space opens up.
     let candidates = focused_panel(app)
         .into_iter()
-        .chain(pins.clone().filter(|panel| retained.contains(panel)))
-        .chain(retained.iter().copied())
-        .chain(pins)
+        .chain(app.workspace.retained_tiles.iter().copied())
         .chain(app.workspace.opened.iter().copied())
         .chain(charts);
     let mut panels = Vec::new();
     for panel in candidates {
-        if panels.len() == slots {
-            break;
-        }
         let valid = match panel {
             Panel::Simulator(index) => index < app.simulators.len(),
             Panel::Mirror(index) => index < app.mirrors.panel_count(),
@@ -851,6 +840,11 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
     panels
 }
 
+#[cfg(test)]
+pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
+    page_slice(&layout_panels(app), focused_panel(app), slots).to_vec()
+}
+
 pub fn apply(app: &mut App, action: Action<Panel>) {
     let (panel, visible) = match action {
         Action::Reveal(panel) => (panel, true),
@@ -859,13 +853,13 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
         Action::RemoveView(panel) => return app.remove_panel_view(panel),
     };
     app.workspace.maximized = false;
+    let mut checked = layout_panels(app);
     if let Some((id, _, _)) = layout_catalog(app)
         .into_iter()
         .find(|(_, candidate, _)| *candidate == panel)
     {
         app.workspace.arrangement.set_visibility(id, visible);
     }
-    let displayed = app.workspace.displayed.clone();
     if matches!(action, Action::Reveal(_)) {
         app.focus_content();
     }
@@ -873,7 +867,7 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
         if !app.workspace.opened.contains(&panel) {
             app.workspace.opened.push(panel);
         }
-        reveal_tile(app, panel, displayed);
+        reveal_tile(app, panel, checked);
     } else {
         let was_focused = focused_panel(app) == Some(panel);
         app.workspace.forget_panel(panel);
@@ -881,15 +875,15 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
             app.measurements.set_open(index, false);
         }
         if was_focused {
-            let remaining = displayed.into_iter().filter(|&tile| tile != panel);
-            let next = remaining.clone().next().or_else(|| {
-                visible_panels(app, usize::MAX)
-                    .into_iter()
-                    .find(|&tile| tile != panel)
-            });
-            if let Some(next) = next {
+            // Prefer the next neighbour, or the previous one at the end of the layout.
+            let index = checked
+                .iter()
+                .position(|&tile| tile == panel)
+                .unwrap_or_default();
+            checked.retain(|&tile| tile != panel);
+            if let Some(&next) = checked.get(index).or_else(|| checked.last()) {
                 app.mirrors.close_settings();
-                reveal_tile(app, next, remaining);
+                reveal_tile(app, next, checked);
             } else {
                 app.show_page(Page::Empty);
             }

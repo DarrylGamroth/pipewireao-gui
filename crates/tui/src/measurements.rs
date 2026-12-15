@@ -34,7 +34,7 @@ pub struct Measurements {
     open: Vec<bool>,
     observing: Vec<usize>,
     retired: Vec<ClientIntent>,
-    pub picker: Option<crate::settings::Picker<(ChartKind, ChartSource)>>,
+    pub picker: Option<crate::settings::Picker<pipewireao_gui::workspace_navigation::AddChoice>>,
     pub settings: Option<settings::Settings>,
     pub selected: usize,
 }
@@ -118,31 +118,6 @@ impl Measurements {
         self.panels.push((v, self.views[v].copy_count()));
         self.open.push(true);
         Some(self.panels.len() - 1)
-    }
-
-    pub fn begin_chart(
-        &mut self,
-        snapshot: &ClientSnapshot,
-        presets: Vec<(ChartKind, ChartSource, String)>,
-    ) {
-        let choices = ChartSource::choices(snapshot)
-            .into_iter()
-            .flat_map(|(source, label)| {
-                ChartKind::ALL.map(|kind| {
-                    (
-                        (kind, source.clone()),
-                        format!("{} · {label}", kind.label()),
-                        false,
-                    )
-                })
-            });
-        self.picker = Some(crate::settings::Picker::new(
-            "New chart · select a plot and source".into(),
-            presets
-                .into_iter()
-                .map(|(k, s, label)| ((k, s), format!("{} · {label}", k.label()), false))
-                .chain(choices),
-        ));
     }
 
     fn id_in_use(&self, id: &str) -> bool {

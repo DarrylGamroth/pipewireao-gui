@@ -984,7 +984,7 @@ fn mouse_picks_a_visible_actuator_and_cycles_shared_cells() {
 }
 
 #[test]
-fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
+fn checked_mirror_products_observe_together_and_survive_a_narrow_layout() {
     let mut app = crate::app::App::new(None, None);
     app.mirrors = mirrors();
     app.show_page(crate::app::Page::Mirrors);
@@ -1000,7 +1000,10 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
             .collect()
     };
     let (mut model, [demanded, applied]) = model();
-    app.toggle_panel_pin();
+    crate::workspace::apply(
+        &mut app,
+        pipewireao_gui::workspace_navigation::Action::Reveal(crate::workspace::Panel::Mirror(0)),
+    );
     app.mirrors.switch_panel(true);
     assert_eq!(
         {
@@ -1052,7 +1055,7 @@ fn pinned_mirror_products_observe_together_and_survive_a_narrow_layout() {
     );
     assert!(app.mirrors.sample(0).is_none());
     assert_eq!(app.mirrors.sample(1).unwrap().values, [2.0; 3]);
-    assert!(app.workspace.pinned(crate::workspace::Panel::Mirror(0)));
+    assert_eq!(visible(&app, 2), [0, 1]);
     assert_eq!(app.mirrors.actuator(0), 1);
     assert!(matches!(
         { let panels = visible(&app, 2); observe_panels(&mut app.mirrors, &mut model, panels) }.as_slice(),

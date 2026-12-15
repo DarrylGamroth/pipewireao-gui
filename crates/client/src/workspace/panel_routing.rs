@@ -244,7 +244,7 @@ impl PanelRenderer<'_> {
             PanelRoute::View(id, role) => {
                 if let Some(view) = self.views.iter().find(|view| view.id() == id) {
                     if view.can_add_view(role) && view.wfs_display(role.instance()).is_none() {
-                        ui.label("Use Add view in Workspace to compare display settings on the same source.");
+                        ui.label("Use Workspace → Add → Another view to compare display settings on the same source.");
                     }
                     if let Some(product) = view.mirror_values(role) {
                         view.show_dm_values_help(ui, product);
@@ -253,7 +253,7 @@ impl PanelRenderer<'_> {
                     match role {
                         ViewRole::Primary | ViewRole::Instance(_) => {
                             if let Some(display) = view.wfs_display(role.instance()) {
-                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view in Workspace opens another copy with independent display settings. Hover over a subaperture to inspect its flux, slopes and validity. Click to select it in every view of this sensor. Hover over the selection below or beside the image to inspect it again.");
+                                ui.label("Choose Detector, Flux or Slopes in Settings. Workspace → Add → Another view opens another copy with independent display settings. Hover over a subaperture to inspect its flux, slopes and validity. Click to select it in every view of this sensor. Hover over the selection below or beside the image to inspect it again.");
                                 match display {
                                     super::WfsDisplay::Detector => {
                                         ui.label("Mean flux and slope RMS use valid subapertures. The bars rise quickly and fade slowly. Hover over a bar for its range.");
