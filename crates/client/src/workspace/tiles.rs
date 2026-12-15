@@ -165,8 +165,8 @@ impl TileWorkspace {
     }
 
     pub fn remove_view(&mut self, removed: &super::arrange::RemovedView) {
-        self.remove_panels(&HashSet::from([PanelTab::Instance(
-            removed.id.clone(),
+        self.remove_panels(&HashSet::from([super::instance_tab(
+            &removed.id,
             removed.instance,
         )]));
         for (_, tile) in self.tree.tiles.iter_mut() {

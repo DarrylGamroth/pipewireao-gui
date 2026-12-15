@@ -10,9 +10,60 @@ use pipewireao_gui::workspace_navigation::matches_search;
 use pipewireao_gui::{
     client::ConnectionStatus,
     panel_actions::{self, Icon},
-    view_panel::DeformableMirrorValues,
+    view_panel::{ChartKind, ChartSource, DeformableMirrorValues},
     workspace_navigation::{Action, Group, ViewGroups},
 };
+
+fn chart_picker(
+    ui: &mut egui::Ui,
+    snapshot: &pipewireao_gui::client::ClientSnapshot,
+) -> Option<(ChartKind, ChartSource)> {
+    let mut chart = None;
+    let button = panel_actions::workspace_button(ui, Icon::Chart, "New chart")
+        .on_hover_text("Create an independent chart from a live ndarray source");
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(340.);
+            let key = button.id.with("new-chart");
+            let (mut mode, mut search) = ui
+                .data(|d| d.get_temp::<(ChartKind, String)>(key))
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                for kind in ChartKind::ALL {
+                    ui.selectable_value(&mut mode, kind, kind.label());
+                }
+            });
+            ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Filter ndarray sources"),
+            );
+            ui.weak("Choose a source, then select channels in Settings.");
+            let filter = search.trim().to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(300.)
+                .show(ui, |ui| {
+                    let mut found = false;
+                    for (source, label) in ChartSource::choices(snapshot) {
+                        if !label.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        found = true;
+                        if ui.button(label).clicked() {
+                            chart = Some((mode, source));
+                            search.clear();
+                            ui.close();
+                        }
+                    }
+                    if !found {
+                        ui.weak("No matching live ndarray sources");
+                    }
+                });
+            ui.data_mut(|d| d.insert_temp(key, (mode, search)));
+        });
+    chart
+}
 
 impl PipeWireAoApp {
     pub(super) fn show_panel_navigation(&mut self, ui: &mut egui::Ui) {
@@ -29,6 +80,8 @@ impl PipeWireAoApp {
         });
         let mut arrange = false;
         let mut add = false;
+        let mut chart = None;
+        let snapshot = self.client_model.snapshot();
         let actions = self.navigation.show_with_header(ui, &groups, |ui| {
             let enabled = view.is_some_and(|(view, role)| view.can_add_view(role));
             add = ui.add_enabled_ui(enabled, |ui| {
@@ -37,8 +90,13 @@ impl PipeWireAoApp {
                     .on_disabled_hover_text("Select a panel that supports extra views")
                     .clicked()
             }).inner;
+            chart = chart_picker(ui,snapshot);
             arrange = panel_actions::workspace_button(ui, Icon::Arrange, "Arrange layout…").clicked();
         });
+        if let Some((kind, source)) = chart {
+            self.create_chart(kind, source);
+            ui.ctx().request_repaint();
+        }
         if add && let Some(tab) = target {
             self.edit_workspace_view(&tab, false);
             ui.ctx().request_repaint();
@@ -50,6 +108,24 @@ impl PipeWireAoApp {
         self.process_navigation_actions(actions);
     }
 
+    pub(super) fn create_chart(&mut self, kind: ChartKind, source: ChartSource) {
+        let Some(tiles) = &mut self.tiles_workspace else {
+            return;
+        };
+        match source.create(kind, self.client_model.snapshot(), |id| {
+            self.views.iter().any(|view| view.id() == id)
+        }) {
+            Ok(view) => {
+                let tab = PanelTab::View(view.id().into());
+                self.views.push(view);
+                tiles.register(tab.clone());
+                tiles.reveal(&tab);
+                self.navigation.select(tab);
+            }
+            Err(err) => self.workspace_notice = Some(err.into()),
+        }
+    }
+
     pub(super) fn edit_workspace_view(&mut self, target: &PanelTab, remove: bool) {
         let PanelRoute::View(id, role) = target.route() else {
             return;
@@ -57,21 +133,38 @@ impl PipeWireAoApp {
         let Some(tiles) = &mut self.tiles_workspace else {
             return;
         };
-        let Some(view) = self.views.iter_mut().find(|view| view.id() == id) else {
+        let Some(index) = self.views.iter().position(|view| view.id() == id) else {
             return;
         };
         if remove {
-            let Some(removed) = view.remove_view(role.instance()) else {
-                return;
+            let mut intents = Vec::new();
+            let removed = if role == ViewRole::Primary && self.views[index].is_runtime_chart() {
+                self.views.remove(index).hide(&mut intents);
+                super::workspace::arrange::RemovedView {
+                    id: id.into(),
+                    instance: 0,
+                }
+            } else {
+                let Some(removed) = self.views[index].remove_view(role.instance()) else {
+                    return;
+                };
+                removed
             };
             tiles.remove_view(&removed);
             self.arrange_ui.remove_view(&removed);
             self.settings_popup = None;
-            let tab = tiles
-                .selected_target()
-                .unwrap_or_else(|| PanelTab::View(id.to_owned()));
+            let tab = tiles.selected_target().unwrap_or_else(|| {
+                if removed.instance == 0 {
+                    PanelTab::Graph
+                } else {
+                    PanelTab::View(id.to_owned())
+                }
+            });
             self.navigation.select(tab);
-        } else if let Some(tab) = view.add_view(role) {
+            if !intents.is_empty() {
+                self.process_intents(intents);
+            }
+        } else if let Some(tab) = self.views[index].add_view(role) {
             tiles.register(tab.clone());
             tiles.reveal(&tab);
             self.navigation.select(tab);

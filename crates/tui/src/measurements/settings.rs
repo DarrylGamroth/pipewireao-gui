@@ -198,8 +198,7 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
     sections.extend([
         (
             "History",
-            ChartSetting::HISTORY
-                .into_iter()
+            ChartSetting::history(settings.is_xy())
                 .map(|field| chart_row(settings, field))
                 .collect(),
         ),
@@ -241,6 +240,11 @@ fn chart_row(settings: &ChartSettings<'_>, setting: ChartSetting) -> Row {
         return Row::toggle(field, label, enabled);
     }
     match setting {
+        ChartSetting::Persistence => Row::new(
+            field,
+            label,
+            settings.presentation().persistence.to_string(),
+        ),
         ChartSetting::TimeWindow => Row::new(
             field,
             label,
@@ -452,7 +456,8 @@ fn choices(
 ) -> Vec<(Choice, String, bool)> {
     let presentation = settings.presentation();
     match field {
-        Field::Source => ChartSettings::source_choices(settings.configured_source(), snapshot)
+        Field::Source => settings
+            .selectable_sources(snapshot)
             .map(|(node, label)| {
                 let selected = match (node, &presentation.selected_source) {
                     (None, None) => true,
@@ -643,6 +648,11 @@ fn apply(
                 );
             }
         }
+        Field::Chart(ChartSetting::Persistence) => settings.set_persistence(
+            value
+                .parse()
+                .map_err(|_| "Enter a percentage from 0 to 100")?,
+        )?,
         Field::Chart(ChartSetting::TimeWindow) => settings.set_time_window(number()?)?,
         Field::Chart(ChartSetting::Bound { axis, upper }) => {
             let mut range = settings.range().ok_or("Turn off Autoscale to set bounds")?;

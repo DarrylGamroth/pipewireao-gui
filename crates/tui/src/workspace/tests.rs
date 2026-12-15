@@ -862,6 +862,61 @@ fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
 }
 
 #[test]
+fn new_chart_header_and_keyboard_open_the_same_searchable_picker() {
+    let mut app = app();
+    app.graph =
+        crate::mirrors::tests::model_with_sources([("first", "signal"), ("second", "signal")]).0;
+    let mut terminal = Terminal::new(TestBackend::new(160, 52)).unwrap();
+    let before = app.measurements.panel_count();
+    app.key(KeyCode::F(2));
+    let (_, mouse) = draw(&mut app, &mut terminal);
+    let rect = mouse.workspace_chart;
+    assert!(mouse.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::empty()
+        }
+    ));
+    assert!(
+        draw(&mut app, &mut terminal)
+            .0
+            .iter()
+            .any(|line| line.contains("Time series · first"))
+    );
+    app.key(KeyCode::Esc);
+    assert_eq!(app.measurements.panel_count(), before);
+    app.key(KeyCode::Char('N'));
+    for key in "second".chars() {
+        app.key(KeyCode::Char(key));
+    }
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|line| line.contains("X–Y · second")));
+    assert!(!rows.iter().any(|line| line.contains("Time series · first")));
+    app.key(KeyCode::Down);
+    app.key(KeyCode::Enter);
+    assert_eq!(app.measurements.panel_count(), before + 1);
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(
+        rows.iter()
+            .any(|line| line.contains("Settings · X–Y 1 · signal"))
+    );
+    assert!(rows.iter().any(|line| line.contains("Persistence (%)")));
+    assert!(rows.iter().any(|line| {
+        line.chars()
+            .take(30)
+            .collect::<String>()
+            .contains("X–Y 1 · signal")
+    }));
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::F(2));
+    app.key(KeyCode::Delete);
+    assert_eq!(app.measurements.panel_count(), before);
+}
+
+#[test]
 fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(160, 52)).unwrap();

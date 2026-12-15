@@ -30,6 +30,20 @@ impl From<&NdArrayFrameSnapshot> for InputContract {
     }
 }
 
+pub(super) fn raw_axes(equal_axes: bool) -> crate::operator_view::XyAxes {
+    crate::operator_view::XyAxes {
+        x_index: 0,
+        y_index: 1,
+        x_axis_title: "Element 0".into(),
+        y_axis_title: "Element 1".into(),
+        x_units: "raw value".into(),
+        y_units: "raw value".into(),
+        equal_axes,
+        x_range: None,
+        y_range: None,
+    }
+}
+
 impl TimeSeriesPanel {
     pub(super) fn channels<'a>(&'a self, spec: &'a TimeSeriesView) -> &'a [TimeSeriesChannel] {
         if self.source_channels.is_some() {
@@ -120,6 +134,9 @@ impl TimeSeriesPanel {
         spec: &TimeSeriesView,
         snapshot: &ClientSnapshot,
     ) {
+        if let (Some(kind), Some(source)) = (self.presentation.runtime, &selection) {
+            self.runtime_title = Some(super::runtime::chart_title(&spec.id, kind, source));
+        }
         self.presentation.selected_source = selection;
         // A different source can publish different units. Never carry a fixed
         // display range onto it, or overwrite the configured source's defaults.
@@ -140,17 +157,7 @@ impl TimeSeriesPanel {
             .flatten();
         self.presentation.units = None;
         self.presentation.xy_axes = (self.presentation.selected_source.is_some() && spec.is_xy())
-            .then(|| crate::operator_view::XyAxes {
-                x_index: 0,
-                y_index: 1,
-                x_axis_title: "Element 0".into(),
-                y_axis_title: "Element 1".into(),
-                x_units: "raw value".into(),
-                y_units: "raw value".into(),
-                equal_axes: spec.equal_axes(),
-                x_range: None,
-                y_range: None,
-            });
+            .then(|| raw_axes(spec.equal_axes()));
         self.presentation.channels = self.presentation.selected_source.as_ref().map(|_| {
             let count = if spec.is_xy() { 2 } else { 1 };
             (0..count)
@@ -186,7 +193,7 @@ impl TimeSeriesPanel {
                 egui::ComboBox::from_id_salt(("series-source", &spec.id))
                     .selected_text(selection.as_ref().map_or(spec.source.node_name.as_str(), |source| &source.name))
                     .truncate().show_ui(ui, |ui| {
-                        for (node, label) in ChartSettings::source_choices(&spec.source, snapshot) {
+                        for (node, label) in ChartSettings::source_choices(self.presentation.runtime.is_none().then_some(&spec.source), snapshot) {
                             let value = node.map(SourceMatchCriteria::from_node);
                             if ui.selectable_value(&mut selection, value, label).clicked() {
                                 restore_configured = node.is_none();

@@ -580,7 +580,7 @@ fn mirror_copies_restore_the_actual_product_and_reject_the_control_editor() {
     );
     let saved: WorkspaceState =
         serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
-    let mut fresh = [native_mirror_view()];
+    let mut fresh = vec![native_mirror_view()];
     assert_eq!(saved.copies["dm"].len(), 2);
     restore_workspace(&mut fresh, &mut Default::default(), Some(&saved));
     assert_eq!(fresh[0].copy_count(), 2);

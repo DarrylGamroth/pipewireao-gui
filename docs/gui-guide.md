@@ -125,6 +125,25 @@ to select a plot and Enter to show or hide it.
 Press `s` to open **Settings** for the selected chart. Use `/` to search,
 then Enter to edit or apply a setting.
 
+To plot another measurement, connect to PipeWire and choose **New chart**
+in the Workspace header. In the TUI, focus Workspace with `F2` and press
+Shift+N or click **[N] Chart**. Choose **Time series** or **X–Y** and a
+live ndarray source. The TUI lists both plot types for each source.
+Type part of the node or media name to filter the list.
+
+Choose channels in **Settings**. For example, on Classic, filter for
+`wfs-summary`, open a time series and select **Mean valid flux** under
+**Channels**. For a trajectory, open an X–Y chart and choose X and Y
+under **X/Y axes**. Sources without channel descriptions use element
+indices. The source must provide enough elements for the selected axes.
+
+**New chart** gives each plot an independent source and history. Use
+**Add view** on a configured chart to share its source. Save Workspace
+to retain chart definitions, display settings and layout locally. Samples
+start fresh on reconnect. Use **−** or the TUI Delete key on a runtime
+chart to remove it. These actions leave the instrument configuration and
+RTC controls unchanged.
+
 A `▾` marks a list of choices. Click the setting or press Enter or Right
 to open it. For **Ndarray source**, the list includes the configured source
 and available node and media names. A check mark identifies the current
@@ -139,7 +158,10 @@ still retained within it.
 
 X–Y plots mark the latest sample in red. The blue trail fades with sample
 age across the retained time window. The GUI uses transparency and the TUI
-dims the colour. Pausing history freezes the trail. Shorten **Time window**
+dims the colour. In **Settings → History**, **Persistence (%)** sets the
+minimum trail intensity. At 0% the oldest strokes fade away. The default
+30% keeps a faint trail and 100% makes all strokes equally bright.
+Pausing history freezes the trail. Shorten **Time window**
 to focus on more recent motion. Turning off **Autoscale** uses the fixed
 limits for the selected source and axis pair, if available. Otherwise it fits
 the visible samples, or waits for the first sample if the history is empty.
@@ -330,9 +352,10 @@ configuration. The sample rate must match the source clock.
 ## Compare views of the same source
 
 Select a panel in **Workspace** and click **+** in the header to open a numbered
-copy with independent display settings. Use the eye or checkbox on the right
-to hide a view and keep its settings. Click **−** on a copy to delete its
-settings and remove it from the current and named layouts, even when hidden.
+copy with independent display settings. The checkbox on the right is checked
+when a panel is shown. Clear it to hide the panel and keep its settings.
+Click **−** on a copy to delete its settings and remove it from the current
+and named layouts, even when hidden.
 The remaining copies are renumbered. Configured panels can only be hidden.
 
 In the TUI, press `F2` to focus Workspace, highlight a row and press `+` to
@@ -344,7 +367,7 @@ opens a copy. Use `-` on a detector to zoom out.
   **Display** to compare two views of the same type.
 - **Mirror maps** share the selected actuator. Compare the same product
   with different display settings, such as correction roles on and off.
-- **Charts** share the source. Choose different channels or time windows
+- **Copies of configured charts** share the source. Choose different channels or time windows
   for each view. Changing the source resets the histories for the group.
 - **Images and video** in the GUI can show the same frames with different
   brightness and contrast settings.
@@ -734,10 +757,11 @@ group contains its configured pixel views. Detector image and Calibrated pixels
 use the shared scalar viewer, Settings, Metadata, and hover behavior.
 A single click selects and opens or focuses that exact existing dock
 tab, including a detached tab; repeated clicks do not create duplicates. The
-tree provides an eye visibility control. It has no read-only Selection sidebar/menu. Row
-hover details and configured panels' Details categories provide the full title,
-binding and scientific metadata. Details presents View ID and View type, native source
-criteria under Configured sources > Pixels, and relevant GUI preview roles
+tree has a visibility checkbox on each panel row. It has no read-only
+Selection sidebar/menu. Row hover details and configured panels' Details
+categories provide the full title, binding and scientific metadata. Details
+presents View ID and View type, native source criteria under Configured
+sources > Pixels, and relevant GUI preview roles
 under the same tree with Preview data badges. It shows only fields relevant to
 the selected panel and, for unimplemented kinds, a static
 **Live view: Unimplemented** row with explanatory hover text; the row does not

@@ -182,7 +182,7 @@ fn tiles_pointer_resize_and_tab_move_preserve_hidden_panels_and_settings() {
         Some(Toggled::True)
     );
 
-    harness.get_by_label("Hide Calibrated pixels").click();
+    harness.get_by_label("Show Calibrated pixels").click();
     harness.run_steps(4);
     assert!(
         !harness
@@ -284,7 +284,7 @@ fn tiles_input_toggles_shwfs_layer_visibility_and_main_maximization() {
         Some(Toggled::True)
     );
 
-    harness.get_by_label("Hide Calibrated pixels").click();
+    harness.get_by_label("Show Calibrated pixels").click();
     harness.run_steps(4);
     assert!(
         !harness

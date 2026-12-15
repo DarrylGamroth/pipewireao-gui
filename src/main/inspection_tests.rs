@@ -119,12 +119,20 @@ fn workspace_manages_extra_views_without_removing_the_configured_panel() {
     assert!(harness.state().panel_visible(&copy));
     let name = copy.title(&harness.state().views);
     let remove = format!("Remove view {name}");
-    let eye = format!("Hide {name}");
-    assert!(
-        harness.get_by_label(&remove).rect().right() < harness.get_by_label(&eye).rect().left()
+    let visibility = format!("Show {name}");
+    let checkbox = harness.get_by_label(&visibility);
+    assert_eq!(
+        checkbox.accesskit_node().role(),
+        egui::accesskit::Role::CheckBox
     );
-    harness.get_by_label(&eye).click();
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
+    assert!(harness.get_by_label(&remove).rect().right() < checkbox.rect().left());
+    checkbox.click();
     harness.run_steps(4);
+    assert_eq!(
+        harness.get_by_label(&visibility).accesskit_node().toggled(),
+        Some(Toggled::False)
+    );
     assert!(!harness.state().panel_visible(&copy));
     assert!(harness.state().panel_visible(&original));
     harness.get_by_label(&remove).click();

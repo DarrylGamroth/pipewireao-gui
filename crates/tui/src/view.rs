@@ -126,6 +126,17 @@ fn footer_rows(app: &App) -> u16 {
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
     app.workspace.resize(frame.area().width);
+    if let Some(picker) = &mut app.measurements.picker {
+        let [choices, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+        if app.shortcut_help.is_some() {
+            draw_shortcut_help(frame, choices, app);
+        } else {
+            picker.draw(frame, choices);
+        }
+        draw_footer(frame, footer, app);
+        return mouse;
+    }
     if app.workspace.arrangement.editing() {
         if app.shortcut_help.is_some() {
             let [help, footer] =
@@ -205,6 +216,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             ..bar
         };
         // Drawing the tree resolves the highlighted result of a new search.
+        if workspace.width >= 25 {
+            let button = Rect::new(workspace.right() - 14, workspace.y, 9, 1);
+            mouse.workspace_chart = button;
+            frame.render_widget("[N] Chart".light_blue(), button);
+        }
         if workspace.width >= 15 {
             let button = Rect::new(workspace.right() - 4, workspace.y, 3, 1);
             let plus = if app.can_add_view() {
@@ -400,6 +416,9 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 }
 
 fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
+    if app.measurements.picker.is_some() {
+        return crate::settings::PICKER_SHORTCUTS.to_vec();
+    }
     if app.workspace.arrangement.editing() {
         return app.workspace.arrangement.shortcuts();
     }
@@ -443,6 +462,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Enter", "Open"),
             ("Esc", "Return"),
             ("Space", "Show/Hide"),
+            ("N", "New chart"),
             ("S", "Save workspace"),
             ("+", "Add view"),
             ("- / Del", "Remove view"),
@@ -649,7 +669,8 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             ("←→ / Home / End", "Move the cursor"),
             ("Backspace / Delete", "Erase text"),
         ]);
-    } else if arranging.picker.is_some()
+    } else if app.measurements.picker.is_some()
+        || arranging.picker.is_some()
         || settings_input == Some(InputMode::Choices)
         || matches!(app.edit, Some(Edit::TransactionGraph(_)))
     {

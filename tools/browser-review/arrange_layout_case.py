@@ -42,8 +42,10 @@ def workspace_controls(page, url, attach):
     expect(button("Add view")).to_be_enabled()
     button("Add view").press("Enter")
     expect(remove).to_be_visible()
-    button("Hide Fixture pixels 2").press("Enter")
-    expect(button("Show Fixture pixels 2")).to_be_visible()
+    visibility = workspace.get_by_role("checkbox", name="Show Fixture pixels 2", exact=True)
+    expect(visibility).to_be_checked()
+    visibility.press("Space")
+    expect(visibility).not_to_be_checked()
     # When storage rejects writes, keep the error visible until a retry succeeds.
     page.evaluate("""() => {
         window.saveStorageItem = Storage.prototype.setItem;
@@ -60,7 +62,7 @@ def workspace_controls(page, url, attach):
 
     # Reload immediately. A hidden copy must remain removable without opening it.
     attach(page, url)
-    expect(button("Show Fixture pixels 2")).to_be_visible()
+    expect(visibility).not_to_be_checked()
     remove.press("Enter")
     expect(remove).to_have_count(0)
     expect(button("Fixture pixels 2")).to_have_count(0)

@@ -209,7 +209,17 @@ impl ViewGroups<'_, PanelTab> {
                     }
                 };
                 let title = id.title(std::slice::from_ref(view));
-                let mut details = view_details(view.id(), view.kind(), source);
+                let mut details = if let Some(binding) = view.runtime_source() {
+                    format!(
+                        "{} · {}\nNode name: {}\nMedia name: {}",
+                        view.id(),
+                        view.kind(),
+                        binding.name,
+                        binding.media_name
+                    )
+                } else {
+                    view_details(view.id(), view.kind(), source)
+                };
                 for (role, binding) in view.preview_bindings() {
                     details.push_str(&format!(
                         "
@@ -235,12 +245,16 @@ Preview {}: {} / {}",
                     status: status(&id).into(),
                     details,
                     visible,
-                    removable: matches!(id, PanelTab::Instance(..)),
+                    removable: view.is_runtime_chart() || matches!(id, PanelTab::Instance(..)),
                     id,
                 })
             })
             .collect();
         if !panels.is_empty() {
+            let group = group.or_else(|| {
+                (view.is_runtime_chart() && self.configured.contains_key("charts"))
+                    .then_some("charts")
+            });
             let parent = self.parent(group, view.kind());
             if mirror {
                 parent.groups.push(Group::new(
@@ -524,11 +538,7 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
         actions: &mut Vec<Action<K>>,
     ) -> egui::Rect {
         ui.push_id(&panel.id, |ui| {
-            let visibility_label = if panel.visible {
-                format!("Hide {}", panel.title)
-            } else {
-                format!("Show {}", panel.title)
-            };
+            let mut visible = panel.visible;
             let width = right - ui.available_rect_before_wrap().left();
             let icons = if panel.removable { 2.0 } else { 1.0 };
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -558,17 +568,19 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                         && panel_actions::workspace_button(
                             ui, Icon::Remove, &format!("Remove view {}", panel.title),
                         )
-                        .on_hover_text("Delete this copy and its settings from all layouts. Use visibility to keep it.")
+                        .on_hover_text("Delete this view and its settings from all layouts. Use visibility to keep it.")
                         .clicked()
                     {
                         actions.push(Action::RemoveView(panel.id.clone()));
                     }
-                    let icon = if panel.visible {
-                        Icon::Visible
-                    } else {
-                        Icon::Hidden
-                    };
-                    (response, panel_actions::workspace_button(ui, icon, &visibility_label))
+                    // Keep the same hit area as the adjacent Remove button.
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    let checkbox = ui.add(egui::Checkbox::without_text(&mut visible));
+                    ui.ctx().accesskit_node_builder(checkbox.id, |node| {
+                        node.set_label(format!("Show {}", panel.title));
+                    });
+                    let action = if visible { "Hide" } else { "Show" };
+                    (response, checkbox.on_hover_text(format!("{action} {}", panel.title)))
                 })
                 .inner;
             if selected || reveal_response.hovered() {
@@ -584,8 +596,8 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                 self.select(panel.id.clone());
                 actions.push(Action::Reveal(panel.id.clone()));
             }
-            if visibility_response.clicked() {
-                actions.push(Action::SetVisibility(panel.id.clone(), !panel.visible));
+            if visibility_response.changed() {
+                actions.push(Action::SetVisibility(panel.id.clone(), visible));
             }
             visibility_response.rect
         })

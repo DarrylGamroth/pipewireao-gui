@@ -490,6 +490,79 @@ fn selected_removed_view_is_cleared_even_when_tree_is_hidden() {
 }
 
 #[test]
+fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_views() {
+    use pipewireao_gui::client::{
+        AdapterEvent, ConnectionGeneration, GraphSnapshot, NodeIdentity, NodeSnapshot,
+    };
+    let mut app = app();
+    let before = app.views.len();
+    let generation = ConnectionGeneration(1);
+    app.client_model.reduce_event(AdapterEvent::Graph {
+        generation,
+        revision: 1,
+        snapshot: GraphSnapshot {
+            connection_status: ConnectionStatus::Connected,
+            nodes: vec![NodeSnapshot {
+                identity: Some(NodeIdentity::new(generation, 10)),
+                name: "test-source".into(),
+                media_name: "signal".into(),
+                media_class: "Data/Source".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    });
+    let ctx = egui::Context::default();
+    let mut selected = None;
+    let mut draw = |input| {
+        let mut origin = egui::Pos2::ZERO;
+        let output = ctx.run_test_ui(input, |ui| {
+            origin = ui.next_widget_position();
+            if let Some(choice) = chart_picker(ui, app.client_model.snapshot()) {
+                selected = Some(choice);
+            }
+        });
+        (origin, output)
+    };
+    let (origin, _) = draw(Default::default());
+    draw(pointer_click(origin + egui::vec2(10., 10.)));
+    let label = |output: egui::FullOutput, name: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("picker did not show {name}"))
+    };
+    let xy = label(draw(Default::default()).1, "X–Y");
+    draw(pointer_click(xy));
+    let signal = label(draw(Default::default()).1, "test-source · signal");
+    draw(pointer_click(signal));
+    let (kind, source) = selected.unwrap();
+    assert_eq!(kind, ChartKind::Xy);
+    app.create_chart(kind, source);
+    let tab = PanelTab::View("runtime-chart-1".into());
+    assert_eq!(app.navigation.selected(), Some(&tab));
+    assert!(app.tiles_workspace.as_ref().unwrap().displayed(&tab));
+    let groups = app.navigation_groups();
+    let row = panel_row(&groups, &tab).unwrap();
+    assert!(row.removable);
+    assert_eq!(row.title, "X–Y 1 · signal");
+    assert!(row.details.contains("test-source"));
+    let configured = pipewireao_gui::view_panel::ViewPanel::from_document(&app.view_document);
+    crate::workspace::replace_view_panels(&mut app.views, configured);
+    assert!(contains_panel(&app.navigation_groups(), &tab));
+    app.edit_workspace_view(&tab, true);
+    assert_eq!(app.views.len(), before);
+    assert!(!contains_panel(&app.navigation_groups(), &tab));
+    assert!(!app.tiles_workspace.as_ref().unwrap().displayed(&tab));
+}
+
+#[test]
 fn navigator_click_opens_without_connecting_or_mutating_models() {
     let mut app = app();
     let tab = PanelTab::RtcSession;

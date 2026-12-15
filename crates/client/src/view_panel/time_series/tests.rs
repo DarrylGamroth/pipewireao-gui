@@ -1153,6 +1153,7 @@ fn source_override_requests_only_the_selected_read_only_observation_and_config_c
     let legacy: TimeSeriesPresentation =
         serde_json::from_str(r#"{"selected_channels":[true,true],"time_window_seconds":10.0}"#)
             .unwrap();
+    assert_eq!(legacy.persistence, 30);
     assert!(TimeSeriesPanel::new(&spec).restore(&legacy, &spec));
 }
 
@@ -1388,6 +1389,92 @@ fn chart_help_matches_the_displayed_chart_and_range_mode() {
 }
 
 #[test]
+fn runtime_charts_restore_sources_and_independent_history_preferences_without_frames() {
+    use crate::workspace::{WorkspaceState, default_workspace, restore_workspace};
+    let mut live = snapshot(frame(1, 1, 1));
+    let (source, _) = ChartSource::choices(&live).pop().unwrap();
+    let mut views = vec![source.create(ChartKind::Time, &live, |_| false).unwrap()];
+    let mut xy = source
+        .create(ChartKind::Xy, &live, |id| {
+            views.iter().any(|view| view.id() == id)
+        })
+        .unwrap();
+    assert_ne!(views[0].id(), xy.id());
+    assert!(
+        views[0]
+            .chart_settings()
+            .unwrap()
+            .set_persistence(70)
+            .is_err()
+    );
+    assert!(xy.chart_settings().unwrap().set_persistence(101).is_err());
+    xy.chart_settings().unwrap().set_persistence(85).unwrap();
+    for (i, t) in [(2, 100_000_001), (3, 2_000_000_001)] {
+        live = snapshot(frame(i, i, t));
+        xy.update(&live);
+    }
+    let plot = xy.measurement_plot().unwrap();
+    assert_eq!(plot.points().len(), 3);
+    assert_eq!(plot.trail_bands()[0].strength, 0.85);
+    xy.chart_settings().unwrap().set_persistence(0).unwrap();
+    assert_eq!(xy.measurement_plot().unwrap().trail_bands()[0].strength, 0.);
+    xy.chart_settings().unwrap().set_persistence(100).unwrap();
+    let bands = xy.measurement_plot().unwrap().trail_bands();
+    assert_eq!(bands.len(), 1);
+    assert_eq!(bands[0].samples, 0..=2);
+    assert_eq!(bands[0].strength, 1.);
+    views.push(xy);
+    let tiles = default_workspace(&views);
+    let saved = WorkspaceState::capture(
+        &views,
+        &tiles,
+        Duration::from_millis(50),
+        true,
+        &Default::default(),
+    );
+    let encoded = serde_json::to_string(&saved).unwrap();
+    let saved = serde_json::from_str(&encoded).unwrap();
+    let mut restored = vec![];
+    restore_workspace(&mut restored, &mut Default::default(), Some(&saved));
+    assert_eq!(restored.len(), 2);
+    for chart in &mut restored {
+        assert!(chart.measurement_plot().is_none());
+        let original = views.iter().find(|v| v.id() == chart.id()).unwrap();
+        assert_eq!(
+            original.time_series().presentation,
+            chart.time_series().presentation
+        );
+        chart.update(&live);
+        assert_eq!(chart.measurement_plot().unwrap().points().len(), 1);
+    }
+}
+
+#[test]
+fn runtime_picker_rejects_replaced_and_ambiguous_sources_and_invalid_settings() {
+    let mut live = snapshot(frame(1, 1, 1));
+    let (source, _) = ChartSource::choices(&live).pop().unwrap();
+    let mut view = source.create(ChartKind::Xy, &live, |_| false).unwrap();
+    let id = view.id().to_owned();
+    let mut display = view.time_series().presentation.clone();
+    assert!(ViewPanel::restore_runtime_chart("runtime-chart-0", &display).is_none());
+    display.persistence = 101;
+    assert!(ViewPanel::restore_runtime_chart(&id, &display).is_none());
+    live.nodes.push(live.nodes[0].clone());
+    live.nodes[1].identity = Some(NodeIdentity::new(ConnectionGeneration(2), 1));
+    assert!(source.create(ChartKind::Xy, &live, |_| false).is_err());
+    live.nodes.remove(0);
+    assert!(source.create(ChartKind::Time, &live, |_| false).is_err());
+    live.nodes[0].media_name = "changed".into();
+    view.chart_settings()
+        .unwrap()
+        .select_source(Some(&live.nodes[0]), &live);
+    assert!(view.title().ends_with("changed"));
+    live.connection_status = ConnectionStatus::Disconnected;
+    assert!(ChartSource::choices(&live).is_empty());
+    assert!(source.create(ChartKind::Time, &live, |_| false).is_err());
+}
+
+#[test]
 fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
     let history = |times: &[f64]| {
         times
@@ -1398,6 +1485,8 @@ fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
             })
             .collect::<VecDeque<_>>()
     };
+    let trail_bands =
+        |samples: &VecDeque<_>, start| trail_bands(samples, start, default_persistence());
     assert!(trail_bands(&history(&[]), 0.).is_empty());
     assert!(trail_bands(&history(&[1.]), 1.).is_empty());
     let sparse = trail_bands(&history(&[0., 9., 10.]), 0.);

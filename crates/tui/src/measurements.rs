@@ -3,8 +3,8 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec},
     view_panel::{
-        MeasurementAxes, MeasurementPlot, ViewPanel, channel_color, measurement_grid,
-        measurement_tick_label, series_color,
+        ChartKind, ChartSource, MeasurementAxes, MeasurementPlot, ViewPanel, channel_color,
+        measurement_grid, measurement_tick_label, series_color,
     },
     workspace::{
         PanelTab,
@@ -26,10 +26,15 @@ mod settings;
 
 #[derive(Default)]
 pub struct Measurements {
+    // The TUI splits configured views across panel types, but saved layouts
+    // and linked display settings use one ID namespace.
+    configured_ids: std::collections::HashSet<String>,
     views: Vec<ViewPanel>,
     panels: Vec<(usize, u16)>,
     open: Vec<bool>,
     observing: Vec<usize>,
+    retired: Vec<ClientIntent>,
+    pub picker: Option<crate::settings::Picker<(ChartKind, ChartSource)>>,
     pub settings: Option<settings::Settings>,
     pub selected: usize,
 }
@@ -49,6 +54,11 @@ impl Measurements {
         let open: Vec<_> = views.iter().map(ViewPanel::open_on_start).collect();
         let selected = open.iter().position(|&open| open).unwrap_or(0);
         Self {
+            configured_ids: document
+                .into_iter()
+                .flat_map(OperatorViewDocument::views)
+                .map(|spec| spec.id().to_owned())
+                .collect(),
             panels: (0..views.len()).map(|i| (i, 0)).collect(),
             views,
             open,
@@ -110,8 +120,49 @@ impl Measurements {
         Some(self.panels.len() - 1)
     }
 
-    pub fn is_copy(&self, index: usize) -> bool {
-        self.panels.get(index).is_some_and(|&(_, i)| i != 0)
+    pub fn begin_chart(&mut self, snapshot: &ClientSnapshot) {
+        let choices = ChartSource::choices(snapshot)
+            .into_iter()
+            .flat_map(|(source, label)| {
+                ChartKind::ALL.map(|kind| {
+                    (
+                        (kind, source.clone()),
+                        format!("{} · {label}", kind.label()),
+                        false,
+                    )
+                })
+            });
+        self.picker = Some(crate::settings::Picker::new(
+            "New chart · select a plot and source".into(),
+            choices,
+        ));
+    }
+
+    fn id_in_use(&self, id: &str) -> bool {
+        self.configured_ids.contains(id) || self.views.iter().any(|view| view.id() == id)
+    }
+
+    pub fn create_chart(
+        &mut self,
+        kind: ChartKind,
+        source: ChartSource,
+        snapshot: &ClientSnapshot,
+    ) -> Result<usize, &'static str> {
+        let view = source.create(kind, snapshot, |id| self.id_in_use(id))?;
+        Ok(self.insert_chart(view, true))
+    }
+
+    fn insert_chart(&mut self, view: ViewPanel, open: bool) -> usize {
+        self.panels.push((self.views.len(), 0));
+        self.views.push(view);
+        self.open.push(open);
+        self.panels.len() - 1
+    }
+
+    pub fn removable(&self, index: usize) -> bool {
+        self.panels
+            .get(index)
+            .is_some_and(|&(v, i)| i != 0 || self.views[v].is_runtime_chart())
     }
 
     pub fn remove_view(
@@ -119,6 +170,28 @@ impl Measurements {
         index: usize,
     ) -> Option<pipewireao_gui::workspace::arrange::RemovedView> {
         let &(v, instance) = self.panels.get(index)?;
+        if instance == 0 && self.views[v].is_runtime_chart() {
+            let mut view = self.views.remove(v);
+            view.hide(&mut self.retired);
+            self.panels.remove(index);
+            self.open.remove(index);
+            for (source, _) in &mut self.panels {
+                if *source > v {
+                    *source -= 1;
+                }
+            }
+            crate::workspace::remove_index(&mut self.observing, index);
+            if self.selected == index {
+                self.settings = None;
+                self.selected = index.min(self.panels.len().saturating_sub(1));
+            } else if self.selected > index {
+                self.selected -= 1;
+            }
+            return Some(pipewireao_gui::workspace::arrange::RemovedView {
+                id: view.id().into(),
+                instance: 0,
+            });
+        }
         let removed = self.views[v].remove_view(instance)?;
         self.panels.remove(index);
         self.open.remove(index);
@@ -151,6 +224,14 @@ impl Measurements {
                     self.panels.push((index, i));
                     self.open.push(false);
                 }
+            }
+        }
+        for (id, displays) in saved {
+            if let [pipewireao_gui::view_panel::SavedDisplay::Chart(display)] = displays.as_slice()
+                && !self.id_in_use(id)
+                && let Some(view) = ViewPanel::restore_runtime_chart(id, display)
+            {
+                self.insert_chart(view, false);
             }
         }
     }
@@ -238,7 +319,7 @@ impl Measurements {
     }
 
     pub fn observe(&mut self, snapshot: &ClientSnapshot, visible: Vec<usize>) -> Vec<ClientIntent> {
-        let mut intents = Vec::new();
+        let mut intents = std::mem::take(&mut self.retired);
         let previous = std::mem::take(&mut self.observing);
         let mut requested = std::collections::HashSet::new();
         self.ingest(snapshot, &visible);

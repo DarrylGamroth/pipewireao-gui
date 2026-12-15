@@ -81,6 +81,7 @@ pub struct Workspace {
     tree: TreeState<Item>,
     search_tree: TreeState<Item>,
     initialized: bool,
+    reveal_created: Option<Panel>,
     displayed: Vec<Panel>,
     opened: Vec<Panel>,
     pins: Vec<Panel>,
@@ -101,6 +102,7 @@ impl Default for Workspace {
             tree: TreeState::default(),
             search_tree: TreeState::default(),
             initialized: false,
+            reveal_created: None,
             displayed: Vec::new(),
             opened: Vec::new(),
             pins: Vec::new(),
@@ -124,6 +126,12 @@ pub fn remove_index(indices: &mut Vec<usize>, removed: usize) {
 }
 
 impl Workspace {
+    pub fn reveal_created_chart(&mut self, index: usize) {
+        self.query.clear();
+        self.searching = None;
+        self.reveal_created = Some(Panel::Chart(index));
+    }
+
     pub fn view_target(&self, active: Option<Panel>) -> Option<Panel> {
         if !self.focused {
             return active;
@@ -409,6 +417,14 @@ impl Workspace {
             }
         }
         let searching = self.searching();
+        if let Some(panel) = self.reveal_created.take()
+            && let Some(path) = panel_path(&items, &panel)
+        {
+            for length in 1..path.len() {
+                self.tree.open(path[..length].to_vec());
+            }
+            self.tree.select(path);
+        }
         let follow_active = !self.focused && self.query().trim().is_empty();
         let tree = self.tree();
         if follow_active || tree.selected().is_empty() {

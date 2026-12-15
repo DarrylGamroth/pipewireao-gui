@@ -281,9 +281,9 @@ impl App {
         }
     }
 
-    fn is_copy(&self, panel: Panel) -> bool {
+    fn removable(&self, panel: Panel) -> bool {
         match panel {
-            Panel::Chart(i) => self.measurements.is_copy(i),
+            Panel::Chart(i) => self.measurements.removable(i),
             Panel::Mirror(i) => self.mirrors.is_copy(i),
             Panel::Wfs(i) => self.wfs.is_copy(i),
             _ => false,
@@ -340,7 +340,7 @@ impl App {
     }
 
     pub fn remove_panel_view(&mut self, panel: Panel) {
-        if !self.is_copy(panel) {
+        if !self.removable(panel) {
             return;
         }
         // Use the usual hide transition to hand focus to another visible panel.
@@ -1560,6 +1560,38 @@ impl App {
             }
             return false;
         }
+        if let Some(mut picker) = self.measurements.picker.take() {
+            match key {
+                KeyCode::Esc => {}
+                KeyCode::Enter if plain_press && !picker.empty() => {
+                    if let Some((kind, source)) = picker.finish() {
+                        match self
+                            .measurements
+                            .create_chart(kind, source, self.graph.snapshot())
+                        {
+                            Ok(i) => {
+                                self.save_views(None);
+                                self.workspace.reveal_created_chart(i);
+                                crate::workspace::apply(
+                                    self,
+                                    pipewireao_gui::workspace_navigation::Action::Reveal(
+                                        Panel::Chart(i),
+                                    ),
+                                );
+                                self.toggle_settings();
+                                self.status = "Chart created. Choose channels in Settings.".into();
+                            }
+                            Err(error) => self.status = error.into(),
+                        }
+                    }
+                }
+                _ => {
+                    picker.key(key);
+                    self.measurements.picker = Some(picker);
+                }
+            }
+            return false;
+        }
         if self.workspace.arrangement.editing() {
             crate::arrange::key(self, key);
             return false;
@@ -1679,6 +1711,10 @@ impl App {
         // Some terminals report Shift separately even for an uppercase character.
         if self.workspace.focused && !self.workspace.searching() && press {
             match key {
+                KeyCode::Char('N') => {
+                    self.measurements.begin_chart(self.graph.snapshot());
+                    return false;
+                }
                 KeyCode::Char('S') => {
                     crate::arrange::save_workspace(self);
                     return false;

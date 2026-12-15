@@ -15,6 +15,7 @@ pub enum ChartSetting {
     EqualAxes,
     Bound { axis: usize, upper: bool },
     TimeWindow,
+    Persistence,
     Background,
     Pause,
     RetainedFrames,
@@ -23,13 +24,22 @@ pub enum ChartSetting {
 
 impl ChartSetting {
     pub const PLOT_RANGE: [Self; 3] = [Self::Autoscale, Self::CenterOnZero, Self::EqualAxes];
-    pub const HISTORY: [Self; 5] = [
+    const HISTORY: [Self; 6] = [
         Self::TimeWindow,
+        Self::Persistence,
         Self::Background,
         Self::Pause,
         Self::RetainedFrames,
         Self::Clear,
     ];
+
+    pub const PERSISTENCE_HELP: &str =
+        "Oldest stroke brightness. 0 fades to the background, 100 keeps the full trail bright.";
+    pub fn history(xy: bool) -> impl Iterator<Item = Self> {
+        Self::HISTORY
+            .into_iter()
+            .filter(move |item| xy || *item != Self::Persistence)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -39,6 +49,7 @@ impl ChartSetting {
             Self::Bound { axis, upper } => {
                 [["X minimum", "X maximum"], ["Y minimum", "Y maximum"]][axis][usize::from(upper)]
             }
+            Self::Persistence => "Persistence (%)",
             Self::TimeWindow => "Time window (s)",
             Self::Background => "Keep history in background",
             Self::Pause => "Pause history",
@@ -76,25 +87,52 @@ impl ChartSettings<'_> {
 
     /// The authored binding is always available, including while disconnected.
     pub fn source_choices<'a>(
-        configured: &'a SourceBinding,
+        configured: Option<&'a SourceBinding>,
         snapshot: &'a ClientSnapshot,
     ) -> impl Iterator<Item = (Option<&'a NodeSnapshot>, String)> {
-        std::iter::once((None, format!("{} (configured)", configured.node_name))).chain(
-            snapshot
-                .nodes
-                .iter()
-                .filter(move |node| {
-                    node.is_ndarray_source()
-                        && node.identity.is_some()
-                        && (node.name != configured.node_name
-                            || node.media_name != configured.media_name)
-                })
-                .map(|node| (Some(node), format!("{} · {}", node.name, node.media_name))),
+        configured
+            .into_iter()
+            .map(|source| (None, format!("{} (configured)", source.node_name)))
+            .chain(
+                snapshot
+                    .nodes
+                    .iter()
+                    .filter(move |node| {
+                        node.is_ndarray_source()
+                            && node.identity.is_some()
+                            && configured.is_none_or(|source| {
+                                node.name != source.node_name
+                                    || node.media_name != source.media_name
+                            })
+                    })
+                    .map(|node| {
+                        (
+                            Some(node),
+                            if node.media_name.is_empty() {
+                                node.name.clone()
+                            } else {
+                                format!("{} · {}", node.name, node.media_name)
+                            },
+                        )
+                    }),
+            )
+    }
+
+    pub fn selectable_sources<'a>(
+        &'a self,
+        snapshot: &'a ClientSnapshot,
+    ) -> impl Iterator<Item = (Option<&'a NodeSnapshot>, String)> {
+        Self::source_choices(
+            self.presentation()
+                .runtime
+                .is_none()
+                .then_some(&self.spec.source),
+            snapshot,
         )
     }
 
     pub fn select_source(&mut self, node: Option<&NodeSnapshot>, snapshot: &ClientSnapshot) {
-        if self.spec.is_spectrum() {
+        if self.spec.is_spectrum() || (self.presentation().runtime.is_some() && node.is_none()) {
             return;
         }
         self.panel.select_source(
@@ -243,6 +281,14 @@ impl ChartSettings<'_> {
             return Err("Enter units up to 160 bytes");
         }
         self.panel.presentation.units = Some(units.to_owned());
+        Ok(())
+    }
+
+    pub fn set_persistence(&mut self, value: u8) -> Result<(), &'static str> {
+        if !self.is_xy() || value > 100 {
+            return Err("Enter X–Y persistence from 0 to 100%");
+        }
+        self.panel.presentation.persistence = value;
         Ok(())
     }
 

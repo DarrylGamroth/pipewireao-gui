@@ -318,3 +318,68 @@ capture after another 46 s still distinguished the latest motion.
 The workspace rerun, private registry, engineering fixtures and module
 smoke tests covered 85,039 of 94,394 lines (90.09%). LLVM again reported
 one profile mismatch. Formatting, Clippy and the shared WASM check passed.
+
+## Independent runtime charts and persistence, 2026-12-15
+
+The clean `codex/runtime-charts` worktree at
+`~/.codex/worktrees/runtime-charts/pipewireao-gui-public` started from
+`03f364afc62645aa94d4786726ec3a032867ee9f`. The clients use the same
+source selection, bounded history, presentation validation and fade
+calculation. The default remains 30%. The tests exercise both endpoints,
+invalid percentages, alternate sources, stale and ambiguous choices,
+layout restore, removal and observation release.
+
+With Classic running on CPU, a private TUI state directory and a separate
+read-only loopback bridge on port 18851 kept these checks independent of
+the existing browser on 8081. Both clients created time-series and X–Y
+plots from `wfs-summary`. The TUI restored an X–Y chart saved at 78%,
+plotted Mean valid flux and removed the time series. Chromium restored an
+X–Y chart saved at 80% and collected fresh frames. The final browser
+build showed one Charts group and saved `mean_x_slope` and `mean_y_slope`
+with both axes in detector pixels. The test bridge logged intermittent
+sample acknowledgement timeouts under headless rendering. These checks
+verify user interaction and data flow, with no claim of continuous
+delivery or hardware performance.
+
+Formatting, workspace Clippy, browser dependency checks, the shared WASM
+check and the release browser build passed. The native suite included
+1,210 shared client tests, 135 desktop tests and 144 TUI tests. The private
+bridge stalled-readback test missed the expected busy response once and
+passed on both subsequent runs. After clearing earlier build artifacts
+and profiles, the workspace tests, private registry, engineering fixtures
+and module smoke tests covered 85,446 of 94,829 lines (90.11%). The diff
+covered 455 of 483 instrumented lines (94.20%). LLVM reported one function
+with mismatched profile data. The separate Julia live coverage fixture
+was outside this run.
+
+## Workspace visibility checkboxes, 2026-12-15
+
+The same `codex/runtime-charts` worktree and base revision above included
+the uncommitted chart changes. Native tests checked the visibility action,
+independent selection and removal, and alignment across nested groups at
+200 and 360 points. Chromium on a separate loopback fixture verified
+pointer and Space toggles, accessible checked states, saving a hidden copy,
+reloading and removing it. The Arrange and accessibility reviews passed.
+
+Formatting, Clippy, the shared WASM check, browser review build, native
+workspace tests, private registry and engineering fixtures and two module
+load/unload cycles passed. Native coverage was 85,442 of 94,828 lines
+(90.10%) and 465 of 493 changed lines (94.32%) across the combined work.
+All 23 changed lines measured in `workspace_navigation.rs` ran. LLVM
+again reported one function with mismatched profile data.
+
+## Runtime chart merge review, 2026-12-15
+
+Review of the changes above found that the TUI reserved only chart IDs
+when assigning a new chart ID. A regression with a configured detector
+named `runtime-chart-1` reproduced that collision. The TUI now checks
+all configured view IDs on creation and restore. The same test passed
+with the new chart assigned `runtime-chart-2` and the conflicting saved
+chart skipped on reload.
+
+Formatting, workspace Clippy, the shared WASM check and workspace tests
+passed including 1,210 shared client, 135 desktop and 145 TUI tests.
+The private registry, both engineering fixtures and two private module
+load/unload cycles passed. Native line coverage was 85,453 of 94,836
+(90.11%) and 471 of 499 changed lines (94.39%). LLVM reported the same
+single mismatched function warning as the prior run.

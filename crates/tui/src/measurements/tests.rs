@@ -117,6 +117,92 @@ fn type_setting(measurements: &mut Measurements, snapshot: &ClientSnapshot, valu
 }
 
 #[test]
+fn runtime_chart_reserves_configured_non_chart_ids() {
+    let document = parse_and_validate(
+        r#"
+schema_version: 11
+view:
+  - id: runtime-chart-1
+    kind: ndarray
+    title: Detector
+    source: { node_name: camera, media_name: pixels }
+"#,
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    let (model, _) = model_with_sources([("slopes", "measurements")]);
+    let snapshot = model.snapshot();
+    let (source, _) = ChartSource::choices(snapshot).pop().unwrap();
+    let mut plots = Measurements::new(Some(&document));
+    let i = plots
+        .create_chart(ChartKind::Time, source, snapshot)
+        .unwrap();
+    assert_eq!(plots.chart(i).id(), "runtime-chart-2");
+
+    // A saved chart can predate a new instrument binding with the same ID.
+    let display = plots.chart(i).saved_charts();
+    let mut fresh = Measurements::new(Some(&document));
+    fresh.restore_views(
+        &[
+            ("runtime-chart-1".into(), display.clone()),
+            ("runtime-chart-2".into(), display),
+        ]
+        .into(),
+    );
+    assert_eq!(fresh.panel_count(), 1);
+    assert_eq!(fresh.chart(0).id(), "runtime-chart-2");
+}
+
+#[test]
+fn runtime_xy_chart_edits_persistence_restores_and_releases_the_last_observation() {
+    let (model, _) = model_with_sources([("slopes", "measurements")]);
+    let snapshot = model.snapshot();
+    let mut plots = Measurements::default();
+    let (source, _) = ChartSource::choices(snapshot).pop().unwrap();
+    let i = plots.create_chart(ChartKind::Xy, source, snapshot).unwrap();
+    assert!(plots.removable(i));
+    assert!(!plots.can_add_view(i));
+    plots.select(i);
+    choose_setting(&mut plots, snapshot, "Persistence");
+    type_setting(&mut plots, snapshot, "101");
+    assert!(plots.settings.as_ref().unwrap().entering_text());
+    choose_setting(&mut plots, snapshot, "Persistence");
+    type_setting(&mut plots, snapshot, "64");
+    let saved = [(
+        plots.chart(i).id().to_owned(),
+        plots.chart(i).saved_charts(),
+    )]
+    .into();
+    let mut fresh = Measurements::default();
+    fresh.restore_views(&saved);
+    assert_eq!(fresh.panel_count(), 1);
+    assert_eq!(
+        fresh
+            .chart_mut(0)
+            .chart_settings()
+            .unwrap()
+            .presentation()
+            .persistence,
+        64
+    );
+    assert!(
+        plots
+            .observe(snapshot, vec![i])
+            .iter()
+            .any(|intent| matches!(intent, ClientIntent::RequestObservation { .. }))
+    );
+    assert_eq!(plots.remove_view(i).unwrap().instance, 0);
+    assert!(!plots.selected_is_open());
+    assert!(
+        plots
+            .observe(snapshot, vec![])
+            .iter()
+            .any(|intent| matches!(intent, ClientIntent::StopObservation { .. }))
+    );
+    assert!(plots.observe(snapshot, vec![]).is_empty());
+}
+
+#[test]
 fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
     let mut measurements = measurements();
     measurements.select(1);

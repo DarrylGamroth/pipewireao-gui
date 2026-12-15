@@ -39,9 +39,9 @@ pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessio
 pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
-    ChartSetting, ChartSettings, MeasurementAxes, MeasurementPlot, SpectrumPlot, SpectrumSettings,
-    TimeSeriesPresentation, TrailBand, channel_color, measurement_grid, measurement_tick_label,
-    series_color, spectrum_tick,
+    ChartKind, ChartSetting, ChartSettings, ChartSource, MeasurementAxes, MeasurementPlot,
+    SpectrumPlot, SpectrumSettings, TimeSeriesPresentation, TrailBand, channel_color,
+    measurement_grid, measurement_tick_label, series_color, spectrum_tick,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{
@@ -547,7 +547,9 @@ impl ViewPanel {
             ViewState::DeformableMirror { spec, .. } => &spec.title,
             ViewState::ComponentStatus(spec) => &spec.title,
             ViewState::NodeProperties { spec, .. } => &spec.title,
-            ViewState::TimeSeries { spec, .. } => &spec.title,
+            ViewState::TimeSeries { spec, panel } => {
+                panel.runtime_title.as_deref().unwrap_or(&spec.title)
+            }
         }
     }
 

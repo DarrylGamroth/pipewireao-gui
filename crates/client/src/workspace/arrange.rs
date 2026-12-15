@@ -109,7 +109,7 @@ impl crate::operator_view::LayoutPreset {
     }
 }
 
-/// Display copies are numbered densely, starting at one. Removing one
+/// Instance zero removes a runtime chart. Display copies start at one. Removing one
 /// shifts later copies of the same source in every layout and dock.
 pub struct RemovedView {
     pub id: String,
@@ -118,6 +118,9 @@ pub struct RemovedView {
 
 impl RemovedView {
     pub fn retain_tab(&self, tab: &mut PanelTab) -> bool {
+        if self.instance == 0 {
+            return !matches!(tab,PanelTab::View(id) if *id==self.id);
+        }
         if let PanelTab::Instance(id, index) = tab
             && *id == self.id
         {
@@ -143,8 +146,9 @@ impl RemovedView {
             };
             let before =
                 matches!(&*tab, PanelTab::Instance(id, i) if *id == self.id && *i >= self.instance);
-            changed |= before;
-            self.retain_tab(tab)
+            let keep = self.retain_tab(tab);
+            changed |= before || !keep;
+            keep
         });
         changed
     }

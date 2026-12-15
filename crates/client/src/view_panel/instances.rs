@@ -165,7 +165,10 @@ impl ViewPanel {
     }
 
     pub fn can_add_view(&self, role: ViewRole) -> bool {
-        if self.copies.len() + 1 >= MAX_PANELS || role == ViewRole::ShapeControl {
+        if self.is_runtime_chart()
+            || self.copies.len() + 1 >= MAX_PANELS
+            || role == ViewRole::ShapeControl
+        {
             return false;
         }
         if matches!(role, ViewRole::Values(_)) && !self.has_dm_panels() {

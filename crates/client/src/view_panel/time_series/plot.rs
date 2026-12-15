@@ -314,7 +314,7 @@ impl TimeSeriesPanel {
                 plot.add(Trajectory {
                     base: egui_plot::PlotItemBase::new("Trajectory".into()),
                     points,
-                    bands: trail_bands(&self.history, start),
+                    bands: trail_bands(&self.history, start, self.presentation.persistence),
                 });
             });
     }

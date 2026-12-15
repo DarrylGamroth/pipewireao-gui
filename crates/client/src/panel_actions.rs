@@ -5,6 +5,8 @@
 pub enum Icon {
     /// Arrange workspace panels.
     Arrange,
+    /// Plot a live ndarray source independently of configured views.
+    Chart,
     /// Create an independent display of the selected source.
     Add,
     /// Remove a linked display from the workspace.
@@ -17,8 +19,6 @@ pub enum Icon {
     Help,
     /// A panel is shown.
     Visible,
-    /// A panel is hidden.
-    Hidden,
     /// Return a panel to the workspace.
     Dock,
     /// Move a panel into a detached window.
@@ -69,6 +69,13 @@ fn paint(
     let line = |from, to| painter.line_segment([from, to], stroke);
 
     match icon {
+        Icon::Chart => {
+            line(point(3., 3.), point(3., 21.));
+            line(point(3., 21.), point(22., 21.));
+            line(point(6., 16.), point(11., 9.));
+            line(point(11., 9.), point(15., 13.));
+            line(point(15., 13.), point(22., 4.));
+        }
         Icon::Arrange => {
             for x in [3.0, 14.0] {
                 for y in [3.0, 14.0] {
@@ -127,7 +134,7 @@ fn paint(
             ));
             painter.circle_filled(point(12.0, 17.0), 1.0, stroke.color);
         }
-        Icon::Visible | Icon::Hidden => {
+        Icon::Visible => {
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                 [
                     point(2.5, 12.0),
@@ -151,9 +158,6 @@ fn paint(
                 stroke,
             ));
             painter.circle_stroke(center, 3.0 * scale, stroke);
-            if icon == Icon::Hidden {
-                line(point(4.0, 4.0), point(20.0, 20.0));
-            }
         }
         Icon::Dock | Icon::Undock => {
             painter.rect_stroke(

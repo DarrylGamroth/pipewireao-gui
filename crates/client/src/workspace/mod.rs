@@ -711,7 +711,7 @@ pub fn default_workspace(views: &[ViewPanel]) -> TileWorkspace {
 
 /// Restore compatible display preferences independently of panel geometry.
 pub fn restore_workspace(
-    views: &mut [ViewPanel],
+    views: &mut Vec<ViewPanel>,
     fits: &mut crate::fits_inspection::FitsInspectionPanel,
     workspace: Option<&WorkspaceState>,
 ) -> (Duration, bool, SettingsLayout) {
@@ -722,11 +722,20 @@ pub fn restore_workspace(
             SettingsLayout::default(),
         );
     };
+    for (id, presentation) in &workspace.view_presentations {
+        if let ViewPresentation::TimeSeries { display, .. } = presentation
+            && let Some(chart) = ViewPanel::restore_runtime_chart(id, display)
+            && !views.iter().any(|view| view.id() == id)
+        {
+            views.push(chart);
+        }
+    }
     for view in views {
-        if workspace
-            .view_kinds
-            .get(view.id())
-            .is_some_and(|kind| kind == view.kind())
+        if !view.is_runtime_chart()
+            && workspace
+                .view_kinds
+                .get(view.id())
+                .is_some_and(|kind| kind == view.kind())
             && let Some(presentation) = workspace.view_presentations.get(view.id())
             && view.restore_presentation(presentation)
             && let Some(copies) = workspace.copies.get(view.id())
@@ -762,6 +771,9 @@ pub fn restore_tiles(
 ) {
     // The browser can restore presentation state after constructing the tile registry.
     for view in views {
+        if view.is_runtime_chart() {
+            tiles.register(PanelTab::View(view.id().into()));
+        }
         for index in 1..=view.copy_count() {
             tiles.register(instance_tab(view.id(), index));
         }
@@ -786,6 +798,16 @@ pub fn replace_view_panels(current: &mut Vec<ViewPanel>, mut next: Vec<ViewPanel
     for view in &mut next {
         if let Some(old) = previous.get(view.id()) {
             view.restore_from(old);
+        }
+    }
+    // Rebuild local charts without carrying samples or a live binding across
+    // configuration reloads. Authored IDs always take precedence.
+    for view in current.iter().filter(|v| v.is_runtime_chart()) {
+        if !next.iter().any(|v| v.id() == view.id())
+            && let Some(ViewPresentation::TimeSeries { display, .. }) = view.presentation()
+            && let Some(chart) = ViewPanel::restore_runtime_chart(view.id(), &display)
+        {
+            next.push(chart);
         }
     }
     *current = next;

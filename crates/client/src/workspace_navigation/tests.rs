@@ -35,7 +35,7 @@ fn groups() -> Vec<Group<u32>> {
 }
 
 #[test]
-fn visibility_button_requests_only_a_visibility_change() {
+fn visibility_checkbox_requests_only_a_visibility_change() {
     let context = egui::Context::default();
     let mut navigation = Navigation::default();
     navigation.select(8);
@@ -188,7 +188,7 @@ fn panel_labels_share_a_left_edge_regardless_of_selection_or_width() {
 }
 
 #[test]
-fn visibility_icons_share_a_column_across_nested_groups_and_long_titles() {
+fn visibility_checkboxes_share_a_column_across_nested_groups_and_long_titles() {
     for width in [200.0, 360.0] {
         let panel = |id, label: &str| Panel {
             id,
@@ -235,6 +235,7 @@ fn visibility_icons_share_a_column_across_nested_groups_and_long_titles() {
             },
         ];
         let context = egui::Context::default();
+        context.enable_accesskit();
         let mut navigation = Navigation::default();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -251,23 +252,22 @@ fn visibility_icons_share_a_column_across_nested_groups_and_long_titles() {
                 navigation.show(ui, &groups);
             });
         }
-        let eyes: Vec<_> = output
-            .shapes
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let boxes: Vec<_> = tree
+            .nodes
             .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::CubicBezier(eye) => Some(eye.points[0].x.min(eye.points[3].x)),
-                _ => None,
-            })
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::CheckBox)
+            .map(|(_, node)| node.bounds().unwrap())
             .collect();
-        assert_eq!(eyes.len(), 10, "each visibility icon has two eye curves");
-        assert!(
-            eyes.iter().all(|x| (*x - eyes[0]).abs() < 0.5),
-            "all tree depths must share one visibility column at width {width}: {eyes:?}"
-        );
-        assert!(
-            eyes[0] + 19.0 <= width,
-            "visibility icons must stay within the sidebar"
-        );
+        assert_eq!(boxes.len(), 5);
+        for rect in &boxes {
+            assert!(
+                (rect.x0 - boxes[0].x0).abs() < 0.5,
+                "misaligned at {width}: {boxes:?}"
+            );
+            assert!(rect.width() >= 24. && rect.height() >= 24., "{rect:?}");
+            assert!(rect.x1 <= f64::from(width), "checkbox outside the sidebar");
+        }
         assert!(
             text_position(&output, "Demanded").x > text_position(&output, "Session").x,
             "nested labels retain their indentation"

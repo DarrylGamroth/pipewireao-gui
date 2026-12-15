@@ -5,6 +5,8 @@ use std::{borrow::Cow, collections::VecDeque, time::Duration};
 use web_time::Instant;
 
 mod channels;
+mod runtime;
+pub use runtime::{ChartKind, ChartSource};
 mod controls;
 pub use controls::{ChartSetting, ChartSettings};
 mod input;
@@ -24,6 +26,10 @@ pub fn channel_color(index: usize) -> egui::Color32 {
         0.85,
         1.,
     ))
+}
+
+fn default_persistence() -> u8 {
+    30
 }
 
 const TIME_WINDOW_RANGE: std::ops::RangeInclusive<f64> = 0.001..=86400.0;
@@ -53,6 +59,8 @@ use super::{
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeSeriesPresentation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime: Option<ChartKind>,
     /// Local display preferences for an owner-published frequency spectrum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectrum: Option<SpectrumSettings>,
@@ -60,6 +68,9 @@ pub struct TimeSeriesPresentation {
     pub selected_channels: Vec<bool>,
     /// Maximum width of the trailing visible interval in source seconds.
     pub time_window_seconds: f64,
+    /// Intensity of the oldest X–Y stroke as a percentage of the newest.
+    #[serde(default = "default_persistence")]
+    pub persistence: u8,
     /// Keep collecting bounded history while this chart is an inactive open tab.
     #[serde(default)]
     pub background_history: bool,
@@ -143,6 +154,7 @@ pub struct MeasurementPlot<'a> {
     pub axes: MeasurementAxes<'a>,
     pub time_bounds: [f64; 2],
     history: &'a VecDeque<Measurement>,
+    persistence: u8,
 }
 
 /// A contiguous run of X–Y segments. Adjacent runs share one endpoint.
@@ -153,12 +165,13 @@ pub struct TrailBand {
 
 // Age is measured on the source clock, so pausing also freezes the trail.
 // Group similar intensities to bound the number of paths and terminal layers.
-fn trail_bands(history: &VecDeque<Measurement>, start: f64) -> Vec<TrailBand> {
+fn trail_bands(history: &VecDeque<Measurement>, start: f64, persistence: u8) -> Vec<TrailBand> {
     let first = history.partition_point(|p| p.elapsed_seconds < start);
     let Some(latest) = history.back() else {
         return vec![];
     };
     let span = latest.elapsed_seconds - start;
+    let floor = f32::from(persistence) / 100.;
     let mut bands: Vec<TrailBand> = Vec::new();
     for (index, sample) in history.range(first..).enumerate().skip(1) {
         let fraction = if span > 0. {
@@ -168,7 +181,7 @@ fn trail_bands(history: &VecDeque<Measurement>, start: f64) -> Vec<TrailBand> {
         };
         // Keep the whole cloud visible, reserving the brightest shades for recent motion.
         let level = (fraction.powi(2) * 15.).round() as f32 / 15.;
-        let strength = 0.30 + 0.70 * level;
+        let strength = floor + (1. - floor) * level;
         if let Some(last) = bands.last_mut()
             && last.strength == strength
         {
@@ -186,7 +199,7 @@ fn trail_bands(history: &VecDeque<Measurement>, start: f64) -> Vec<TrailBand> {
 impl MeasurementPlot<'_> {
     /// Indices into points(), ordered oldest to newest for overpainting.
     pub fn trail_bands(&self) -> Vec<TrailBand> {
-        trail_bands(self.history, self.time_bounds[0])
+        trail_bands(self.history, self.time_bounds[0], self.persistence)
     }
 
     pub fn points(&self) -> impl ExactSizeIterator<Item = (f64, &[f64])> + DoubleEndedIterator {
@@ -236,6 +249,7 @@ pub(super) struct TimeSeriesPanel {
     last_indicator_received: Option<Instant>,
     origin: Option<(u64, i64)>,
     error: Option<String>,
+    pub(super) runtime_title: Option<String>,
     presentation: TimeSeriesPresentation,
     paused: bool,
     awaiting_resume: bool,
@@ -450,6 +464,7 @@ impl TimeSeriesPanel {
             axes,
             time_bounds,
             history: &self.history,
+            persistence: self.presentation.persistence,
         })
     }
 
@@ -465,10 +480,13 @@ impl TimeSeriesPanel {
             last_indicator_received: None,
             origin: None,
             error: None,
+            runtime_title: None,
             presentation: TimeSeriesPresentation {
+                runtime: None,
                 spectrum: spec.is_spectrum().then(SpectrumSettings::default),
                 selected_channels: vec![true; spec.channel_count()],
                 time_window_seconds: 10.0,
+                persistence: default_persistence(),
                 background_history: false,
                 selected_source: None,
                 channels: None,
@@ -794,7 +812,12 @@ impl TimeSeriesPanel {
         saved: &TimeSeriesPresentation,
         spec: &TimeSeriesView,
     ) -> bool {
-        if saved.spectrum.is_some() != spec.is_spectrum()
+        if saved.runtime != self.presentation.runtime
+            || (saved.runtime.is_some()
+                && (saved.selected_source.is_none()
+                    || (saved.channels.is_none() && saved.channel_names.is_none())))
+            || saved.persistence > 100
+            || saved.spectrum.is_some() != spec.is_spectrum()
             || saved.spectrum.is_some_and(|s| {
                 !s.valid()
                     || saved.selected_source.is_some()
@@ -1040,12 +1063,12 @@ impl TimeSeriesPanel {
                                     .default_open(true)
                                     .show(ui, |ui| self.channel_settings(ui, spec));
                             }
-                            Section::new("History").keywords("Time window Pause history Retained frames Clear Background history")
+                            Section::new("History").keywords("Time window Persistence Pause history Retained frames Clear Background history")
                                 .default_open(true)
                                 .show(ui, |ui| {
                                     let mut settings = ChartSettings { panel: self, spec };
                                     show_settings_grid(ui, ("series-history", &spec.id), |ui| {
-                                        for field in ChartSetting::HISTORY {
+                                        for field in ChartSetting::history(settings.is_xy()) {
                                             match field {
                                                 ChartSetting::TimeWindow => {
                                                     ui.label(field.label());
@@ -1053,6 +1076,16 @@ impl TimeSeriesPanel {
                                                     if ui.add(egui::DragValue::new(&mut seconds)
                                                         .range(TIME_WINDOW_RANGE).speed(0.1)).changed() {
                                                         let _ = settings.set_time_window(seconds);
+                                                    }
+                                                    ui.end_row();
+                                                }
+                                                ChartSetting::Persistence => {
+                                                    let mut value = settings.presentation().persistence;
+                                                    let label = ui.label(field.label());
+                                                    if ui.add(egui::Slider::new(&mut value, 0..=100))
+                                                        .labelled_by(label.id)
+                                                        .on_hover_text(ChartSetting::PERSISTENCE_HELP).changed() {
+                                                        let _ = settings.set_persistence(value);
                                                     }
                                                     ui.end_row();
                                                 }

@@ -99,9 +99,8 @@ def run(args):
         )
         page.wait_for_timeout(500)
 
-        # The host's read-only paint evidence exposes rendered text bounds, not
-        # geometry for icon-only eye buttons. Keep eye hide/show in the native
-        # egui_kittest workflow instead of guessing coordinates in this canvas.
+        # Workspace checkboxes are exercised through the accessibility tree
+        # in accessibility_review.py and arrange_layout_case.py.
         search(page, "deformable")
         click(page, "Demanded", side="tree")
         page.screenshot(path=str(output / "dm-demanded-display.png"))
@@ -124,7 +123,7 @@ def run(args):
     results = {
         "checks": checks,
         "deferred": [
-            "Detachment, Dock/Undock and workspace eye hide/show are covered by native accessible-widget tests; "
+            "Detachment and Dock/Undock are covered by native accessible-widget tests; "
             "the browser paint hook does not expose vector-icon geometry."
         ],
         "browser_errors": errors,

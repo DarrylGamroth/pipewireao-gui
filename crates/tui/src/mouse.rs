@@ -59,6 +59,7 @@ pub struct MouseTargets {
     pub workspace_search: Rect,
     pub workspace_arrange: Rect,
     pub workspace_add: Rect,
+    pub workspace_chart: Rect,
     pub workspace_save: Rect,
     pub wfs_maps: Vec<(Rect, Option<u32>)>,
     pub event_log: Rect,
@@ -131,6 +132,12 @@ impl MouseTargets {
         if app.shortcut_help.is_some() {
             return false;
         }
+        if let Some(picker) = &mut app.measurements.picker {
+            if let Some(key) = picker.mouse(position, step) {
+                app.key(key);
+            }
+            return true;
+        }
         if app.workspace.arrangement.editing() {
             let Some(picker) = &mut app.workspace.arrangement.picker else {
                 return false;
@@ -165,6 +172,10 @@ impl MouseTargets {
             return true;
         }
         if self.workspace.contains(position) {
+            if step.is_none() && self.workspace_chart.contains(position) {
+                app.measurements.begin_chart(app.graph.snapshot());
+                return true;
+            }
             if step.is_none() && self.workspace_add.contains(position) {
                 app.add_view();
                 return true;
