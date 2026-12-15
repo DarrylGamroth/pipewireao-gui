@@ -85,6 +85,8 @@ pub struct Workspace {
     opened: Vec<Panel>,
     pins: Vec<Panel>,
     retained_tiles: Vec<Panel>,
+    // Presentation only. Never rewrite the arrangement, pins or open panels.
+    pub maximized: bool,
     pub arrangement: crate::arrange::Arrangement,
 }
 
@@ -103,6 +105,7 @@ impl Default for Workspace {
             opened: Vec::new(),
             pins: Vec::new(),
             retained_tiles: Vec::new(),
+            maximized: false,
             arrangement: crate::arrange::Arrangement::default(),
         }
     }
@@ -149,7 +152,7 @@ impl Workspace {
     }
 
     pub fn visible(&self) -> bool {
-        self.shown && (!self.compact || self.focused)
+        self.shown && (self.focused || (!self.compact && !self.maximized))
     }
 
     pub fn shown(&self) -> bool {
@@ -648,6 +651,7 @@ fn arranged_panels(app: &App) -> Option<Vec<Panel>> {
 }
 
 pub fn reconcile_arrangement(app: &mut App) {
+    app.workspace.maximized = false;
     let Some(panels) = arranged_panels(app) else {
         return;
     };
@@ -730,6 +734,7 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
 }
 
 pub fn apply(app: &mut App, action: Action<Panel>) {
+    app.workspace.maximized = false;
     let (panel, visible) = match action {
         Action::Reveal(panel) | Action::SetVisibility(panel, true) => (panel, true),
         Action::SetVisibility(panel, false) => (panel, false),

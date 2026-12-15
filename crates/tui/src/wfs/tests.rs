@@ -234,13 +234,13 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
             );
         })
         .unwrap();
-    let map = mouse.wfs_maps[0];
+    let (map, zoom) = mouse.wfs_maps[0];
     assert_eq!([map.width, map.height], [2, 1]);
     assert_eq!(
         plotted.buffer[(map.x, map.y)].fg,
         ratatui::style::Color::Rgb(255, 255, 0)
     );
-    wfs.select_from_map(map, Position::new(map.x + 1, map.y));
+    wfs.select_from_map(map, Position::new(map.x + 1, map.y), zoom);
     assert_eq!(wfs.sensors[wfs.selected()].rows.selected(), Some(0));
     let readout = render(&mut wfs, model.snapshot());
     assert!(!readout.contains("Geometry only"));
@@ -445,39 +445,15 @@ fn two_visible_sensors_observe_independently_and_keep_their_selection() {
     assert_eq!(wfs.sensors[1].rows.selected(), Some(2));
 }
 
-#[test]
-fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
-    let mut wfs = Wfs::default();
-    wfs.configure(Some(&views()));
-    let detector = wfs.panel_index(&PanelTab::View("shwfs".into())).unwrap();
-    wfs.select_sensor(detector);
-    let flux = wfs.add_view().unwrap();
-    wfs.select_sensor(flux);
-    let slopes = wfs.add_view().unwrap();
-    assert_eq!(wfs.sensors[slopes].display, WfsDisplay::Slopes);
-    wfs.select_sensor(detector);
-    let (mut model, [image, vectors, light, flags]) = model_with_sources([
+fn detector_fixture() -> (ClientModel, Vec<NdArrayFrameSnapshot>) {
+    let (model, [image, vectors, light, flags]) = model_with_sources([
         ("detector", "pixels"),
         ("slopes", "slopes"),
         ("flux", "flux"),
         ("validity", "validity"),
     ]);
-    let manage = |wfs: &mut Wfs, model: &mut ClientModel, visible| {
-        let mut requests = Vec::new();
-        for intent in wfs.observe(model.snapshot(), visible) {
-            for request in model.reduce_intent(intent) {
-                model.adapter_submission_succeeded(&request);
-                requests.push(request);
-            }
-        }
-        requests
-    };
-    assert_eq!(
-        manage(&mut wfs, &mut model, vec![flux, detector, slopes]).len(),
-        4
-    );
     let floats = |v: &[f32]| v.iter().flat_map(|n| n.to_le_bytes()).collect();
-    let mut frames = vec![
+    let frames = vec![
         frame(
             image,
             "raw-u16",
@@ -507,11 +483,218 @@ fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
             vec![0, 1],
         ),
     ];
-    let group = |frames| AdapterEvent::NdArrayObservationGroup {
-        generation: image.connection_generation,
+    (model, frames)
+}
+
+fn group(frames: Vec<NdArrayFrameSnapshot>) -> AdapterEvent {
+    AdapterEvent::NdArrayObservationGroup {
+        generation: frames[0].source.connection_generation,
         view_id: "shwfs".into(),
         frames,
+    }
+}
+
+#[test]
+fn detector_uses_full_frame_levels_and_zooms_into_the_selected_pixels() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let (mut model, frames) = detector_fixture();
+    assert_eq!(observe(&mut wfs, &mut model, true).len(), 4);
+    model.reduce_event(group(frames));
+    let mut terminal = Terminal::new(TestBackend::new(100, 34)).unwrap();
+    let mut draw = |wfs: &mut Wfs| {
+        let mut mouse = MouseTargets::default();
+        let buffer = terminal
+            .draw(|frame| {
+                wfs.draw_panel(
+                    frame,
+                    frame.area(),
+                    wfs.selected(),
+                    model.snapshot(),
+                    &mut mouse,
+                    Default::default(),
+                );
+            })
+            .unwrap()
+            .buffer
+            .clone();
+        (buffer, mouse.wfs_maps[0])
     };
+    let (first, (area, zoom)) = draw(&mut wfs);
+    assert_eq!(zoom, Some(1));
+    // Data range is 1..=16. The upper left corner is not selected.
+    assert_eq!(first[(area.x, area.y)].fg, Color::Rgb(0, 0, 0));
+    assert_eq!(
+        first[(area.right() + 1, area.y)].fg,
+        Color::Rgb(255, 255, 255)
+    );
+    wfs.sensors[0].detector.settings.colormap = Some(ScalarColormap::Viridis);
+    wfs.zoom(KeyCode::Char('='));
+    let (second, (area, zoom)) = draw(&mut wfs);
+    assert_eq!(zoom, Some(2));
+    assert_eq!(
+        second[(area.right() + 1, area.y)].fg,
+        Color::Rgb(253, 231, 37)
+    );
+    assert_eq!(
+        second[(area.right() + 1, area.bottom() - 1)].bg,
+        Color::Rgb(68, 1, 84)
+    );
+    let pixel = (area.x + 2, area.y + 1);
+    let viridis = |level| {
+        let [r, g, b] = ScalarColormap::Viridis.rgb(level);
+        Color::Rgb(r, g, b)
+    };
+    // Raw value 3 in the top-right lenslet and 9 in the bottom-left.
+    assert_eq!(second[pixel].fg, viridis(34));
+    assert_eq!(second[(area.x, area.y)].fg, Color::Rgb(255, 255, 0));
+    wfs.move_row(true);
+    let (third, _) = draw(&mut wfs);
+    assert_eq!(third[pixel].fg, viridis(136));
+    wfs.select_from_map(area, Position::new(pixel.0, pixel.1), zoom);
+    assert_eq!(wfs.sensors[0].selected(), 1);
+    wfs.zoom(KeyCode::Char('-'));
+    assert_eq!(draw(&mut wfs).1.1, Some(1));
+    wfs.zoom(KeyCode::Char('='));
+    wfs.zoom(KeyCode::Char('0'));
+    assert_eq!(draw(&mut wfs).1.1, Some(1));
+    let small = {
+        let (mut tiny, mut mouse) = (
+            Terminal::new(TestBackend::new(27, 33)).unwrap(),
+            MouseTargets::default(),
+        );
+        let cells = tiny
+            .draw(|frame| {
+                wfs.draw_panel(
+                    frame,
+                    frame.area(),
+                    0,
+                    model.snapshot(),
+                    &mut mouse,
+                    Default::default(),
+                )
+            })
+            .unwrap()
+            .buffer;
+        cells
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(small.contains("1 ████████ 16"));
+    wfs.sensors[0].detector.settings.scale = Scale::Power;
+    assert_eq!(draw(&mut wfs).0[pixel].fg, viridis(0));
+    wfs.sensors[0].detector.edit(Field::White, "11").unwrap();
+    let (fourth, _) = draw(&mut wfs);
+    assert_eq!(fourth[(area.right() - 2, area.y + 1)].fg, viridis(140));
+    assert!(observe(&mut wfs, &mut model, true).is_empty());
+}
+
+#[test]
+fn detector_choices_filter_validate_and_restore_per_view() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let copy = wfs.add_view().unwrap();
+    wfs.toggle_settings();
+    let choose = |wfs: &mut Wfs, field: &str, value: &str| {
+        for key in [KeyCode::Char('/')]
+            .into_iter()
+            .chain(std::iter::repeat_n(KeyCode::Backspace, 24))
+            .chain(field.chars().map(KeyCode::Char))
+            .chain([KeyCode::Enter, KeyCode::Enter])
+            .chain(value.chars().map(KeyCode::Char))
+            .chain([KeyCode::Enter])
+        {
+            assert!(wfs.settings_key(key));
+        }
+    };
+    choose(&mut wfs, "Colormap", "vir");
+    assert_eq!(*wfs.sensors[0].detector.palette(), ScalarColormap::Viridis);
+    choose(&mut wfs, "Percentile", "97");
+    assert_eq!(wfs.sensors[0].detector.settings.percentile, 97.);
+    choose(&mut wfs, "Percentile", "101");
+    assert!(wfs.settings_input().is_some());
+    wfs.settings_key(KeyCode::Esc);
+    assert_eq!(wfs.sensors[0].detector.settings.percentile, 97.);
+    choose(&mut wfs, "Colour scale", "log");
+    let detector = &mut wfs.sensors[0].detector;
+    assert_eq!(detector.settings.scale, Scale::Log);
+    detector.settings.levels = Some(pipewireao_gui::array_display::DisplayLevels {
+        black: 1.,
+        white: 10.,
+    });
+    assert!(detector.edit(Field::Black, "0").is_err());
+    assert!(detector.edit(Field::White, "NaN").is_err());
+    detector.edit(Field::Black, "0.5").unwrap();
+    choose(&mut wfs, "Colour scale", "asinh");
+    let detector = &mut wfs.sensors[0].detector;
+    assert!(detector.settings.levels.is_none());
+    assert!(detector.edit(Field::Threshold, "-1").is_err());
+    detector.edit(Field::Threshold, "1").unwrap();
+    detector.edit(Field::Threshold, "auto").unwrap();
+    assert!(detector.settings.linear_threshold.is_none());
+    choose(&mut wfs, "Colour scale", "power");
+    let detector = &mut wfs.sensors[0].detector;
+    assert!(detector.edit(Field::Exponent, "0").is_err());
+    choose(&mut wfs, "Exponent", "2");
+    assert_eq!(wfs.sensors[0].detector.settings.power_exponent, 2.);
+    choose(&mut wfs, "Reset levels", "");
+    assert!(wfs.sensors[0].detector.settings.levels.is_none());
+    assert_eq!(wfs.sensors[copy].detector.settings, Default::default());
+    let saved = wfs.saved_views();
+    let json = serde_json::to_string(&saved).unwrap();
+    let mut restored = Wfs::default();
+    restored.configure(Some(&views()));
+    restored.restore_views(&serde_json::from_str(&json).unwrap());
+    assert_eq!(restored.saved_views(), saved);
+    let legacy: WfsViewSettings = serde_json::from_str(r#"{"compact":true}"#).unwrap();
+    assert_eq!(legacy.detector, Default::default());
+    let mut catalog = ColormapCatalog::default();
+    catalog
+        .append_yaml(
+            "schema_version: 1\ncolormap: [{id: local, name: Local, colors: [[1,2,3], [4,5,6]]}]",
+        )
+        .unwrap();
+    let mut custom = saved;
+    custom.get_mut("shwfs").unwrap()[0].detector.colormap = catalog.resolve("local");
+    restored.catalog = Arc::new(catalog);
+    restored
+        .restore_views(&serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap());
+    assert_eq!(restored.sensors[0].detector.palette().rgb(255), [4, 5, 6]);
+    restored.configure(Some(&views()));
+    assert_eq!(
+        *restored.sensors[0].detector.palette(),
+        ScalarColormap::Grayscale
+    );
+}
+
+#[test]
+fn wfs_detector_flux_slopes_and_table_follow_one_selection_and_subscription() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let detector = wfs.panel_index(&PanelTab::View("shwfs".into())).unwrap();
+    wfs.select_sensor(detector);
+    let flux = wfs.add_view().unwrap();
+    wfs.select_sensor(flux);
+    let slopes = wfs.add_view().unwrap();
+    assert_eq!(wfs.sensors[slopes].display, WfsDisplay::Slopes);
+    wfs.select_sensor(detector);
+    let (mut model, mut frames) = detector_fixture();
+    let manage = |wfs: &mut Wfs, model: &mut ClientModel, visible| {
+        let mut requests = Vec::new();
+        for intent in wfs.observe(model.snapshot(), visible) {
+            for request in model.reduce_intent(intent) {
+                model.adapter_submission_succeeded(&request);
+                requests.push(request);
+            }
+        }
+        requests
+    };
+    assert_eq!(
+        manage(&mut wfs, &mut model, vec![flux, detector, slopes]).len(),
+        4
+    );
     model.reduce_event(group(frames.clone()));
     let sensor = &wfs.sensors[detector];
     let pixels = sensor

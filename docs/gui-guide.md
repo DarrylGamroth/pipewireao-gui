@@ -36,6 +36,12 @@ and the focused panel's open Settings. Use the arrow keys to move within a
 pane, Home or End to jump to either end of a list, and Enter to activate the
 selection.
 
+Press `z` or click **Maximize** to give the active panel the full work area.
+Press `z` again, click **Restore**, or press Esc in the panel to return to
+the grid. Pins and the saved layout stay intact. Use `s` to bring up Settings
+while maximized. Only the displayed panel is visible for observation purposes,
+so enable background history on charts that should keep collecting.
+
 The **Workspace** shows the configured panels with their authored groups.
 Press `h` or click **Workspace** to show or hide it. Press `F2` to move
 directly between Workspace and the panel. Use `/` to search panel
@@ -129,7 +135,19 @@ For a Shack–Hartmann sensor with native products, start on **Detector** and
 press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
 (`s`), open **Display** to choose a mode. You can also choose
 **Add view** here.
-**Detector** shows peak-binned pixels in greyscale. **Flux** colours the
+**Detector** keeps the brightest pixel in each bin, with two colour samples
+per terminal cell. In **Settings**, use **Colormap** to choose a palette and
+**Colour scale** to choose Linear, Log, Symmetric log, ASINH or Power.
+Adjust **Percentile** to set both limits from the whole image, or edit
+**Black** and **White** in detector units. **Reset levels** measures the
+limits again. Each view keeps its own colour settings.
+
+Use `=` and `-` to zoom in and out around the selected subaperture, or `0`
+to fit the whole detector. You can also click **Zoom +**, **Zoom -** or
+**Fit**. Changing the selected subaperture moves the zoomed region without
+rescaling its colours. The zoom is temporary. Use `+` to add a view.
+
+**Flux** colours the
 subapertures by flux. **Slopes** shows the direction of each slope with an
 arrow. Read its X and Y components above the map. Red marks invalid
 subapertures on the product maps and yellow marks the selection.

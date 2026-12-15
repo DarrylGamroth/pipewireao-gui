@@ -2,6 +2,13 @@
 
 use crate::operator_view::{ColormapCatalog, ScalarColormap};
 
+impl ScalarColormap {
+    pub fn rgb(&self, level: u8) -> [u8; 3] {
+        let [r, g, b, _] = sample(level, self).to_array();
+        [r, g, b]
+    }
+}
+
 pub(crate) fn sample(level: u8, colormap: &ScalarColormap) -> egui::Color32 {
     match colormap {
         ScalarColormap::Grayscale => egui::Color32::from_gray(level),

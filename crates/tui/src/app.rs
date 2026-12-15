@@ -252,6 +252,13 @@ impl App {
         self.page = page;
     }
 
+    pub fn toggle_maximize(&mut self) {
+        if self.workspace.maximized || focused_panel(self).is_some() {
+            self.workspace.maximized = !self.workspace.maximized;
+            self.focus_content();
+        }
+    }
+
     pub fn toggle_panel_pin(&mut self) {
         if let Some(panel) = focused_panel(self) {
             self.workspace.toggle_pin(panel);
@@ -1609,6 +1616,18 @@ impl App {
             },
             None => {}
         }
+        if self.edit.is_none()
+            && !self.workspace.searching()
+            && !self.editing_settings()
+            && ((key == KeyCode::Char('z') && plain_press)
+                || (key == KeyCode::Esc
+                    && self.workspace.maximized
+                    && !self.workspace.focused
+                    && !self.settings_focused()))
+        {
+            self.toggle_maximize();
+            return false;
+        }
         if self.workspace.focused && !self.workspace.searching() && key == KeyCode::Char('A') {
             crate::arrange::begin(self);
             return false;
@@ -1791,6 +1810,11 @@ impl App {
             {
                 self.measurements
                     .move_selection(matches!(key, KeyCode::Right | KeyCode::Down));
+            }
+            KeyCode::Char('=' | '-' | '0')
+                if self.page == Page::Wfs && self.wfs.showing_detector() =>
+            {
+                self.wfs.zoom(key)
             }
             KeyCode::Left | KeyCode::Right if self.page == Page::Wfs => {
                 self.wfs.move_sensor(key == KeyCode::Right);

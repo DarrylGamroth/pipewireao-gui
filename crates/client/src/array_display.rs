@@ -21,6 +21,7 @@ use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
 pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, Viewport};
 pub(crate) use render::format_level;
+pub use render::{DEFAULT_SCALE_PERCENTILE, SCALE_PERCENTILE_RANGE};
 
 pub(crate) struct AdditionalScale<'a> {
     pub automatic_levels: Option<DisplayLevels>,
@@ -94,11 +95,8 @@ fn colorbar_drag(
 }
 
 use render::*;
-pub use scale::Scale;
-use scale::{
-    Normalization, POWER_EXPONENT_RANGE, automatic_threshold, default_power_exponent,
-    valid_power_exponent,
-};
+pub use scale::{Normalization, POWER_EXPONENT_RANGE, Scale, default_power_exponent};
+use scale::{automatic_threshold, valid_power_exponent};
 
 use crate::operator_view::ScalarColormap;
 use crate::settings_search::Section;
@@ -126,6 +124,23 @@ pub(crate) struct DisplayedImage {
     pub(crate) response: egui::Response,
     pub(crate) viewport: Viewport,
     pub(crate) dimensions: [u32; 2],
+}
+
+impl DisplayLevels {
+    pub(crate) fn automatic(frame: &dyn ScalarFrame, scale: Scale, percentile: f64) -> Self {
+        let (mut black, white) = scale_range(frame, percentile);
+        if scale == Scale::Log && white > 0.0 && black <= 0.0 {
+            let count = frame.validate().expect("validated scalar frame");
+            if let Some(positive) = (0..count)
+                .map(|index| frame.value(index))
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .min_by(f64::total_cmp)
+            {
+                black = positive.min(white * 0.1).max(f64::MIN_POSITIVE);
+            }
+        }
+        Self { black, white }
+    }
 }
 
 pub(crate) struct ArrayDisplay {
@@ -1103,17 +1118,8 @@ impl ArrayDisplay {
     }
 
     fn reset_levels(&mut self, frame: &dyn ScalarFrame) {
-        (self.black, self.white) = scale_range(frame, self.scale_percentile);
-        if self.scale == Scale::Log && self.white > 0.0 && self.black <= 0.0 {
-            let count = frame.validate().expect("validated scalar frame");
-            if let Some(positive) = (0..count)
-                .map(|index| frame.value(index))
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .min_by(f64::total_cmp)
-            {
-                self.black = positive.min(self.white * 0.1).max(f64::MIN_POSITIVE);
-            }
-        }
+        let levels = DisplayLevels::automatic(frame, self.scale, self.scale_percentile);
+        (self.black, self.white) = (levels.black, levels.white);
         self.levels_initialized = true;
         self.colorbar_drag_start = None;
     }

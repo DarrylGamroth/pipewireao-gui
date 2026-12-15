@@ -1,7 +1,11 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
+    array_display::Scale,
     client::{ClientIntent, ClientSnapshot},
-    operator_view::{OperatorViewDocument, OperatorViewSpec, OverlaySpec, SourceBinding},
+    operator_view::{
+        ColormapCatalog, OperatorViewDocument, OperatorViewSpec, OverlaySpec, ScalarColormap,
+        SourceBinding,
+    },
     view_panel::{DATA_UNAVAILABLE, WfsReadout, WfsSamples, pupil_color, pupil_flux_percentages},
     workspace::{
         PanelTab, WfsDisplay,
@@ -17,7 +21,7 @@ use ratatui::{
     text::Line,
     widgets::{Paragraph, Row, Table, TableState},
 };
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use crate::{
     mouse::{List as MouseList, MouseTargets},
@@ -25,7 +29,9 @@ use crate::{
     settings::{Action, Row as Setting, Section, Settings},
     view::{MapScale, PanelStyle},
 };
+mod detector;
 mod map;
+use detector::Detector;
 
 #[derive(Clone)]
 struct Sensor {
@@ -38,6 +44,7 @@ struct Sensor {
     kind: &'static str,
     readout: Option<Rc<WfsReadout>>,
     scale: MapScale,
+    detector: Detector,
     rows: TableState,
     show_table: bool,
 }
@@ -48,6 +55,14 @@ enum Field {
     AddView,
     View,
     Scale,
+    Stretch,
+    Colormap,
+    Percentile,
+    Threshold,
+    Exponent,
+    Black,
+    White,
+    ResetLevels,
     Selection,
     ReadOnly(&'static str),
 }
@@ -56,6 +71,8 @@ enum Choice {
     Display(WfsDisplay),
     Table(bool),
     Scale(MapScale),
+    Stretch(Scale),
+    Colormap(ScalarColormap),
 }
 
 #[derive(Default)]
@@ -66,6 +83,7 @@ pub struct Wfs {
     selected: usize,
     observing: Vec<usize>,
     detectors: Vec<usize>,
+    catalog: Arc<ColormapCatalog>,
     settings: Option<Settings<&'static str, Field, (), Choice>>,
 }
 
@@ -75,6 +93,7 @@ impl Wfs {
         let mut previous = std::mem::take(&mut self.sensors);
         let selected = previous.get(self.selected).map(Sensor::tab);
 
+        self.catalog = document.map(|d| d.colormaps().clone()).unwrap_or_default();
         self.sensors = document
             .map(|document| {
                 document
@@ -86,23 +105,40 @@ impl Wfs {
                             .iter()
                             .find(|overlay| Some(overlay.id()) == view.overlay())?;
                         let products = wfs_products(Some(overlay));
-                        if products.is_none() && !matches!(overlay, OverlaySpec::PyramidWavefrontSensor(spec) if spec.native_flux.is_some()) {
+                        if products.is_none()
+                            && !matches!(overlay, OverlaySpec::PyramidWavefrontSensor(spec)
+                                if spec.native_flux.is_some())
+                        {
                             return None;
                         }
-                        let (title, source, kind) = match view {
-                            OperatorViewSpec::NdArray(spec) => {
-                                (&spec.title, &spec.source, "ndarray")
-                            }
-                            OperatorViewSpec::VideoSource(spec) => {
-                                (&spec.title, &spec.source, "video_source")
-                            }
+                        let (title, source, kind, palette) = match view {
+                            OperatorViewSpec::NdArray(spec) => (
+                                &spec.title,
+                                &spec.source,
+                                "ndarray",
+                                spec.egui.as_ref().map(|defaults| defaults.colormap.clone()),
+                            ),
+                            OperatorViewSpec::VideoSource(spec) => (
+                                &spec.title,
+                                &spec.source,
+                                "video_source",
+                                spec.egui.as_ref().map(|defaults| defaults.colormap.clone()),
+                            ),
                             _ => return None,
                         };
-                        let readout = WfsReadout::new(overlay).map(Rc::new);
                         Some(Sensor {
-                            id:view.id().to_owned(), instance:0, display:WfsDisplay::Detector, shwfs:products.is_some(),
-                            title:title.clone(), source:source.clone(), kind, readout,
-                            scale:MapScale::default(), rows:TableState::default(), show_table:false,
+                            id: view.id().to_owned(),
+                            instance: 0,
+                            display: WfsDisplay::Detector,
+                            shwfs: products.is_some(),
+                            title: title.clone(),
+                            source: source.clone(),
+                            kind,
+                            readout: WfsReadout::new(overlay).map(Rc::new),
+                            detector: Detector::new(palette.unwrap_or(ScalarColormap::Grayscale)),
+                            scale: MapScale::default(),
+                            rows: TableState::default(),
+                            show_table: false,
                         })
                     })
                     .collect()
@@ -142,6 +178,7 @@ impl Wfs {
                     display: s.display,
                     table: s.show_table,
                     compact: matches!(s.scale, MapScale::Compact),
+                    detector: s.detector.settings.clone(),
                 });
         }
         saved
@@ -169,6 +206,7 @@ impl Wfs {
                     self.sensors.len() - 1
                 };
                 let s = &mut self.sensors[index];
+                s.detector.restore(&view.detector, &self.catalog);
                 s.display = view.display;
                 s.show_table = view.table;
                 s.scale = if view.compact {
@@ -254,6 +292,29 @@ impl Wfs {
         self.has_map() && !self.sensors[self.selected].show_table
     }
 
+    pub fn showing_detector(&self) -> bool {
+        self.showing_map() && self.sensors[self.selected].display == WfsDisplay::Detector
+    }
+
+    pub fn zoom(&mut self, key: KeyCode) {
+        if !self.showing_detector() {
+            return;
+        }
+        let layout = self.shack_hartmann_layout().unwrap();
+        let [height, width] = layout.detector_shape;
+        let [rows, columns] = layout.subaperture_shape;
+        let limit = (height / rows).min(width / columns).max(1);
+        let zoom = &mut self.sensors[self.selected].detector.zoom;
+        *zoom = match key {
+            KeyCode::Char('=') => zoom.saturating_mul(2).min(limit),
+            KeyCode::Char('-') => zoom
+                .saturating_sub(1)
+                .checked_ilog2()
+                .map_or(1, |power| 1 << power),
+            _ => 1,
+        };
+    }
+
     pub fn toggle_view(&mut self) {
         if self.has_map() {
             let sensor = &mut self.sensors[self.selected];
@@ -301,6 +362,13 @@ impl Wfs {
                         Choice::Display(mode) => sensor.display = mode,
                         Choice::Table(table) => sensor.show_table = table,
                         Choice::Scale(scale) => sensor.scale = scale,
+                        Choice::Stretch(scale) => {
+                            if sensor.detector.settings.scale != scale {
+                                sensor.detector.settings.scale = scale;
+                                sensor.detector.reset_levels();
+                            }
+                        }
+                        Choice::Colormap(map) => sensor.detector.settings.colormap = Some(map),
                     }
                     self.changed = true;
                 }
@@ -335,9 +403,47 @@ impl Wfs {
                             .choices()
                             .map(|(scale, label, current)| (Choice::Scale(scale), label, current)),
                     ),
-                    Field::Selection => settings.begin_edit(row, ()),
+                    Field::Stretch => {
+                        let current = self.sensors[self.selected].detector.settings.scale;
+                        settings.begin_choices(
+                            row,
+                            Scale::ALL.map(|mode| {
+                                (Choice::Stretch(mode), mode.label().into(), mode == current)
+                            }),
+                        );
+                    }
+                    Field::Colormap => {
+                        let current = self.sensors[self.selected].detector.palette();
+                        settings.begin_choices(
+                            row,
+                            self.catalog.choices().map(|map| {
+                                let selected = current.id() == map.id();
+                                let name = map.name().to_owned();
+                                (Choice::Colormap(map), name, selected)
+                            }),
+                        );
+                    }
+                    Field::ResetLevels => {
+                        self.sensors[self.selected].detector.reset_levels();
+                        self.changed = true;
+                    }
+                    Field::Selection
+                    | Field::Threshold
+                    | Field::Exponent
+                    | Field::Percentile
+                    | Field::Black
+                    | Field::White => settings.begin_edit(row, ()),
                     _ => {}
                 },
+                Some(Action::Apply(edit)) if edit.field != Field::Selection => {
+                    match self.sensors[self.selected]
+                        .detector
+                        .edit(edit.field, edit.text.text())
+                    {
+                        Ok(()) => self.changed = true,
+                        Err(message) => settings.reject(edit, message),
+                    }
+                }
                 Some(Action::Apply(edit)) => {
                     let count = self.sensors[self.selected]
                         .readout
@@ -404,20 +510,26 @@ impl Wfs {
         if let Some(units) = readout.slope_units() {
             metadata.push(read_only("Slope units", units.to_owned()));
         }
-        vec![
+        let mut sections = vec![
             Section::new(
                 "Source",
                 "Source",
                 vec![read_only("Detector", sensor.source.node_name.clone())],
             ),
             Section::new("Display", "Display", display),
+        ];
+        if sensor.shwfs && sensor.display == WfsDisplay::Detector {
+            sections.extend(sensor.detector.sections());
+        }
+        sections.extend([
             Section::new("Metadata", "Metadata", metadata),
             Section::new(
                 "Details",
                 "Details",
                 vec![read_only("View ID", sensor.id.clone())],
             ),
-        ]
+        ]);
+        sections
     }
 
     fn shack_hartmann_layout(
@@ -430,13 +542,14 @@ impl Wfs {
             .shack_hartmann_layout()
     }
 
-    pub fn select_from_map(&mut self, area: Rect, position: Position) {
+    pub fn select_from_map(&mut self, area: Rect, position: Position, zoom: Option<u32>) {
         if let Some(layout) = self.shack_hartmann_layout()
             && let Some(index) = map::hit(
                 layout,
                 area,
                 position,
                 Some(self.sensors[self.selected].selected()),
+                zoom,
             )
         {
             self.select_row(index);
@@ -612,7 +725,7 @@ impl Wfs {
                     readout,
                     layout,
                     product: sensor.display,
-                    detector,
+                    detector: detector.map(|pixels| sensor.detector.prepare(pixels)),
                     samples: samples.as_ref().and_then(|samples| match samples {
                         WfsSamples::Subapertures(rows) => Some(rows.as_slice()),
                         WfsSamples::Pupils(_) => None,
@@ -620,7 +733,9 @@ impl Wfs {
                     scale: sensor.scale,
                 },
             );
-            mouse.wfs_maps.push(map);
+            mouse
+                .wfs_maps
+                .push((map, detector.map(|_| sensor.detector.zoom)));
             return;
         }
         let unit_rows = if readout.slope_units().is_some() {

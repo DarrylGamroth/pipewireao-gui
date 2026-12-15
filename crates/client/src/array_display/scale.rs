@@ -14,7 +14,7 @@ pub enum Scale {
 }
 
 impl Scale {
-    pub(super) const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5] = [
         Self::Linear,
         Self::Log,
         Self::SymmetricLog,
@@ -22,7 +22,7 @@ impl Scale {
         Self::Power,
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Linear => "Linear",
             Self::Log => "Log",
@@ -33,9 +33,9 @@ impl Scale {
     }
 }
 
-pub(super) const POWER_EXPONENT_RANGE: std::ops::RangeInclusive<f64> = 0.1..=10.0;
+pub const POWER_EXPONENT_RANGE: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 
-pub(super) fn default_power_exponent() -> f64 {
+pub fn default_power_exponent() -> f64 {
     0.5
 }
 
@@ -54,7 +54,7 @@ pub(super) fn automatic_threshold(black: f64, white: f64) -> f64 {
 /// Base-10 symmetric log with Matplotlib's default linscale = 1.
 /// Dividing the transform by linthresh leaves normalized colours unchanged.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Normalization {
+pub struct Normalization {
     scale: Scale,
     threshold: f64,
     log_threshold: f64,
@@ -67,7 +67,7 @@ pub(super) struct Normalization {
 }
 
 impl Normalization {
-    pub(super) fn new(
+    pub fn new(
         scale: Scale,
         black: f64,
         white: f64,
@@ -150,6 +150,18 @@ impl Normalization {
                         .exp()
             }
         }
+    }
+
+    pub fn labels(self) -> (String, String) {
+        (
+            super::format_level(self.black),
+            super::format_level(self.white),
+        )
+    }
+
+    /// Quantize after the stretch, identically for texture and terminal pixels.
+    pub fn level(self, value: f64) -> u8 {
+        (self.fraction(value) * 255.0).round() as u8
     }
 
     pub(super) fn fraction(self, value: f64) -> f64 {

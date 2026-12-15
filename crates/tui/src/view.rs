@@ -41,6 +41,12 @@ pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
 }
 
 fn panel_grid(area: Rect, app: &App) -> (Vec<Panel>, usize, usize) {
+    if app.workspace.maximized
+        && !area.is_empty()
+        && let Some(panel) = focused_panel(app)
+    {
+        return (vec![panel], 1, 1);
+    }
     let columns = usize::from((area.width / MIN_PANEL_COLUMNS).max(1));
     let rows = usize::from((area.height / MIN_PANEL_ROWS).max(1));
     let slots = if area.is_empty() { 0 } else { columns * rows };
@@ -88,7 +94,7 @@ fn panel_rows(area: Rect, panels: usize, max_columns: usize, max_rows: usize) ->
 }
 
 fn data_regions(area: Rect, app: &App) -> [Rect; 2] {
-    if !app.settings_open() {
+    if !app.settings_open() || (app.workspace.maximized && !app.settings_focused()) {
         return [area, Rect::default()];
     }
     if app.page == Page::Mirrors {
@@ -226,7 +232,7 @@ impl PanelStyle {
 fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {
     let [content, sidebar] = data_regions(area, app);
     let (panels, max_columns, max_rows) = panel_grid(content, app);
-    if app.settings_open() {
+    if !sidebar.is_empty() {
         let focused = app.settings_focused();
         mouse.settings = match app.page {
             Page::Sessions => app.draw_session_settings(frame, sidebar),
@@ -579,10 +585,25 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
     let add = pin_hint
         .filter(|_| app.can_add_view())
         .map(|_| ("+", "Add view"));
+    let zoom = pin_hint
+        .filter(|_| app.page == Page::Wfs && app.wfs.showing_detector() && !app.settings_focused());
+    let maximize = pin_hint.map(|_| {
+        (
+            "z",
+            if app.workspace.maximized {
+                "Restore"
+            } else {
+                "Maximize"
+            },
+        )
+    });
     pin_hint
         .into_iter()
         .chain(add)
+        .chain(zoom.map(|_| ("=/-", "Zoom")))
+        .chain(zoom.map(|_| ("0", "Fit")))
         .chain(hints.iter().copied())
+        .chain(maximize)
         .collect()
 }
 
@@ -721,12 +742,25 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
     if area.is_empty() {
         return;
     }
+    let detector = app.page == Page::Wfs && app.wfs.showing_detector();
     for (label, button, active, visible) in [
         (
             "[Workspace]",
             Button::Workspace,
             app.workspace.visible(),
             true,
+        ),
+        (
+            if app.workspace.maximized {
+                "[Restore]"
+            } else {
+                "[Maximize]"
+            },
+            Button::Maximize,
+            app.workspace.maximized,
+            (app.workspace.maximized || focused_panel(app).is_some())
+                && app.edit.is_none()
+                && !app.editing_settings(),
         ),
         (
             if focused_panel(app).is_some_and(|panel| app.workspace.pinned(panel)) {
@@ -754,6 +788,24 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             Button::ToggleWfsView,
             false,
             app.page == Page::Wfs && app.wfs.has_map(),
+        ),
+        (
+            "[Zoom +]",
+            Button::Zoom(crossterm::event::KeyCode::Char('=')),
+            false,
+            detector,
+        ),
+        (
+            "[Zoom -]",
+            Button::Zoom(crossterm::event::KeyCode::Char('-')),
+            false,
+            detector,
+        ),
+        (
+            "[Fit]",
+            Button::Zoom(crossterm::event::KeyCode::Char('0')),
+            false,
+            detector,
         ),
         (
             "[Attach]",

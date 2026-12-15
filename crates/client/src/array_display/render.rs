@@ -3,8 +3,8 @@ use egui;
 use super::{QueryRegion, ScalarFrame, Viewport, scale::Normalization};
 use crate::operator_view::ScalarColormap;
 
-pub(super) const DEFAULT_SCALE_PERCENTILE: f64 = 99.99;
-pub(super) const SCALE_PERCENTILE_RANGE: std::ops::RangeInclusive<f64> = 50.01..=100.0;
+pub const DEFAULT_SCALE_PERCENTILE: f64 = 99.99;
+pub const SCALE_PERCENTILE_RANGE: std::ops::RangeInclusive<f64> = 50.01..=100.0;
 
 pub(super) fn display_canvas_size(ui: &egui::Ui, readout_height: Option<f32>) -> egui::Vec2 {
     let available = ui.available_size_before_wrap();
@@ -211,8 +211,7 @@ pub(super) fn scalar_image(
     let pixels = (0..count)
         .map(|index| {
             let value = frame.value(index);
-            let level =
-                normalization.map_or(0, |scale| (scale.fraction(value) * 255.0).round() as u8);
+            let level = normalization.map_or(0, |scale| scale.level(value));
             palette[usize::from(level)]
         })
         .collect();

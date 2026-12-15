@@ -1,7 +1,8 @@
+use super::detector::Raster;
 use crate::view::MapScale;
 use pipewireao_gui::{
     operator_view::NativeShackHartmannLayout,
-    view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsDetector, WfsReadout},
+    view_panel::{ShackHartmannFluxScale, SubapertureMeasurement, WfsReadout},
     workspace::WfsDisplay,
 };
 use ratatui::{
@@ -24,7 +25,7 @@ pub(super) struct Display<'a> {
     pub readout: &'a WfsReadout,
     pub layout: &'a NativeShackHartmannLayout,
     pub samples: Option<&'a [SubapertureMeasurement]>,
-    pub detector: Option<WfsDetector<'a>>,
+    pub detector: Option<Raster<'a>>,
     pub product: WfsDisplay,
     pub scale: MapScale,
 }
@@ -53,32 +54,56 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
     let flux_range = samples
         .filter(|_| product == WfsDisplay::Flux)
         .and_then(flux_range);
-    let labels = flux_range
-        .filter(|[low, high]| low < high)
-        .map(|[low, high]| (flux_label(low), flux_label(high)));
+    let levels = detector.as_ref().and_then(|r| r.normalization);
+    let labels = levels.map(|n| n.labels()).or_else(|| {
+        flux_range
+            .filter(|[low, high]| low < high)
+            .map(|[low, high]| (flux_label(low), flux_label(high)))
+    });
+    let gradient = |fraction: f64| match &detector {
+        Some(r) => rgb(r.palette.rgb((fraction * 255.0).round() as u8)),
+        None => flux_color(fraction),
+    };
     // Reserve a fixed width so changing flux values cannot change map scale.
-    let colorbar = if product == WfsDisplay::Flux {
+    let colorbar = if product == WfsDisplay::Flux || detector.is_some() {
         crate::view::side_colorbar_width(FLUX_LABEL_WIDTH as u16)
     } else {
         0
     };
-    let mut map = fit_map(map_area, layout, scale, colorbar);
+    let mut map = if detector.is_some() && scale == MapScale::Fit {
+        fit_detector(map_area, layout, colorbar)
+    } else {
+        fit_map(map_area, layout, scale, colorbar)
+    };
     if slopes && !map.is_empty() && map.height < ideal_rows {
         map.height = ideal_rows.min(map_area.height);
         map.y = map_area.y + (map_area.height - map.height) / 2;
     }
     let side_colorbar = labels.as_ref().is_some_and(|(low, high)| {
         crate::view::side_colorbar(frame, map_area, &mut map, low, high, |from_top| {
-            flux_color(1.0 - f64::from(from_top))
+            gradient(1.0 - f64::from(from_top))
         })
     });
     if !layout.subaperture_origins.is_empty() {
         let values = samples.and_then(|rows| rows.get(selected));
         let mut details_text = crate::view::readout_rows(readout.compact(values), 0);
-        if !side_colorbar && let Some([low, high]) = flux_range {
-            details_text.push(flux_legend(low, high));
+        if !side_colorbar && let Some((low, high)) = &labels {
+            let mut spans = vec![Span::raw(format!("{} ", low.trim()))];
+            spans.extend((0..8).map(|i| Span::raw("█").fg(gradient(f64::from(i) / 7.0))));
+            spans.push(Span::raw(format!(" {}", high.trim())));
+            details_text.push(Line::from(spans));
+        } else if let Some([low, high]) = flux_range
+            && low == high
+        {
+            details_text.push(Line::from(vec![
+                Span::raw("█ ").fg(flux_color(0.5)),
+                Span::raw(format!("{low:.1}")),
+            ]));
+        } else if detector.is_some() && levels.is_none() {
+            details_text.push(Line::raw("No positive display range"));
+        } else {
+            details_text.push(Line::default());
         }
-        details_text.push(Line::default());
         if let Some(units) = readout.slope_units() {
             let (units, reference) = units.split_once(';').unwrap_or((units, ""));
             details_text.push(Line::from(format!("Slopes ({})", units.trim())));
@@ -88,6 +113,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
         }
         details_text.push(Line::from(format!("Flux ({})", readout.flux_units())));
         let mut key = vec![Span::raw("■ Selected").fg(SELECTED)];
+        if let Some(image) = &detector
+            && image.zoom > 1
+        {
+            key.push(Span::raw(format!("  Zoom {}×", image.zoom)));
+        }
         if samples.is_some() && product != WfsDisplay::Detector {
             key.push(Span::raw("  ■ Invalid").fg(INVALID));
         }
@@ -160,56 +190,122 @@ fn draw_slopes(
     }
 }
 
+fn rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::Rgb(r, g, b)
+}
+
+/// Detector pixels are sampled directly, so Fit need not round down to
+/// whole lenslet multiples as the subaperture maps do.
+fn fit_detector(area: Rect, layout: &NativeShackHartmannLayout, bar: u16) -> Rect {
+    if area.is_empty() {
+        return Rect::default();
+    }
+    let aspect = 2.0 * f64::from(layout.detector_shape[1]) / f64::from(layout.detector_shape[0]);
+    // Keep at least two samples across each lenslet when possible.
+    // A narrow tile can use the horizontal legend instead.
+    let lenslets = layout.detector_shape[1].div_ceil(layout.subaperture_shape[1]);
+    let available =
+        if u32::from(area.width.saturating_sub(bar)) >= lenslets.saturating_mul(2).max(16) {
+            area.width - bar
+        } else {
+            area.width
+        };
+    let width = available
+        .min((f64::from(area.height) * aspect).round() as u16)
+        .max(1);
+    let height = area
+        .height
+        .min((f64::from(width) / aspect).round() as u16)
+        .max(1);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+// Rendering and mouse hit testing share the same bounded detector rectangle.
+fn viewport(
+    layout: &NativeShackHartmannLayout,
+    selected: Option<usize>,
+    zoom: u32,
+) -> [[u32; 2]; 2] {
+    let mut extent = layout.detector_shape;
+    let mut start = [0; 2];
+    if zoom > 1
+        && let Some(origin) = selected.and_then(|i| layout.subaperture_origins.get(i))
+    {
+        for axis in 0..2 {
+            let aperture = layout.subaperture_shape[axis];
+            extent[axis] = extent[axis].div_ceil(zoom).max(aperture);
+            start[axis] = origin[axis]
+                .saturating_sub((extent[axis] - aperture) / 2)
+                .min(layout.detector_shape[axis] - extent[axis]);
+        }
+    }
+    [start, extent]
+}
+
 fn draw_detector(
     frame: &mut Frame<'_>,
     area: Rect,
     layout: &NativeShackHartmannLayout,
-    image: WfsDetector<'_>,
+    raster: Raster<'_>,
     selected: usize,
 ) {
-    let rows = map_rows(layout);
-    let columns = layout.detector_shape[1];
+    let [[top, left], [rows, columns]] = viewport(layout, Some(selected), raster.zoom);
     let [height, width] = layout.subaperture_shape;
-    let region = layout.subaperture_origins.get(selected);
+    // Project a one-sample outline, even when a detector pixel occupies
+    // many terminal cells. Never flood a zoomed lenslet with marker colour.
+    let span = |offset: u32, size: u32, count: u32, extent: u32| {
+        let edge = |n: u32| (u64::from(n) * u64::from(count)).div_ceil(u64::from(extent)) as usize;
+        let end = edge(offset + size);
+        edge(offset).min(end.saturating_sub(1))..end
+    };
+    let region = layout.subaperture_origins.get(selected).map(|&[y, x]| {
+        (
+            span(x - left, width, u32::from(area.width), columns),
+            span(y - top, height, 2 * u32::from(area.height), rows),
+        )
+    });
     // Peak binning preserves small lenslet spots at terminal resolution.
-    let bins = |extent: u32, count: u32| {
+    let bins = |start: u32, extent: u32, count: u32| {
         (0..count).map(move |i| {
-            let edge = |n: u32| (u64::from(n) * u64::from(extent) / u64::from(count)) as u32;
+            let edge =
+                |n: u32| start + (u64::from(n) * u64::from(extent) / u64::from(count)) as u32;
             edge(i)..edge(i + 1).max(edge(i) + 1)
         })
     };
-    let mut pixels = Vec::with_capacity(usize::from(area.width) * usize::from(area.height) * 2);
-    let mut peak = 0.0_f64;
-    for (j, ys) in bins(rows, u32::from(area.height) * 2).enumerate() {
-        for (i, xs) in bins(columns, u32::from(area.width)).enumerate() {
-            let selected_edge = region.is_some_and(|&[y, x]| {
-                xs.start < x + width
-                    && xs.end > x
-                    && ys.start < y + height
-                    && ys.end > y
-                    && (xs.contains(&x)
-                        || xs.contains(&(x + width - 1))
-                        || ys.contains(&y)
-                        || ys.contains(&(y + height - 1)))
-            });
-            let value = ys
-                .clone()
-                .flat_map(|row| xs.clone().filter_map(move |col| image.value(row, col)))
-                .fold(0.0, f64::max);
-            peak = peak.max(value);
-            pixels.push((i, j, selected_edge, value));
-        }
-    }
     let cells = frame.buffer_mut();
-    for (i, j, selected_edge, value) in pixels {
-        let pos = Position::new(area.x + i as u16, area.y + (j / 2) as u16);
-        let color = if selected_edge {
-            SELECTED
-        } else {
-            let gray = (255.0 * (value / peak.max(f64::MIN_POSITIVE)).sqrt()).round() as u8;
-            Color::Rgb(gray, gray, gray)
-        };
-        crate::view::paint_half(&mut cells[pos], j % 2 == 0, color);
+    let palette: [_; 256] = std::array::from_fn(|i| rgb(raster.palette.rgb(i as u8)));
+    for (j, ys) in bins(top, rows, u32::from(area.height) * 2).enumerate() {
+        for (i, xs) in bins(left, columns, u32::from(area.width)).enumerate() {
+            let selected_edge = region.as_ref().is_some_and(|(across, down)| {
+                across.contains(&i)
+                    && down.contains(&j)
+                    && (i == across.start
+                        || i + 1 == across.end
+                        || j == down.start
+                        || j + 1 == down.end)
+            });
+            let color = if selected_edge {
+                SELECTED
+            } else {
+                let value = ys
+                    .clone()
+                    .flat_map(|row| {
+                        xs.clone()
+                            .filter_map(move |col| raster.image.value(row, col))
+                    })
+                    .fold(0.0, f64::max);
+                palette[raster
+                    .normalization
+                    .map_or(0, |n| usize::from(n.level(value)))]
+            };
+            let pos = Position::new(area.x + i as u16, area.y + (j / 2) as u16);
+            crate::view::paint_half(&mut cells[pos], j % 2 == 0, color);
+        }
     }
 }
 
@@ -292,19 +388,6 @@ fn subaperture_color(
     }
 }
 
-fn flux_legend(low: f64, high: f64) -> Line<'static> {
-    if low == high {
-        return Line::from(vec![
-            Span::raw("█ ").fg(flux_color(0.5)),
-            Span::raw(format!("{low:.1}")),
-        ]);
-    }
-    let mut spans = vec![Span::raw(format!("{low:.1} "))];
-    spans.extend((0..8).map(|index| Span::raw("█").fg(flux_color(f64::from(index) / 7.0))));
-    spans.push(Span::raw(format!(" {high:.1}")));
-    Line::from(spans)
-}
-
 fn draw_flux(
     frame: &mut Frame<'_>,
     map: Rect,
@@ -347,16 +430,21 @@ pub(super) fn hit(
     area: Rect,
     position: Position,
     selected: Option<usize>,
+    zoom: Option<u32>,
 ) -> Option<usize> {
     if !area.contains(position) {
         return None;
     }
-    let rows = f64::from(map_rows(layout));
-    let columns = f64::from(layout.detector_shape[1]);
-    let column = (f64::from(position.x - area.x) + 0.5) * columns / f64::from(area.width);
+    let [[top, left], [rows, columns]] = zoom.map_or(
+        [[0, 0], [map_rows(layout), layout.detector_shape[1]]],
+        |zoom| viewport(layout, selected, zoom),
+    );
+    let column = f64::from(left)
+        + (f64::from(position.x - area.x) + 0.5) * f64::from(columns) / f64::from(area.width);
     let [height, width] = layout.subaperture_shape;
     let at = |offset| {
-        let row = (f64::from(position.y - area.y) + offset) * rows / f64::from(area.height);
+        let row = f64::from(top)
+            + (f64::from(position.y - area.y) + offset) * f64::from(rows) / f64::from(area.height);
         layout.subaperture_origins.iter().position(|&[y, x]| {
             (f64::from(y)..f64::from(y + height)).contains(&row)
                 && (f64::from(x)..f64::from(x + width)).contains(&column)
@@ -459,8 +547,8 @@ mod tests {
         assert_eq!(cells[(2, 0)].fg, SELECTED);
         assert_eq!(cells[(2, 0)].bg, UNAVAILABLE);
         let position = Position::new(0, 0);
-        assert_eq!(hit(&layout, area, position, None), Some(0));
-        assert_eq!(hit(&layout, area, position, Some(0)), Some(1));
+        assert_eq!(hit(&layout, area, position, None, None), Some(0));
+        assert_eq!(hit(&layout, area, position, Some(0), None), Some(1));
     }
 
     #[test]
@@ -475,7 +563,7 @@ mod tests {
         let fitted = fit_map(available, &layout, MapScale::Fit, 10);
         assert_eq!((fitted.width, fitted.height), (32, 16));
         let fitted_bottom_row = Position::new(fitted.x + 1, fitted.y + 14);
-        assert_eq!(hit(&layout, fitted, fitted_bottom_row, None), Some(1));
+        assert_eq!(hit(&layout, fitted, fitted_bottom_row, None, None), Some(1));
         let samples = [Some(2600.0), Some(2700.0)].map(|flux| SubapertureMeasurement {
             flux,
             slope: None,
@@ -506,9 +594,9 @@ mod tests {
         let x = map.right() + 1;
         assert_eq!(cells[(x, map.y)].fg, flux_color(1.0));
         assert_eq!(cells[(x, map.bottom() - 1)].bg, flux_color(0.0));
-        assert_eq!(hit(&layout, map, Position::new(x, map.y), None), None);
+        assert_eq!(hit(&layout, map, Position::new(x, map.y), None, None), None);
         let last_row = Position::new(map.x, map.bottom() - 1);
-        assert_eq!(hit(&layout, map, last_row, None), Some(1));
-        assert_eq!(hit(&layout, map, last_row, Some(1)), Some(1));
+        assert_eq!(hit(&layout, map, last_row, None, None), Some(1));
+        assert_eq!(hit(&layout, map, last_row, Some(1), None), Some(1));
     }
 }

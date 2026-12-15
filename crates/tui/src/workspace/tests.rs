@@ -32,6 +32,68 @@ fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> (Vec<String>, Mo
 }
 
 #[test]
+fn maximize_keeps_the_grid_and_pins_and_uses_the_same_panels_for_polling() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(175, 57)).unwrap();
+    app.key(KeyCode::Char('p'));
+    app.key(KeyCode::Char('w'));
+    app.key(KeyCode::Char('s'));
+    let (_, before) = draw(&mut app, &mut terminal);
+    assert!(before.tiles.len() > 1 && !before.settings.is_empty());
+    app.key(KeyCode::Char('z'));
+    let (rows, zoom) = draw(&mut app, &mut terminal);
+    assert!(rows[4].contains("[Restore]") || rows[5].contains("[Restore]"));
+    assert!(zoom.workspace.is_empty() && zoom.settings.is_empty());
+    assert_eq!(zoom.tiles.len(), 1);
+    assert_eq!(zoom.tiles[0].0, Panel::Wfs(0));
+    assert_eq!(zoom.tiles[0].1.width, 175);
+    assert_eq!(
+        crate::view::displayed_panels(Rect::new(0, 0, 175, 57), &app),
+        [Panel::Wfs(0)]
+    );
+    let (zoom_button, _) = zoom
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::Zoom(KeyCode::Char('='))))
+        .unwrap();
+    assert!(zoom.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: zoom_button.x,
+            row: zoom_button.y,
+            modifiers: KeyModifiers::empty(),
+        }
+    ));
+    app.key(KeyCode::Char('0'));
+    let (button, _) = zoom
+        .buttons
+        .iter()
+        .find(|(_, b)| matches!(b, Button::Maximize))
+        .unwrap();
+    assert!(zoom.handle(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x,
+            row: button.y,
+            modifiers: KeyModifiers::empty(),
+        }
+    ));
+    assert_eq!(draw(&mut app, &mut terminal).1.tiles, before.tiles);
+    assert!(app.workspace.pinned(Panel::Session));
+    assert_eq!(focused_panel(&app), Some(Panel::Wfs(0)));
+    app.key(KeyCode::Char('z'));
+    app.key(KeyCode::Esc);
+    assert!(!app.workspace.maximized);
+    assert!(app.settings_open());
+    app.key(KeyCode::Char('s'));
+    app.key(KeyCode::Char('/'));
+    app.key(KeyCode::Char('z'));
+    assert!(!app.workspace.maximized);
+}
+
+#[test]
 fn hiding_an_arranged_chart_keeps_only_the_other_tiles_even_without_a_sidebar() {
     use pipewireao_gui::workspace::arrange::{Layout, Template};
     for width in [50, 170] {

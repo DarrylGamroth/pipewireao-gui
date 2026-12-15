@@ -360,6 +360,19 @@ impl WfsReadout {
 pub struct WfsDetector<'a>(&'a NdArrayFrameSnapshot);
 
 impl WfsDetector<'_> {
+    pub fn source(self) -> crate::client::NodeIdentity {
+        self.0.source
+    }
+
+    /// Use the same unbinned, validated pixels and percentiles as the GUI.
+    pub fn levels(
+        self,
+        scale: crate::array_display::Scale,
+        percentile: f64,
+    ) -> crate::array_display::DisplayLevels {
+        crate::array_display::DisplayLevels::automatic(self.0, scale, percentile)
+    }
+
     pub fn value(self, row: u32, column: u32) -> Option<f64> {
         let frame = self.0;
         if row >= frame.rows || column >= frame.columns {

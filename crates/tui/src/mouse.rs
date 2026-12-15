@@ -31,8 +31,10 @@ pub enum Button {
     CorrectionRoles,
     Settings,
     PinPanel,
+    Maximize,
     ToggleMeasurement,
     ToggleWfsView,
+    Zoom(KeyCode),
     AddView,
 }
 
@@ -57,7 +59,7 @@ pub struct MouseTargets {
     pub workspace: Rect,
     pub workspace_search: Rect,
     pub workspace_arrange: Rect,
-    pub wfs_maps: Vec<Rect>,
+    pub wfs_maps: Vec<(Rect, Option<u32>)>,
     pub event_log: Rect,
     pub history_details: Rect,
 }
@@ -214,8 +216,10 @@ impl MouseTargets {
                 Button::CorrectionRoles | Button::ToggleWfsView => app.toggle_panel_display(),
                 Button::Settings => app.toggle_settings(),
                 Button::PinPanel => app.toggle_panel_pin(),
+                Button::Maximize => app.toggle_maximize(),
                 Button::ToggleMeasurement => app.toggle_measurement(),
                 Button::AddView => app.add_view(),
+                Button::Zoom(key) => app.wfs.zoom(*key),
             }
             return true;
         }
@@ -263,11 +267,15 @@ impl MouseTargets {
             }
             return true;
         }
-        if let Some(&area) = self.wfs_maps.iter().find(|area| area.contains(position)) {
+        if let Some(&(area, zoom)) = self
+            .wfs_maps
+            .iter()
+            .find(|(area, _)| area.contains(position))
+        {
             if let Some(forward) = step {
                 app.wfs.move_row(forward);
             } else {
-                app.wfs.select_from_map(area, position);
+                app.wfs.select_from_map(area, position, zoom);
             }
             return true;
         }
