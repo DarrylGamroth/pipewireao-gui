@@ -3,7 +3,7 @@ use crate::{
     app::{App, Page},
     settings::Picker,
     text_input::TextInput,
-    workspace::{layout_catalog, reconcile_arrangement},
+    workspace::{Panel, layout_catalog, reconcile_arrangement},
 };
 use crossterm::event::KeyCode;
 use pipewireao_gui::workspace::arrange::{
@@ -142,10 +142,13 @@ impl Arrangement {
         }
         let update = |saved: &mut SavedLayouts| {
             if let Some(removed) = removed {
+                removed.update_panels(&mut saved.pinned);
                 for layout in saved.named.values_mut() {
                     removed.update_layout(layout);
                 }
-                saved.current = self.current.clone();
+                if let Some(layout) = &mut saved.current {
+                    removed.update_layout(layout);
+                }
             }
             saved.wfs_views = views;
             saved.linked_views = linked;
@@ -194,15 +197,22 @@ pub fn restore(app: &mut App, path: Option<PathBuf>) {
     let saved = &app.workspace.arrangement.saved;
     app.wfs.restore_views(&saved.wfs_views);
     app.mirrors.restore_views(&saved.linked_views);
+    app.mirrors.restore_maps(&saved.mirror_maps);
     app.measurements.restore_views(&saved.linked_views);
+    let pinned = saved.pinned.clone();
+    let catalog = layout_catalog(app);
+    for (id, panel, _) in catalog {
+        if pinned.contains(&id) && !app.workspace.pinned(panel) {
+            app.workspace.toggle_pin(panel);
+        }
+    }
     reconcile_arrangement(app);
     if app.target.is_some() {
         app.show_page(Page::Sessions);
     }
 }
 
-pub fn begin(app: &mut App) {
-    let catalog = layout_catalog(app);
+fn current_layout(app: &App, catalog: &[(LayoutPanel, Panel, String)]) -> PanelLayout {
     let mut layout = app
         .workspace
         .arrangement
@@ -221,7 +231,57 @@ pub fn begin(app: &mut App) {
                 .collect(),
         });
     layout.retain_available(|id| catalog.iter().any(|(key, _, _)| key == id));
+    layout
+}
+
+pub fn begin(app: &mut App) {
+    let layout = current_layout(app, &layout_catalog(app));
     app.workspace.arrangement.editor = Some(Arrange::new(layout));
+}
+
+/// Capture presentation only, even when a shape or transaction draft exists.
+pub fn save_workspace(app: &mut App) {
+    let Some(path) = &app.workspace.arrangement.path else {
+        app.status = "Workspace storage is unavailable".into();
+        return;
+    };
+    let catalog = layout_catalog(app);
+    let current = current_layout(app, &catalog);
+    let result = layout_store::update(path, None, |saved| {
+        saved.pinned = catalog
+            .iter()
+            .filter(|(_, panel, _)| app.workspace.pinned(*panel))
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        saved.mirror_maps = catalog
+            .iter()
+            .filter_map(|(id, panel, _)| {
+                let (LayoutPanel::Tab(tab), Panel::Mirror(index)) = (id, panel) else {
+                    return None;
+                };
+                if app.mirrors.is_copy(*index) {
+                    return None;
+                }
+                let map = app.mirrors.display(*index);
+                Some(pipewireao_gui::workspace::arrange::MirrorMap {
+                    tab: tab.clone(),
+                    presentation: map.presentation.clone(),
+                    compact: matches!(map.scale, crate::view::MapScale::Compact),
+                })
+            })
+            .collect();
+        saved.current = Some(current);
+        saved.wfs_views = app.wfs.saved_views();
+        saved.linked_views = app.linked_view_settings();
+        Ok(())
+    });
+    app.status = match result {
+        Ok(saved) => {
+            app.workspace.arrangement.saved = saved;
+            "Workspace saved locally".into()
+        }
+        Err(error) => format!("Workspace save failed: {error}"),
+    };
 }
 
 pub fn key(app: &mut App, key: KeyCode) {

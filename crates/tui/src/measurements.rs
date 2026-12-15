@@ -3,8 +3,8 @@ use pipewireao_gui::{
     client::{ClientIntent, ClientSnapshot},
     operator_view::{OperatorViewDocument, OperatorViewSpec},
     view_panel::{
-        MeasurementAxes, MeasurementPlot, ViewPanel, measurement_grid, measurement_tick_label,
-        pupil_color,
+        MeasurementAxes, MeasurementPlot, ViewPanel, channel_color, measurement_grid,
+        measurement_tick_label, series_color,
     },
     workspace::{
         PanelTab,
@@ -323,14 +323,10 @@ impl Measurements {
     }
 }
 
-const COLOURS: [Color; 6] = [
-    Color::Cyan,
-    Color::Yellow,
-    Color::Green,
-    Color::Magenta,
-    Color::LightBlue,
-    Color::LightRed,
-];
+fn rgb([r, g, b, _]: [u8; 4]) -> Color {
+    Color::Rgb(r, g, b)
+}
+
 fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     let [summary, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
@@ -361,12 +357,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
                 .map(|(index, (channel, _))| {
                     (
                         &*channel.title,
-                        if plot.schema == pipewireao_gui::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1 {
-                            let [r, g, b] = pupil_color(channel.index);
-                            Color::Rgb(r, g, b)
-                        } else {
-                            COLOURS[index % COLOURS.len()]
-                        },
+                        rgb(series_color(plot.schema, index, channel.index).to_array()),
                         plot.points()
                             .map(|(time, values)| (time, values[index]))
                             .collect::<Vec<_>>(),
@@ -395,11 +386,27 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
                 .points()
                 .map(|(_, values)| (values[*x], values[*y]))
                 .collect::<Vec<_>>();
+            let mut trail = plot
+                .trail_bands()
+                .into_iter()
+                .map(|band| {
+                    // Terminals have no alpha. Keep old samples dim but visible.
+                    let colour = channel_color(1).gamma_multiply(band.strength);
+                    (
+                        "Trajectory",
+                        rgb(colour.to_array()),
+                        points[band.samples].to_vec(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if trail.is_empty() {
+                trail.push(("Trajectory", rgb(channel_color(1).to_array()), points));
+            }
             (
                 axis_title(x_title, x_unit.label()),
                 axis_title(y_title, y_unit.label()),
                 [*x_unit, *y_unit],
-                vec![("Trajectory", COLOURS[0], points)],
+                trail,
                 *range,
                 *equal_axes_aspect,
             )
@@ -429,7 +436,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
         Vec::new()
     };
     let latest = matches!(plot.axes, MeasurementAxes::Xy { .. })
-        .then(|| series[0].2.last().copied())
+        .then(|| series.last()?.2.last().copied())
         .flatten();
     let factors = display_units.map(|unit| unit.factor());
     draw_chart(
@@ -442,7 +449,10 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             factors,
             equal_axes_aspect,
             legend,
-            markers: latest.into_iter().map(|p| (p, Color::LightRed)).collect(),
+            markers: latest
+                .into_iter()
+                .map(|p| (p, rgb(channel_color(0).to_array())))
+                .collect(),
             log: [false; 2],
             scatter: false,
         },
@@ -478,7 +488,7 @@ fn draw_spectrum(
         .traces
         .iter_mut()
         .map(|trace| {
-            let colour = COLOURS[trace.index % COLOURS.len()];
+            let colour = rgb(channel_color(trace.index).to_array());
             if let Some(peak) = trace.peak {
                 markers.push((peak, colour));
             }

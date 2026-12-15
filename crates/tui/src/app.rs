@@ -281,25 +281,25 @@ impl App {
         }
     }
 
-    pub fn can_remove_view(&self) -> bool {
-        match self.view_target() {
-            Some(Panel::Chart(i)) => self.measurements.is_copy(i),
-            Some(Panel::Mirror(i)) => self.mirrors.is_copy(i),
-            Some(Panel::Wfs(i)) => self.wfs.is_copy(i),
+    fn is_copy(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Chart(i) => self.measurements.is_copy(i),
+            Panel::Mirror(i) => self.mirrors.is_copy(i),
+            Panel::Wfs(i) => self.wfs.is_copy(i),
             _ => false,
         }
     }
 
-    fn save_views(&mut self, removed: Option<pipewireao_gui::workspace::arrange::RemovedView>) {
+    pub fn linked_view_settings(&self) -> pipewireao_gui::workspace::arrange::LinkedViews {
         let mut linked = self.mirrors.saved_views();
-        for view in self
-            .measurements
-            .views()
-            .iter()
-            .filter(|v| v.copy_count() > 0)
-        {
+        for view in self.measurements.views() {
             linked.insert(view.id().to_owned(), view.saved_charts());
         }
+        linked
+    }
+
+    fn save_views(&mut self, removed: Option<pipewireao_gui::workspace::arrange::RemovedView>) {
+        let linked = self.linked_view_settings();
         self.workspace
             .arrangement
             .save_views(self.wfs.saved_views(), linked, removed);
@@ -334,9 +334,15 @@ impl App {
     }
 
     pub fn remove_view(&mut self) {
-        let Some(panel) = self.view_target().filter(|_| self.can_remove_view()) else {
+        if let Some(panel) = self.view_target() {
+            self.remove_panel_view(panel);
+        }
+    }
+
+    pub fn remove_panel_view(&mut self, panel: Panel) {
+        if !self.is_copy(panel) {
             return;
-        };
+        }
         // Use the usual hide transition to hand focus to another visible panel.
         crate::workspace::apply(
             self,
@@ -1670,8 +1676,13 @@ impl App {
             self.toggle_maximize();
             return false;
         }
-        if self.workspace.focused && !self.workspace.searching() && plain_press {
+        // Some terminals report Shift separately even for an uppercase character.
+        if self.workspace.focused && !self.workspace.searching() && press {
             match key {
+                KeyCode::Char('S') => {
+                    crate::arrange::save_workspace(self);
+                    return false;
+                }
                 KeyCode::Char('A') => {
                     crate::arrange::begin(self);
                     return false;
@@ -1680,7 +1691,7 @@ impl App {
                     self.add_view();
                     return false;
                 }
-                KeyCode::Delete | KeyCode::Char('-') => {
+                KeyCode::Delete | KeyCode::Char('-') if plain_press => {
                     self.remove_view();
                     return false;
                 }

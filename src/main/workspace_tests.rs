@@ -309,3 +309,27 @@ fn removing_a_middle_view_keeps_other_tiles_and_layout_references_together() {
     restored.edit_workspace_view(&original, false);
     assert_eq!(restored.active_settings_target(), Some(copy(3)));
 }
+
+#[test]
+fn workspace_header_save_is_immediate_and_retries_after_missing_storage() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PipeWireAoApp::new(crate::tests::example_config(), None, false);
+    let mut storage = crate::tests::TestStorage::default();
+    let tab = PanelTab::View("calibrated-pixels".into());
+    app.set_panel_visibility(tab.clone(), false);
+    app.update_rate = Duration::from_millis(350);
+    app.navigation.request_save();
+    app.save_if_requested(&ctx, None);
+    assert_eq!(
+        app.navigation.save_error(),
+        Some("Workspace storage is unavailable")
+    );
+    app.navigation.request_save();
+    app.save_if_requested(&ctx, Some(&mut storage));
+    assert!(app.navigation.save_error().is_none());
+    app.update_rate = Duration::from_millis(700);
+    app.save_if_requested(&ctx, Some(&mut storage));
+    let restored = crate::PipeWireAoApp::new(crate::tests::example_config(), Some(&storage), false);
+    assert!(!restored.panel_visible(&tab));
+    assert_eq!(restored.update_rate, Duration::from_millis(350));
+}

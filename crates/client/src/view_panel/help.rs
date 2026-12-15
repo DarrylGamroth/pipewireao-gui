@@ -64,6 +64,10 @@ impl ViewPanel {
                     &[
                         ("X/Y channels", "Settings → X/Y axes"),
                         (
+                            "Trail",
+                            "Older samples fade. The red dot marks the latest sample.",
+                        ),
+                        (
                             "Sample readout",
                             "Hover near a point to read its X, Y, and time",
                         ),

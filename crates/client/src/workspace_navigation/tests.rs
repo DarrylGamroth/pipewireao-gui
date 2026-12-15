@@ -18,6 +18,7 @@ fn groups() -> Vec<Group<u32>> {
                     status: "PipeWire offline".into(),
                     details: "source: wfs / image".into(),
                     visible: true,
+                    removable: false,
                 },
                 Panel {
                     id: 8,
@@ -26,6 +27,7 @@ fn groups() -> Vec<Group<u32>> {
                     status: "PipeWire offline".into(),
                     details: "source: wfs / image".into(),
                     visible: true,
+                    removable: false,
                 },
             ],
         }],
@@ -44,6 +46,7 @@ fn visibility_button_requests_only_a_visibility_change() {
         status: "PipeWire offline".into(),
         details: "source: wfs / image".into(),
         visible: true,
+        removable: false,
     };
     let mut icon_rect = egui::Rect::NOTHING;
     let mut actions = Vec::new();
@@ -194,6 +197,7 @@ fn visibility_icons_share_a_column_across_nested_groups_and_long_titles() {
             status: String::new(),
             details: String::new(),
             visible: id != 4,
+            removable: id == 2 || id == 4,
         };
         let groups = vec![
             Group {

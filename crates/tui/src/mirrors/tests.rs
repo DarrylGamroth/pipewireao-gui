@@ -418,7 +418,7 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
 }
 
 #[test]
-fn small_mirror_places_both_bars_after_the_numbers() {
+fn small_mirror_uses_one_row_each_for_rms_and_range() {
     let mut mirrors = mirrors();
     let (mut model, [demanded, _]) = model();
     apply_intents(&mut mirrors, &mut model, true);
@@ -451,7 +451,8 @@ fn small_mirror_places_both_bars_after_the_numbers() {
     let row = |label: &str| rows.iter().find(|line| line.contains(label)).unwrap();
     assert!(row("RMS").contains("1.29099 █████████"));
     assert!(row("Minimum").contains("-2.00000 ████│████"));
-    assert!(row("Maximum").contains("1.00000 ████│████"));
+    assert!(row("Maximum").contains("1.00000"));
+    assert!(!row("Maximum").contains('█'));
     assert!(row("Actuator").contains("1 / 3"));
 }
 
@@ -525,9 +526,7 @@ fn terminal_draws_command_order_units_and_measurements() {
         32
     );
     // The minimum is at the negative limit and the maximum is at half scale.
-    // Both rows must paint the same continuous interval.
     let range = &track("Minimum")[..31];
-    assert_eq!(range, &track("Maximum")[..31]);
     assert_eq!(range[15].symbol(), "│");
     let components = |color| match color {
         Color::Rgb(r, g, b) => [r, g, b],
@@ -538,6 +537,7 @@ fn terminal_draws_command_order_units_and_measurements() {
     let high = components(range[30].fg);
     assert!(low[0] > low[2] && center[2] > center[0]);
     assert!(high[0] < low[0] / 2);
+    assert!(components(range[22].fg)[1] > components(range[24].fg)[1] * 2);
     assert!(components(rms[0].fg)[2] > 190 && components(rms[31].fg)[0] < 80);
     let selected = frame
         .buffer

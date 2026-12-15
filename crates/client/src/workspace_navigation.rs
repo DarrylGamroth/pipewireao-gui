@@ -23,6 +23,8 @@ pub struct Panel<K> {
     pub details: String,
     /// Whether the panel is currently shown in the workspace.
     pub visible: bool,
+    /// Only extra displays can be removed. Configured panels can be hidden.
+    pub removable: bool,
 }
 
 /// A GUI-only grouping, not a source, graph, or RTC execution group.
@@ -233,6 +235,7 @@ Preview {}: {} / {}",
                     status: status(&id).into(),
                     details,
                     visible,
+                    removable: matches!(id, PanelTab::Instance(..)),
                     id,
                 })
             })
@@ -269,6 +272,7 @@ Preview {}: {} / {}",
             status: String::new(),
             details: view_details(id, kind, Some(source)),
             visible: false,
+            removable: matches!(tab, PanelTab::Instance(..)),
             id: tab,
         });
     }
@@ -290,6 +294,7 @@ Preview {}: {} / {}",
                     status: status(&panel.id).into(),
                     details: panel.details.into(),
                     visible: visible(&panel.id),
+                    removable: false,
                     id: panel.id,
                 })
                 .collect();
@@ -347,12 +352,15 @@ fn configured_groups<K>(
 pub enum Action<K> {
     Reveal(K),
     SetVisibility(K, bool),
+    RemoveView(K),
 }
 
 /// Transient UI state. It contains no source selection or property drafts.
 pub struct Navigation<K> {
     pub search: String,
     selected: Option<K>,
+    save_requested: bool,
+    save_feedback: Option<Result<f64, String>>,
 }
 
 impl<K> Default for Navigation<K> {
@@ -360,11 +368,34 @@ impl<K> Default for Navigation<K> {
         Self {
             search: String::new(),
             selected: None,
+            save_requested: false,
+            save_feedback: None,
         }
     }
 }
 
 impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
+    pub fn request_save(&mut self) {
+        self.save_requested = true;
+    }
+
+    pub fn take_save_request(&mut self) -> bool {
+        std::mem::take(&mut self.save_requested)
+    }
+
+    pub fn save_finished(&mut self, ctx: &egui::Context, result: Result<(), String>) {
+        self.save_feedback = Some(result.map(|()| ctx.input(|i| i.time) + 2.0));
+        ctx.request_repaint();
+    }
+
+    pub fn save_error(&self) -> Option<&str> {
+        self.save_feedback
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
     pub fn selected(&self) -> Option<&K> {
         self.selected.as_ref()
     }
@@ -399,10 +430,31 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
             node.set_role(egui::Role::Navigation);
             node.set_label("Workspace");
         });
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             ui.strong("Workspace");
-            header(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let saved =
+                    matches!(self.save_feedback, Some(Ok(until)) if until > ui.input(|i| i.time));
+                let (icon, label) = if saved {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(2));
+                    (Icon::Saved, "Workspace saved")
+                } else {
+                    (Icon::Save, "Save workspace")
+                };
+                if panel_actions::workspace_button(ui, icon, label)
+                    .on_hover_text("Save layout and display settings on this device")
+                    .clicked()
+                {
+                    self.request_save();
+                }
+                header(ui);
+            });
         });
+        if let Some(message) = self.save_error() {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
         ui.add(
             egui::TextEdit::singleline(&mut self.search).hint_text("Search panels and bindings"),
         )
@@ -412,6 +464,8 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
         egui::ScrollArea::vertical()
             .id_salt("workspace-tree")
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().indent = 14.0;
                 // A long collapsing header can expand its child UI. Keep row
                 // actions anchored to the tree viewport, independent of depth.
                 let right = ui.max_rect().right().min(ui.clip_rect().right());
@@ -476,15 +530,19 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                 format!("Show {}", panel.title)
             };
             let width = right - ui.available_rect_before_wrap().left();
-            let spacing = ui.spacing().item_spacing.x;
-            let icon_width = 24.0;
-            let label_width = (width - icon_width - spacing).max(1.0);
+            let icons = if panel.removable { 2.0 } else { 1.0 };
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let label_width = (width - icons * (24.0 + ui.spacing().item_spacing.x)).max(1.0);
+            let selected = self.selected.as_ref() == Some(&panel.id);
+            let background = ui.painter().add(egui::Shape::Noop);
             let (reveal_response, visibility_response) = ui
                 .horizontal(|ui| {
                     let response = ui
                         .add_sized(
                             [label_width, 24.0],
-                            egui::Button::selectable(self.selected.as_ref() == Some(&panel.id), ())
+                            egui::Button::selectable(selected, ())
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(egui::Stroke::NONE)
                                 .left_text(&panel.label)
                                 .truncate(),
                         )
@@ -496,14 +554,32 @@ impl<K: Clone + Eq + Hash + std::fmt::Debug> Navigation<K> {
                         node.set_label(panel.title.clone());
                         node.set_description(panel.status.clone());
                     });
+                    if panel.removable
+                        && panel_actions::workspace_button(
+                            ui, Icon::Remove, &format!("Remove view {}", panel.title),
+                        )
+                        .on_hover_text("Delete this copy and its settings from all layouts. Use visibility to keep it.")
+                        .clicked()
+                    {
+                        actions.push(Action::RemoveView(panel.id.clone()));
+                    }
                     let icon = if panel.visible {
                         Icon::Visible
                     } else {
                         Icon::Hidden
                     };
-                    (response, panel_actions::button(ui, icon, &visibility_label))
+                    (response, panel_actions::workspace_button(ui, icon, &visibility_label))
                 })
                 .inner;
+            if selected || reveal_response.hovered() {
+                let fill = if selected {
+                    ui.visuals().selection.bg_fill
+                } else {
+                    ui.visuals().widgets.hovered.bg_fill
+                };
+                ui.painter().set(background, egui::Shape::rect_filled(
+                    reveal_response.rect.union(visibility_response.rect), 5.0, fill));
+            }
             if reveal_response.clicked() {
                 self.select(panel.id.clone());
                 actions.push(Action::Reveal(panel.id.clone()));

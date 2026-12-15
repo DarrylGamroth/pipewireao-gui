@@ -9,6 +9,7 @@ mod controls;
 pub use controls::{ChartSetting, ChartSettings};
 mod input;
 mod plot;
+pub use plot::series_color;
 mod spectrum;
 use input::InputContract;
 pub use spectrum::{SpectrumPlot, SpectrumSettings, spectrum_tick};
@@ -16,7 +17,7 @@ pub use spectrum::{SpectrumPlot, SpectrumSettings, spectrum_tick};
 use serde::{Deserialize, Serialize};
 
 /// Stable series-slot palette, also used for published pyramid pupil indices.
-pub(super) fn channel_color(index: usize) -> egui::Color32 {
+pub fn channel_color(index: usize) -> egui::Color32 {
     egui::Color32::from(egui::ecolor::Hsva::new(
         (index as f32 * 0.618_034).fract(),
         0.7,
@@ -144,7 +145,50 @@ pub struct MeasurementPlot<'a> {
     history: &'a VecDeque<Measurement>,
 }
 
+/// A contiguous run of X–Y segments. Adjacent runs share one endpoint.
+pub struct TrailBand {
+    pub samples: std::ops::RangeInclusive<usize>,
+    pub strength: f32,
+}
+
+// Age is measured on the source clock, so pausing also freezes the trail.
+// Group similar intensities to bound the number of paths and terminal layers.
+fn trail_bands(history: &VecDeque<Measurement>, start: f64) -> Vec<TrailBand> {
+    let first = history.partition_point(|p| p.elapsed_seconds < start);
+    let Some(latest) = history.back() else {
+        return vec![];
+    };
+    let span = latest.elapsed_seconds - start;
+    let mut bands: Vec<TrailBand> = Vec::new();
+    for (index, sample) in history.range(first..).enumerate().skip(1) {
+        let fraction = if span > 0. {
+            ((sample.elapsed_seconds - start) / span).clamp(0., 1.)
+        } else {
+            1.
+        };
+        // Keep the whole cloud visible, reserving the brightest shades for recent motion.
+        let level = (fraction.powi(2) * 15.).round() as f32 / 15.;
+        let strength = 0.30 + 0.70 * level;
+        if let Some(last) = bands.last_mut()
+            && last.strength == strength
+        {
+            last.samples = *last.samples.start()..=index;
+        } else {
+            bands.push(TrailBand {
+                samples: index - 1..=index,
+                strength,
+            });
+        }
+    }
+    bands
+}
+
 impl MeasurementPlot<'_> {
+    /// Indices into points(), ordered oldest to newest for overpainting.
+    pub fn trail_bands(&self) -> Vec<TrailBand> {
+        trail_bands(self.history, self.time_bounds[0])
+    }
+
     pub fn points(&self) -> impl ExactSizeIterator<Item = (f64, &[f64])> + DoubleEndedIterator {
         let first = self
             .history

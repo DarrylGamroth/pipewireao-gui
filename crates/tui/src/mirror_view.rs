@@ -203,16 +203,15 @@ pub fn draw_panel(
     frame.render_widget(Paragraph::new(lines), details);
     if !vertical && let Some([range, rms]) = levels {
         let minimum = first + 1 + u16::from(sample.feedback_declared());
-        // One continuous track spans the two numerical extrema rows.
-        for (row, height, level) in [(first, 1, rms), (minimum, 2, range)] {
-            if row + height <= details.height && meter_x < details.width {
+        for (row, level) in [(first, rms), (minimum, range)] {
+            if row < details.height && meter_x < details.width {
                 crate::meters::horizontal(
                     frame,
                     Rect::new(
                         details.x + meter_x,
                         details.y + row,
                         details.width - meter_x,
-                        height,
+                        1,
                     ),
                     level,
                 );

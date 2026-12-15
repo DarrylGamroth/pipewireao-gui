@@ -40,7 +40,8 @@ pub use shack_hartmann::ShackHartmannFluxScale;
 pub use shack_hartmann::ShackHartmannPresentation;
 pub use time_series::{
     ChartSetting, ChartSettings, MeasurementAxes, MeasurementPlot, SpectrumPlot, SpectrumSettings,
-    TimeSeriesPresentation, measurement_grid, measurement_tick_label, spectrum_tick,
+    TimeSeriesPresentation, TrailBand, channel_color, measurement_grid, measurement_tick_label,
+    series_color, spectrum_tick,
 };
 pub use wfs_overlay::WfsOverlayPresentation;
 pub use wfs_overlay::readout::{

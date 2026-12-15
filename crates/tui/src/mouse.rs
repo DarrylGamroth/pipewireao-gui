@@ -35,8 +35,6 @@ pub enum Button {
     ToggleMeasurement,
     ToggleWfsView,
     Zoom(KeyCode),
-    AddView,
-    RemoveView,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +58,8 @@ pub struct MouseTargets {
     pub workspace: Rect,
     pub workspace_search: Rect,
     pub workspace_arrange: Rect,
+    pub workspace_add: Rect,
+    pub workspace_save: Rect,
     pub wfs_maps: Vec<(Rect, Option<u32>)>,
     pub event_log: Rect,
     pub history_details: Rect,
@@ -164,9 +164,15 @@ impl MouseTargets {
             crate::arrange::begin(app);
             return true;
         }
-        if self.workspace.contains(position)
-            && !(step.is_none() && self.buttons.iter().any(|(area, _)| area.contains(position)))
-        {
+        if self.workspace.contains(position) {
+            if step.is_none() && self.workspace_add.contains(position) {
+                app.add_view();
+                return true;
+            }
+            if step.is_none() && self.workspace_save.contains(position) {
+                crate::arrange::save_workspace(app);
+                return true;
+            }
             let action = if let Some(forward) = step {
                 app.workspace.focused = true;
                 app.workspace
@@ -190,10 +196,7 @@ impl MouseTargets {
                 .iter()
                 .find(|(area, _)| area.contains(position))
         {
-            if !matches!(
-                button,
-                Button::Workspace | Button::AddView | Button::RemoveView
-            ) {
+            if !matches!(button, Button::Workspace) {
                 app.workspace.leave();
             }
             match button {
@@ -224,8 +227,6 @@ impl MouseTargets {
                 Button::PinPanel => app.toggle_panel_pin(),
                 Button::Maximize => app.toggle_maximize(),
                 Button::ToggleMeasurement => app.toggle_measurement(),
-                Button::AddView => app.add_view(),
-                Button::RemoveView => app.remove_view(),
                 Button::Zoom(key) => app.wfs.zoom(*key),
             }
             return true;

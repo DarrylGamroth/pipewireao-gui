@@ -136,7 +136,11 @@ outside the list cancels the selection.
 Keep history in background continues collecting for open charts off screen.
 The time window sets the maximum span. Time-series axes fit the samples
 still retained within it.
-X–Y plots mark the latest sample. Turning off **Autoscale** uses the fixed
+
+X–Y plots mark the latest sample in red. The blue trail fades with sample
+age across the retained time window. The GUI uses transparency and the TUI
+dims the colour. Pausing history freezes the trail. Shorten **Time window**
+to focus on more recent motion. Turning off **Autoscale** uses the fixed
 limits for the selected source and axis pair, if available. Otherwise it fits
 the visible samples, or waits for the first sample if the history is empty.
 You can also enter limits before a sample arrives. Hiding a plot releases its
@@ -325,11 +329,11 @@ configuration. The sample rate must match the source clock.
 
 ## Compare views of the same source
 
-Select a panel in **Workspace** and choose **Add view** to open a numbered
-copy with independent display settings. Select a copy and choose **Remove
-view** to delete its settings and remove it from the current and named
-layouts. The remaining copies are renumbered. Configured panels stay available.
-Use the eye or checkbox to hide a view and keep its settings.
+Select a panel in **Workspace** and click **+** in the header to open a numbered
+copy with independent display settings. Use the eye or checkbox on the right
+to hide a view and keep its settings. Click **−** on a copy to delete its
+settings and remove it from the current and named layouts, even when hidden.
+The remaining copies are renumbered. Configured panels can only be hidden.
 
 In the TUI, press `F2` to focus Workspace, highlight a row and press `+` to
 add a view or `Delete` to remove a copy. From a focused panel, `+` also
@@ -350,7 +354,17 @@ control** stay on their original panel.
 
 ## Arrange and save layouts
 
-Open **Arrange layout…** from Workspace. In the TUI, focus Workspace with
+Use the disk icon in the **Workspace** header to save the current layout and
+local display settings. In the TUI, press `F2` then Shift+S or click **[S] Save**.
+This saves your working view separately from the named layouts in Arrange.
+Live RTC values, credentials and permissions are excluded.
+
+The browser saves in local storage for the current browser profile and address.
+Reopen the same address, including the protocol and port, to restore it.
+A hostname, an IP address and `localhost` each have separate storage. Clearing
+site data removes the saved workspace.
+
+Open **Arrange layout…** with the grid icon in Workspace. In the TUI, focus Workspace with
 `F2` and press Shift+A. Use `t` to choose a template, `+` to add a panel,
 and `l` to load a layout. Type in each list to filter it. Choose **Auto grid**,
 **Two columns**, **Three columns**, or **Four columns**. The terminal fits the

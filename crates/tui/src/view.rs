@@ -195,35 +195,30 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         let active = focused_panel(app);
         mouse.workspace = workspace;
         mouse.workspace_search = app.workspace.draw(frame, workspace, &groups, active);
-        mouse.workspace_arrange = Rect {
+        let bar = Rect {
             y: mouse.workspace_search.y.saturating_add(1),
             ..mouse.workspace_search
         }
         .intersection(workspace);
-        let mut row = Rect {
-            y: mouse.workspace_search.y.saturating_add(2),
-            ..mouse.workspace_search
-        }
-        .intersection(workspace);
-        for (label, button, enabled) in [
-            ("[Add view]", Button::AddView, app.can_add_view()),
-            ("[Remove view]", Button::RemoveView, app.can_remove_view()),
-        ] {
-            let area = Rect {
-                width: label.len() as u16,
-                ..row
-            }
-            .intersection(row);
-            let mut line = Line::raw(label);
-            if enabled && area.width == label.len() as u16 {
-                mouse.buttons.push((area, button));
-                line = line.light_blue();
+        mouse.workspace_arrange = Rect {
+            width: bar.width.min(19),
+            ..bar
+        };
+        // Drawing the tree resolves the highlighted result of a new search.
+        if workspace.width >= 15 {
+            let button = Rect::new(workspace.right() - 4, workspace.y, 3, 1);
+            let plus = if app.can_add_view() {
+                mouse.workspace_add = button;
+                "[+]".light_blue()
             } else {
-                line = line.dim();
-            }
-            frame.render_widget(line, area);
-            row.x = area.right().saturating_add(1);
-            row.width = mouse.workspace_search.right().saturating_sub(row.x);
+                "[+]".dim()
+            };
+            frame.render_widget(plus, button);
+        }
+        if bar.width >= 28 {
+            let save = Rect::new(bar.right() - 8, bar.y, 8, 1);
+            frame.render_widget("[S] Save".light_blue(), save);
+            mouse.workspace_save = save;
         }
     }
 
@@ -448,6 +443,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Enter", "Open"),
             ("Esc", "Return"),
             ("Space", "Show/Hide"),
+            ("S", "Save workspace"),
             ("+", "Add view"),
             ("- / Del", "Remove view"),
             ("/", "Search"),

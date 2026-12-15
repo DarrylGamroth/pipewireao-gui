@@ -28,6 +28,46 @@ def load_alignment(page, dialog):
     expect(dialog.get_by_role("button", name="Two columns", pressed=True)).to_have_count(1)
 
 
+def workspace_controls(page, url, attach):
+    Fixture(page)
+    attach(page, url)
+    workspace = page.get_by_role("navigation", name="Workspace", exact=True)
+
+    def button(label):
+        return workspace.get_by_role("button", name=label, exact=True)
+
+    original = button("Fixture pixels")
+    remove = button("Remove view Fixture pixels 2")
+    expect(original).to_be_visible()
+    expect(button("Add view")).to_be_enabled()
+    button("Add view").press("Enter")
+    expect(remove).to_be_visible()
+    button("Hide Fixture pixels 2").press("Enter")
+    expect(button("Show Fixture pixels 2")).to_be_visible()
+    # When storage rejects writes, keep the error visible until a retry succeeds.
+    page.evaluate("""() => {
+        window.saveStorageItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = () => {};
+    }""")
+    button("Save workspace").press("Enter")
+    error = workspace.get_by_text("Browser storage did not retain workspace preferences", exact=True)
+    expect(error).to_be_visible()
+    expect(button("Workspace saved")).to_have_count(0)
+    page.evaluate("() => { Storage.prototype.setItem = window.saveStorageItem }")
+    button("Save workspace").press("Enter")
+    expect(button("Workspace saved")).to_be_visible()
+    expect(error).to_have_count(0)
+
+    # Reload immediately. A hidden copy must remain removable without opening it.
+    attach(page, url)
+    expect(button("Show Fixture pixels 2")).to_be_visible()
+    remove.press("Enter")
+    expect(remove).to_have_count(0)
+    expect(button("Fixture pixels 2")).to_have_count(0)
+    expect(original).to_be_visible()
+    expect(button("Remove view Fixture pixels")).to_have_count(0)
+
+
 def arranged_layout(page, url, attach, reconnect):
     dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
     extra = "".join(
@@ -40,7 +80,7 @@ def arranged_layout(page, url, attach, reconnect):
             "  - {name: Observing, template: two_columns, views: [pixels]}\n"
             f"  - {{name: Full workspace, template: four_columns, views: [{ids}]}}\n")
     attach(page, url)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     click(page, "Two columns")
 
     before = slots(page)
@@ -68,7 +108,7 @@ def arranged_layout(page, url, attach, reconnect):
 
     # Reload immediately, without advancing the periodic eframe save timer.
     attach(page, url)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     after = slots(page)
     assert after == [before[1], before[0], *before[2:]], after
     click(page, "Three columns")
@@ -81,13 +121,13 @@ def arranged_layout(page, url, attach, reconnect):
         "key => JSON.parse(localStorage.getItem(key))?.current", arg=STORAGE_KEY
     ).json_value()
     assert restored == named, restored
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     click(page, "Observing")
     text_at(page, "1. Fixture pixels")
     click(page, "Cancel")
     expect(dialog).to_have_count(0)
     assert page.evaluate("key => JSON.parse(localStorage.getItem(key)).current", STORAGE_KEY) == named
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     click(page, "Observing")
     text_at(page, "1. Fixture pixels")
     click(page, "Apply layout")
@@ -97,7 +137,7 @@ def arranged_layout(page, url, attach, reconnect):
     ).json_value()
     assert applied == {"template": "TwoColumns", "panels": [{"Tab": {"View": "pixels"}}]}
     attach(page, url)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     text_at(page, "1. Fixture pixels")
     load_alignment(page, dialog)
     text_at(page, f"1. {after[0]}")
@@ -110,7 +150,7 @@ def arranged_layout(page, url, attach, reconnect):
     before_reconnect = panel.bounding_box()
     fixture.config = fixture.config.replace("Full workspace", "Wide workspace")
     reconnect(page)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     expect(dialog.get_by_role("button", name="Wide workspace", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Full workspace", exact=True)).to_have_count(0)
     click(page, "Cancel", settled=True)
@@ -136,7 +176,7 @@ def resize_workspace(page, width, height):
 def drag_wide_layout(page, saved):
     dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
     resize_workspace(page, 3840, 2160)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     click(page, "Full workspace", settled=True)
     first = text_at(page, "1. Panel 1")
     fourth = text_at(page, "4. Panel 4")
@@ -162,7 +202,7 @@ def drag_wide_layout(page, saved):
     assert page.evaluate("k => JSON.parse(localStorage.getItem(k)).current", STORAGE_KEY) == saved
 
     resize_workspace(page, 3840, 2160)
-    click(page, "Arrange layout…", side="tree", settled=True)
+    open_arrange(page)
     expect(dialog).to_have_count(1)
     click(page, "Full workspace", settled=True)
     text_at(page, "11. Panel 11")
@@ -177,9 +217,14 @@ def drag_wide_layout(page, saved):
     assert last["y"] - first["y"] > 900
 
 
-def keyboard_arrange(page, before, saved):
+def open_arrange(page):
     workspace = page.get_by_role("navigation", name="Workspace", exact=True)
     workspace.get_by_role("button", name="Arrange layout…", exact=True).press("Enter")
+    expect(page.get_by_role("dialog", name="Arrange layout", exact=True)).to_be_visible()
+
+
+def keyboard_arrange(page, before, saved):
+    open_arrange(page)
     dialog = page.get_by_role("dialog", name="Arrange layout", exact=True)
     arrange_slots = dialog.get_by_role("group", name="Layout slots", exact=True)
     expect(arrange_slots).to_be_focused()

@@ -52,6 +52,8 @@ mod sessions;
 mod transport;
 mod view_config;
 mod visibility;
+#[path = "../../src/main/workspace_save.rs"]
+mod workspace_save;
 use pipewireao_gui::workspace::{self, panel_lifecycle, panel_routing, tiles};
 use resources::{ResourceLoad, Resources};
 use workspace::PanelTab;
@@ -391,6 +393,13 @@ impl PipeWireAoApp {
         adapter.set_engineering_available(capabilities.engineering_controls);
         self.adapter = Some(adapter);
         Ok(())
+    }
+
+    fn save_workspace(&mut self, storage: &mut dyn eframe::Storage) -> Result<(), String> {
+        if !self.workspace_initialized || self.tiles_workspace.is_none() {
+            return Err("Connect to load your workspace before saving it.".into());
+        }
+        persistence::save(self, &self.persistence_context.clone(), storage)
     }
 
     fn restore_workspace(&mut self) {
@@ -1643,21 +1652,7 @@ impl eframe::App for PipeWireAoApp {
             self.rtc_graph_controls_panel
                 .finish_frame(ui.ctx().cumulative_frame_nr());
         });
-        if self.arrange_ui.take_save_request() {
-            if let Some(storage) = frame.storage_mut() {
-                if let Err(error) =
-                    persistence::save(self, &self.persistence_context.clone(), storage)
-                {
-                    self.arrange_ui.storage_failed(error.clone());
-                    self.diagnostic = Some(error);
-                }
-                storage.flush();
-            } else {
-                self.arrange_ui
-                    .storage_failed("Layout storage is unavailable");
-                self.diagnostic = Some("Layout storage is unavailable".into());
-            }
-        }
+        self.save_if_requested(ui.ctx(), frame.storage_mut());
         export::process(ui.ctx(), self.client_model.snapshot());
         self.schedule_poll(ui.ctx());
         // Read-only paint evidence compiled only for browser acceptance: coordinates are actual rendered glyph

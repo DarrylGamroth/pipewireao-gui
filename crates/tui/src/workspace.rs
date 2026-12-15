@@ -24,7 +24,7 @@ pub const PIN_MARKER: &str = "◆ ";
 #[derive(Clone, Hash, Eq, PartialEq)]
 enum Item {
     Group(String),
-    Panel(Panel),
+    Panel(Panel, bool),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -134,7 +134,7 @@ impl Workspace {
             &self.search_tree
         };
         match tree.selected().last()? {
-            Item::Panel(panel) => Some(*panel),
+            Item::Panel(panel, _) => Some(*panel),
             _ => None,
         }
     }
@@ -302,7 +302,7 @@ impl Workspace {
                 self.tree().key_right();
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
-                if let Some(Item::Panel(panel)) = self.tree().selected().last().cloned() {
+                if let Some(Item::Panel(panel, _)) = self.tree().selected().last().cloned() {
                     return if key == KeyCode::Enter {
                         Some(Action::Reveal(panel))
                     } else {
@@ -320,18 +320,20 @@ impl Workspace {
         self.focused = true;
         if search.contains(position) {
             self.searching = Some(self.query.clone().into());
-        } else if let Some(path) = self.tree().rendered_at(position).map(<[_]>::to_vec) {
-            self.tree().select(path.clone());
-            if let Some(Item::Panel(panel)) = path.last() {
-                // The tree indents two columns per level and uses two for the branch symbol.
-                let offset = position.x - area.x.saturating_add(1);
-                let checkbox = 2 * path.len() as u16;
-                return Some(if (checkbox..checkbox + 3).contains(&offset) {
+        } else if let Some(path) = rendered_path(self.tree(), position).map(<[_]>::to_vec) {
+            if let Some(Item::Panel(panel, removable)) = path.last() {
+                let (remove, visibility) = row_actions(area, position.y);
+                if *removable && remove.contains(position) {
+                    return (!self.searching()).then_some(Action::RemoveView(*panel));
+                }
+                self.tree().select(path.clone());
+                return Some(if visibility.contains(position) {
                     self.toggle_panel(*panel)
                 } else {
                     Action::Reveal(*panel)
                 });
             }
+            self.tree().select(path);
             self.tree().toggle_selected();
         }
         None
@@ -353,11 +355,10 @@ impl Workspace {
             "Workspace".bold()
         };
         let mut block = Block::bordered().title(title);
-        if !self.pins.is_empty() {
-            block = block.title_top(Line::from("◆ Pinned".yellow()).right_aligned());
+        if !self.pins.is_empty() && area.width >= 24 {
+            block = block.title_top(Line::from("◆ Pinned    ".yellow()).right_aligned());
         }
-        let [search, arrange, _views, list] = Layout::vertical([
-            Constraint::Length(1),
+        let [search, arrange, list] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -407,6 +408,7 @@ impl Workspace {
                 self.search_tree.select(path);
             }
         }
+        let searching = self.searching();
         let follow_active = !self.focused && self.query().trim().is_empty();
         let tree = self.tree();
         if follow_active || tree.selected().is_empty() {
@@ -433,8 +435,50 @@ impl Workspace {
             list,
             self.tree(),
         );
+        for y in list.top()..list.bottom() {
+            let Some(path) = rendered_path(self.tree(), Position::new(list.x, y)) else {
+                break;
+            };
+            if let Some(Item::Panel(panel, removable)) = path.last().cloned() {
+                let (remove, visibility) = row_actions(area, y);
+                if removable {
+                    let minus = if searching {
+                        " [-]".dim()
+                    } else {
+                        " [-]".light_blue()
+                    };
+                    frame.render_widget(minus, remove);
+                }
+                let marker = if self.displayed.contains(&panel) {
+                    " [x]"
+                } else {
+                    " [ ]"
+                };
+                frame.render_widget(marker, visibility);
+            }
+        }
         search
     }
+}
+
+// TreeState maps space below the final item to that item. Our rows are
+// single-line, so never dispatch a click to a repeated path in blank space.
+fn rendered_path(tree: &TreeState<Item>, position: Position) -> Option<&[Item]> {
+    let path = tree.rendered_at(position)?;
+    let above = Position::new(position.x, position.y.saturating_sub(1));
+    (position.y == 0 || tree.rendered_at(above) != Some(path)).then_some(path)
+}
+
+fn row_actions(area: Rect, y: u16) -> (Rect, Rect) {
+    let right = area.right().saturating_sub(1);
+    let button = |offset| {
+        if area.width >= offset + 2 {
+            Rect::new(right - offset, y, 4, 1)
+        } else {
+            Rect::default()
+        }
+    };
+    (button(8), button(4))
 }
 
 fn tree_item(
@@ -448,23 +492,21 @@ fn tree_item(
     let mut children = Vec::new();
     for panel in &group.panels {
         if panel.matches(query, &path) {
-            let prefix = if panel.visible { "[x] " } else { "[ ] " };
             let marker = if pins.contains(&panel.id) {
                 PIN_MARKER
             } else {
                 ""
             };
-            let label = Line::from(vec![
-                Span::raw(prefix),
-                marker.yellow(),
-                Span::raw(panel.label.clone()),
-            ]);
+            let label = Line::from(vec![marker.yellow(), Span::raw(panel.label.clone())]);
             let label = if Some(panel.id) == active {
                 label.bold().light_blue()
             } else {
                 label
             };
-            children.push(TreeItem::new_leaf(Item::Panel(panel.id), label));
+            children.push(TreeItem::new_leaf(
+                Item::Panel(panel.id, panel.removable),
+                label,
+            ));
         }
     }
     children.extend(
@@ -524,13 +566,13 @@ fn exact_title<'a>(group: &'a Group<Panel>, query: &str) -> Option<&'a Panel> {
 }
 
 fn first_panel(items: &[TreeItem<'_, Item>]) -> Option<Vec<Item>> {
-    find_path(items, &|item| matches!(item, Item::Panel(_)))
+    find_path(items, &|item| matches!(item, Item::Panel(..)))
 }
 
 fn panel_path(items: &[TreeItem<'_, Item>], id: &Panel) -> Option<Vec<Item>> {
     find_path(
         items,
-        &|item| matches!(item, Item::Panel(panel) if panel == id),
+        &|item| matches!(item, Item::Panel(panel, _) if panel == id),
     )
 }
 
@@ -630,6 +672,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
                 status: panel.status,
                 details: panel.details,
                 visible: displayed.contains(&id),
+                removable: panel.removable,
             })
         })
         .collect();
@@ -641,6 +684,7 @@ fn terminal_group(app: &App, group: Group<PanelTab>, displayed: &[Panel]) -> Gro
             status: String::new(),
             details: "Commands and outcomes for the attached RTC".into(),
             visible: displayed.contains(&Panel::RequestHistory),
+            removable: false,
         });
     }
     Group {
@@ -790,11 +834,12 @@ pub fn visible_panels(app: &App, slots: usize) -> Vec<Panel> {
 }
 
 pub fn apply(app: &mut App, action: Action<Panel>) {
-    app.workspace.maximized = false;
     let (panel, visible) = match action {
-        Action::Reveal(panel) | Action::SetVisibility(panel, true) => (panel, true),
-        Action::SetVisibility(panel, false) => (panel, false),
+        Action::Reveal(panel) => (panel, true),
+        Action::SetVisibility(panel, visible) => (panel, visible),
+        Action::RemoveView(panel) => return app.remove_panel_view(panel),
     };
+    app.workspace.maximized = false;
     if let Some((id, _, _)) = layout_catalog(app)
         .into_iter()
         .find(|(_, candidate, _)| *candidate == panel)
@@ -805,32 +850,29 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
     if matches!(action, Action::Reveal(_)) {
         app.focus_content();
     }
-    match action {
-        Action::Reveal(panel) | Action::SetVisibility(panel, true) => {
-            if !app.workspace.opened.contains(&panel) {
-                app.workspace.opened.push(panel);
-            }
-            reveal_tile(app, panel, displayed);
+    if visible {
+        if !app.workspace.opened.contains(&panel) {
+            app.workspace.opened.push(panel);
         }
-        Action::SetVisibility(panel, false) => {
-            let was_focused = focused_panel(app) == Some(panel);
-            app.workspace.forget_panel(panel);
-            if let Panel::Chart(index) = panel {
-                app.measurements.set_open(index, false);
-            }
-            if was_focused {
-                let remaining = displayed.into_iter().filter(|&tile| tile != panel);
-                let next = remaining.clone().next().or_else(|| {
-                    visible_panels(app, usize::MAX)
-                        .into_iter()
-                        .find(|&tile| tile != panel)
-                });
-                if let Some(next) = next {
-                    app.mirrors.close_settings();
-                    reveal_tile(app, next, remaining);
-                } else {
-                    app.show_page(Page::Empty);
-                }
+        reveal_tile(app, panel, displayed);
+    } else {
+        let was_focused = focused_panel(app) == Some(panel);
+        app.workspace.forget_panel(panel);
+        if let Panel::Chart(index) = panel {
+            app.measurements.set_open(index, false);
+        }
+        if was_focused {
+            let remaining = displayed.into_iter().filter(|&tile| tile != panel);
+            let next = remaining.clone().next().or_else(|| {
+                visible_panels(app, usize::MAX)
+                    .into_iter()
+                    .find(|&tile| tile != panel)
+            });
+            if let Some(next) = next {
+                app.mirrors.close_settings();
+                reveal_tile(app, next, remaining);
+            } else {
+                app.show_page(Page::Empty);
             }
         }
     }

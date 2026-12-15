@@ -211,7 +211,10 @@ fn keyboard_finds_bindings_and_toggles_the_selected_chart() {
     app.key(KeyCode::F(2));
     search(&mut app, "hidden measurements");
     let (rows, _) = draw(&mut app, &mut terminal);
-    assert!(rows.iter().any(|row| row.contains("[ ] Hidden on start")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Hidden on start") && row.contains("[ ]"))
+    );
     assert!(!rows.iter().any(|row| row.contains("Wavefront RMS")));
     app.key(KeyCode::Enter);
     assert!(app.page == Page::Measurements && app.measurements.panel_open(2));
@@ -278,7 +281,7 @@ fn compact_workspace_can_open_wfs_without_moving_the_content() {
         .iter()
         .enumerate()
         .find_map(|(row, line)| {
-            let column = line.find("[ ] SHWFS")? + "[ ] ".len();
+            let column = line.find("   SHWFS")? + 3;
             line.starts_with('│')
                 .then(|| (row as u16, line[..column].chars().count() as u16))
         })
@@ -622,10 +625,9 @@ fn workspace_checkboxes_show_and_hide_every_panel_and_clear_its_pin() {
         (Panel::Chart(0), "Wavefront RMS"),
     ];
     let checkbox = |rows: &[String], marker: &str, label: &str| {
-        let text = format!("{marker} {label}");
         rows.iter().enumerate().find_map(|(y, row)| {
-            let x = row.chars().take(30).collect::<String>().find(&text)?;
-            Some(Position::new(row[..x].chars().count() as u16, y as u16))
+            let line = row.chars().take(29).collect::<String>();
+            (line.contains(label) && line.ends_with(marker)).then_some(Position::new(27, y as u16))
         })
     };
     app.key(KeyCode::F(2));
@@ -652,7 +654,7 @@ fn workspace_checkboxes_show_and_hide_every_panel_and_clear_its_pin() {
         app.key(KeyCode::Char('p'));
         app.key(KeyCode::F(2));
         let (rows, _) = draw(&mut app, &mut terminal);
-        assert!(checkbox(&rows, "[x] ◆", label).is_some());
+        assert!(checkbox(&rows, "[x]", &format!("◆ {label}")).is_some());
         app.key(KeyCode::Char(' '));
         let (rows, mouse) = draw(&mut app, &mut terminal);
         assert!(!mouse.tiles.iter().any(|&(tile, _)| tile == panel));
@@ -672,16 +674,25 @@ fn workspace_marks_only_drawn_tiles_and_checkbox_can_restore_an_offscreen_pin() 
     search(&mut app, "Session");
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(mouse.tiles.len(), 2);
-    assert!(rows.iter().any(|row| row.contains("[x] ◆ Session")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("◆ Session") && row.contains("[x]"))
+    );
 
     terminal.backend_mut().resize(78, 23);
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(mouse.tiles.len(), 1);
-    assert!(rows.iter().any(|row| row.contains("[ ] ◆ Session")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("◆ Session") && row.contains("[ ]"))
+    );
     app.key(KeyCode::Char(' '));
     let (rows, mouse) = draw(&mut app, &mut terminal);
     assert_eq!(mouse.tiles[0].0, Panel::Session);
-    assert!(rows.iter().any(|row| row.contains("[x] ◆ Session")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("◆ Session") && row.contains("[x]"))
+    );
     assert!(app.workspace.focused);
 }
 
@@ -845,12 +856,7 @@ fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
     restored.show_page(Page::Measurements);
     let (rows, targets) = draw(&mut restored, &mut terminal);
     assert!(rows.iter().any(|line| line.contains("Wavefront RMS 2")));
-    assert!(
-        targets
-            .buttons
-            .iter()
-            .any(|(_, button)| matches!(button, Button::AddView))
-    );
+    assert!(!targets.workspace_add.is_empty());
     restored.show_page(Page::Sessions);
     assert!(!restored.can_add_view());
 }
@@ -859,44 +865,61 @@ fn add_view_keeps_the_original_open_and_restores_both_tile_ids() {
 fn workspace_buttons_and_keys_manage_highlighted_copies_even_when_hidden() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(160, 52)).unwrap();
-    let click = |app: &mut App, mouse: &MouseTargets, remove: bool| {
-        let (area, _) = mouse
-            .buttons
-            .iter()
-            .find(|(_, button)| {
-                matches!(
-                    (button, remove),
-                    (Button::AddView, false) | (Button::RemoveView, true)
-                )
-            })
-            .unwrap();
-        assert!(mouse.workspace.contains(area.as_position()));
+    let click = |app: &mut App, mouse: &MouseTargets, column, row| {
+        assert!(mouse.workspace.contains(Position::new(column, row)));
         assert!(mouse.handle(
             app,
             MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: area.x,
-                row: area.y,
+                column,
+                row,
                 modifiers: KeyModifiers::empty(),
             }
         ));
     };
     app.key(KeyCode::F(2));
     search(&mut app, "Wavefront RMS");
-    let (_, mouse) = draw(&mut app, &mut terminal);
+    let (rows, mouse) = draw(&mut app, &mut terminal);
     let count = app.measurements.panel_count();
-    assert!(!app.can_remove_view());
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.chars().take(30).collect::<String>().contains("[-]"))
+    );
     app.key(KeyCode::Delete);
     assert_eq!(app.measurements.panel_count(), count);
-    click(&mut app, &mouse, false);
+    let header = mouse.workspace.y;
+    assert_eq!(
+        &rows[header as usize]
+            .chars()
+            .skip(26)
+            .take(3)
+            .collect::<String>(),
+        "[+]"
+    );
+    click(&mut app, &mouse, 27, header);
     assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
-    let (_, mouse) = draw(&mut app, &mut terminal);
-    click(&mut app, &mouse, true);
+    app.show_page(Page::Sessions);
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    let y = rows
+        .iter()
+        .position(|row| row.contains("Wavefront RMS 2") && row.contains("[-]"))
+        .unwrap() as u16;
+    click(&mut app, &mouse, 23, y + 1);
+    assert_eq!(
+        app.measurements.panel_count(),
+        count + 1,
+        "blank space is inert"
+    );
+    click(&mut app, &mouse, 23, y);
     assert_eq!(app.measurements.panel_count(), count);
-    app.key(KeyCode::F(2));
+    assert_eq!(focused_panel(&app), Some(Panel::Session));
     search(&mut app, "Wavefront RMS");
     draw(&mut app, &mut terminal);
-    app.key(KeyCode::Char('+'));
+    app.key_event(crossterm::event::KeyEvent::new(
+        KeyCode::Char('+'),
+        KeyModifiers::SHIFT,
+    ));
     assert_eq!(focused_panel(&app), Some(Panel::Chart(count)));
     app.key(KeyCode::F(2));
     search(&mut app, "Wavefront RMS 2");
@@ -947,4 +970,69 @@ fn remove_middle_chart_reindexes_pins_and_persisted_layouts() {
         arranged_panels(&restored).unwrap(),
         [Panel::Chart(0), Panel::Chart(first)]
     );
+}
+
+#[test]
+fn workspace_save_restores_automatic_grid_and_displays_without_replacing_named_layouts() {
+    use pipewireao_gui_native::layout_store;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let mut client = app();
+    crate::arrange::restore(&mut client, Some(path.clone()));
+    let mut terminal = Terminal::new(TestBackend::new(164, 45)).unwrap();
+    client.mirrors.toggle_correction_roles();
+    client.toggle_panel_pin();
+    apply(&mut client, Action::Reveal(Panel::Mirror(0)));
+    apply(&mut client, Action::Reveal(Panel::Wfs(0)));
+    client.wfs.zoom(KeyCode::Char('='));
+    let panels = visible_panels(&client, usize::MAX);
+    let wfs = client.wfs.saved_views();
+    let initial = focused_panel(&client);
+    let (rows, mouse) = draw(&mut client, &mut terminal);
+    let area = mouse.workspace_save;
+    assert!(rows[area.y as usize].contains("[S] Save"));
+    assert!(mouse.handle(
+        &mut client,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x,
+            row: area.y,
+            modifiers: KeyModifiers::empty(),
+        }
+    ));
+    assert_eq!(client.status, "Workspace saved locally");
+    assert_eq!(focused_panel(&client), initial);
+    let saved = layout_store::load(&path, None).unwrap();
+    assert!(
+        saved.linked_views.contains_key("rms"),
+        "include the original chart"
+    );
+    layout_store::update(&path, None, |saved| {
+        saved.save("Other", &Default::default())
+    })
+    .unwrap();
+    client.key(KeyCode::F(2));
+    client.key(KeyCode::Char('S'));
+    assert!(
+        layout_store::load(&path, None)
+            .unwrap()
+            .named
+            .contains_key("Other")
+    );
+    let mut restored = app();
+    crate::arrange::restore(&mut restored, Some(path.clone()));
+    assert_eq!(arranged_panels(&restored).unwrap(), panels);
+    assert!(restored.workspace.pinned(Panel::Session));
+    assert!(restored.mirrors.show_correction_roles());
+    assert_eq!(restored.wfs.saved_views(), wfs);
+    std::fs::write(&path, "broken").unwrap();
+    client.key_event(crossterm::event::KeyEvent::new(
+        KeyCode::Char('S'),
+        KeyModifiers::SHIFT,
+    ));
+    assert!(client.status.contains("save failed"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+    let mut unavailable = app();
+    crate::arrange::save_workspace(&mut unavailable);
+    assert_eq!(unavailable.status, "Workspace storage is unavailable");
 }

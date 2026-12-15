@@ -38,6 +38,8 @@ mod navigation;
 mod panel_settings;
 #[path = "main/port_observation.rs"]
 mod port_observation;
+#[path = "main/workspace_save.rs"]
+mod workspace_save;
 use pipewireao_gui_native::{rtc_adapter, rtc_session::NativeRtcSession};
 #[path = "main/rtc_session.rs"]
 mod rtc_session;
@@ -191,6 +193,28 @@ impl PipeWireAoApp {
             Err(error) => self.workspace_notice = Some(format!("Layout restore failed: {error}")),
         }
         self.layout_path = Some(path);
+    }
+
+    fn save_workspace(&mut self, storage: &mut dyn eframe::Storage) -> Result<(), String> {
+        let mut workspace = WorkspaceState::capture(
+            &self.views,
+            self.tiles_workspace.as_ref().expect("tiles workspace"),
+            self.update_rate,
+            self.show_source_control_tooltips,
+            &self.settings_layout,
+        );
+        workspace.fits_presentation = Some(self.fits_inspection.presentation());
+        workspace.tiles = self
+            .tiles_workspace
+            .as_ref()
+            .map(tiles::TileWorkspace::capture);
+        eframe::set_value(storage, WORKSPACE_STORAGE_KEY, &workspace);
+        eframe::set_value(
+            storage,
+            NAVIGATION_LAYOUT_STORAGE_KEY,
+            &self.workspace_layout,
+        );
+        self.persist_arrange(storage)
     }
 
     fn persist_arrange(&mut self, storage: &dyn eframe::Storage) -> Result<(), String> {
@@ -769,16 +793,7 @@ impl eframe::App for PipeWireAoApp {
         self.connect_pending_session_graph(ui.ctx());
         self.update_event_log();
         self.show_workspace(ui);
-        if self.arrange_ui.take_save_request() {
-            if let Some(storage) = frame.storage_mut() {
-                self.save(storage);
-                storage.flush();
-            } else {
-                self.arrange_ui
-                    .storage_failed("Layout storage is unavailable");
-                self.workspace_notice = Some("Layout storage is unavailable".into());
-            }
-        }
+        self.save_if_requested(ui.ctx(), frame.storage_mut());
         self.show_connection_dialog(ui);
         self.process_inspection_actions(ui.ctx());
         self.process_exports(ui.ctx());
@@ -788,28 +803,10 @@ impl eframe::App for PipeWireAoApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let mut workspace = WorkspaceState::capture(
-            &self.views,
-            self.tiles_workspace.as_ref().expect("tiles workspace"),
-            self.update_rate,
-            self.show_source_control_tooltips,
-            &self.settings_layout,
-        );
-        workspace.fits_presentation = Some(self.fits_inspection.presentation());
-        workspace.tiles = self
-            .tiles_workspace
-            .as_ref()
-            .map(tiles::TileWorkspace::capture);
-        eframe::set_value(storage, WORKSPACE_STORAGE_KEY, &workspace);
-        if let Err(error) = self.persist_arrange(storage) {
+        if let Err(error) = self.save_workspace(storage) {
             self.arrange_ui.storage_failed(error.clone());
             self.workspace_notice = Some(error);
         }
-        eframe::set_value(
-            storage,
-            NAVIGATION_LAYOUT_STORAGE_KEY,
-            &self.workspace_layout,
-        );
     }
 }
 

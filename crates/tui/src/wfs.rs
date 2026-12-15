@@ -195,6 +195,7 @@ impl Wfs {
                     table: s.show_table,
                     compact: matches!(s.scale, MapScale::Compact),
                     detector: s.detector.colors.settings.clone(),
+                    zoom: s.detector.zoom,
                     flux: s.flux.settings.clone(),
                 });
         }
@@ -224,6 +225,7 @@ impl Wfs {
                 };
                 let s = &mut self.sensors[index];
                 s.detector.colors.restore(&view.detector, &self.catalog);
+                s.detector.zoom = view.zoom.clamp(1, s.zoom_limit());
                 s.flux.restore(&view.flux, &self.catalog);
                 s.display = view.display;
                 s.show_table = view.table;
@@ -346,10 +348,7 @@ impl Wfs {
         if !self.showing_detector() {
             return;
         }
-        let layout = self.shack_hartmann_layout().unwrap();
-        let [height, width] = layout.detector_shape;
-        let [rows, columns] = layout.subaperture_shape;
-        let limit = (height / rows).min(width / columns).max(1);
+        let limit = self.sensors[self.selected].zoom_limit();
         let zoom = &mut self.sensors[self.selected].detector.zoom;
         *zoom = match key {
             KeyCode::Char('=') => zoom.saturating_mul(2).min(limit),
@@ -966,6 +965,19 @@ impl Wfs {
 }
 
 impl Sensor {
+    fn zoom_limit(&self) -> u32 {
+        let Some(layout) = self
+            .readout
+            .as_ref()
+            .and_then(|readout| readout.shack_hartmann_layout())
+        else {
+            return 1;
+        };
+        let [height, width] = layout.detector_shape;
+        let [rows, columns] = layout.subaperture_shape;
+        (height / rows).min(width / columns).max(1)
+    }
+
     fn colors(&self) -> &ColourScale {
         if self.display == WfsDisplay::Flux {
             &self.flux

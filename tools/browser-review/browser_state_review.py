@@ -11,7 +11,7 @@ import struct
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from review import click, painted, text_at
 from live_review import state, wait_state, connect, disconnect, open_menu, open_event_log
 from browser_fixture import PIXELS, Fixture, install_browser_clock
@@ -133,6 +133,12 @@ def workspace_reconnect(page, url, configured):
 
     # Narrow tiles expose named actions for the same toolbar as the wide layout.
     page.set_viewport_size(dict(width=470, height=850))
+    # Resizing can collapse panels into one tab stack with RTC Session active.
+    # Select the panel the test is about to hide before opening its toolbar.
+    text_at(page, '...')
+    click(page, 'Fixture pixels' if configured else 'Graph', side='tree')
+    selected = 'Fixture pixels' if configured else 'PipeWire graph'
+    expect(page.get_by_role('tab', name=selected, exact=True)).to_have_attribute('aria-selected', 'true')
     click(page, '...')
     click(page, 'Hide panel')
     click(page, 'File inspection', side='tree')
@@ -236,7 +242,10 @@ def main():
             report['spectrum'] = spectrum(page, args.url, attach)
             context.close()
         if args.case in ('all', 'arrange-layout'):
-            from arrange_layout_case import arranged_layout
+            from arrange_layout_case import arranged_layout, workspace_controls
+            context, page = new()
+            workspace_controls(page, args.url, attach)
+            context.close()
             context, page = new()
             report['arrange_layout'] = arranged_layout(page, args.url, attach, reconnect)
             context.close()

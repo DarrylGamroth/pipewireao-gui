@@ -248,9 +248,12 @@ impl PanelRenderer<'_> {
                     match role {
                         ViewRole::Primary | ViewRole::Instance(_) => {
                             if let Some(display) = view.wfs_display(role.instance()) {
-                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view in Workspace opens another copy with independent display settings. Click a subaperture to select it in every view of this sensor.");
+                                ui.label("Choose Detector, Flux or Slopes in Settings. Add view in Workspace opens another copy with independent display settings. Hover over a subaperture to inspect its flux, slopes and validity. Click to select it in every view of this sensor. Hover over the selection below or beside the image to inspect it again.");
                                 match display {
-                                    super::WfsDisplay::Detector => view.show_help(ui),
+                                    super::WfsDisplay::Detector => {
+                                        ui.label("Mean flux and slope RMS use valid subapertures. The bars rise quickly and fade slowly. Hover over a bar for its range.");
+                                        view.show_help(ui);
+                                    }
                                     super::WfsDisplay::Flux => {
                                         ui.label("Colour shows subaperture flux. Red crosses indicate invalid measurements.");
                                     }

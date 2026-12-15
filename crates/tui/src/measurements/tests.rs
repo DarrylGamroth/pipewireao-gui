@@ -509,6 +509,40 @@ fn chart_settings_draw_in_the_sidebar_and_follow_the_selected_chart() {
 }
 
 #[test]
+fn xy_history_dims_old_cells_and_marks_the_latest_sample() {
+    let mut measurements = measurements();
+    let (mut model, [_, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut measurements, &mut model);
+    for sequence in 1..=3 {
+        sample(
+            &mut model,
+            slopes,
+            sequence,
+            &[sequence as f32, sequence as f32],
+        );
+        measurements.ingest(model.snapshot(), &[0, 1]);
+    }
+    let mut terminal = Terminal::new(TestBackend::new(82, 36)).unwrap();
+    let frame = terminal
+        .draw(|frame| measurements.draw_panel(frame, frame.area(), 1, Default::default()))
+        .unwrap();
+    let cells = &frame.buffer.content;
+    let [r, g, b, _] = channel_color(1).to_array();
+    assert!(cells.iter().any(|c| c.fg == Color::Rgb(r, g, b)));
+    assert!(
+        cells
+            .iter()
+            .any(|c| matches!(c.fg, Color::Rgb(_, _, blue) if blue > b / 3 && blue < b / 3 * 2))
+    );
+    assert!(
+        cells
+            .iter()
+            .any(|c| c.fg == rgb(channel_color(0).to_array()))
+    );
+}
+
+#[test]
 fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
     let mut measurements = measurements();
     let new_model = || model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
@@ -553,8 +587,18 @@ fn configured_plots_share_bounded_history_and_release_it_when_hidden() {
             .buffer
             .content
             .iter()
-            .any(|cell| cell.fg == Color::LightRed)
+            .any(|cell| cell.symbol() == ratatui::symbols::DOT
+                && cell.fg == rgb(channel_color(0).to_array()))
     );
+
+    for (slot, label) in ["Corrected", "Uncorrected"].into_iter().enumerate() {
+        let legend = frame.buffer.content.chunks(160).find_map(|row| {
+            let text: String = row.iter().map(|c| c.symbol()).collect();
+            let start = text.find(label)?;
+            Some(row[text[..start].chars().count()].fg)
+        });
+        assert_eq!(legend, Some(rgb(channel_color(slot).to_array())));
+    }
 
     measurements.toggle_selected();
     assert!(matches!(
@@ -883,7 +927,7 @@ view:
         .draw(|frame| measurements.draw_panel(frame, frame.area(), 0, Default::default()))
         .unwrap();
     for index in [3, 1] {
-        let [r, g, b] = pupil_color(index);
+        let [r, g, b] = pipewireao_gui::view_panel::pupil_color(index);
         assert!(
             rendered
                 .buffer

@@ -355,7 +355,8 @@ impl DeformableMirrorPresentation {
         mirror_limit.unwrap_or_else(|| self.display_limit(None, displayed_values))
     }
 
-    fn normalized(mut self) -> Self {
+    /// Apply the same display limits to restored desktop and terminal maps.
+    pub fn normalized(mut self) -> Self {
         self.symmetric_limit = self
             .symmetric_limit
             .filter(|limit| limit.is_finite() && *limit > 0.0)

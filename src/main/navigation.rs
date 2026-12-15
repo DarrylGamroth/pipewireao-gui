@@ -9,6 +9,7 @@ use super::{
 use pipewireao_gui::workspace_navigation::matches_search;
 use pipewireao_gui::{
     client::ConnectionStatus,
+    panel_actions::{self, Icon},
     view_panel::DeformableMirrorValues,
     workspace_navigation::{Action, Group, ViewGroups},
 };
@@ -28,19 +29,18 @@ impl PipeWireAoApp {
         });
         let mut arrange = false;
         let mut add = false;
-        let mut remove = false;
         let actions = self.navigation.show_with_header(ui, &groups, |ui| {
-            arrange = ui.small_button("Arrange layout…").clicked();
-            ui.end_row();
-            add = ui.add_enabled(view.is_some_and(|(view, role)| view.can_add_view(role)), egui::Button::new("Add view").small())
-                .on_hover_text("Open another view of the selected source with independent display settings.").clicked();
-            remove = ui.add_enabled(matches!(target, Some(PanelTab::Instance(..))), egui::Button::new("Remove view").small())
-                .on_hover_text("Delete the selected extra view and its settings from all layouts. Use the eye to hide it instead.").clicked();
+            let enabled = view.is_some_and(|(view, role)| view.can_add_view(role));
+            add = ui.add_enabled_ui(enabled, |ui| {
+                panel_actions::workspace_button(ui, Icon::Add, "Add view")
+                    .on_hover_text("Open another view of the selected source with independent display settings")
+                    .on_disabled_hover_text("Select a panel that supports extra views")
+                    .clicked()
+            }).inner;
+            arrange = panel_actions::workspace_button(ui, Icon::Arrange, "Arrange layout…").clicked();
         });
-        if (add || remove)
-            && let Some(tab) = target
-        {
-            self.edit_workspace_view(&tab, remove);
+        if add && let Some(tab) = target {
+            self.edit_workspace_view(&tab, false);
             ui.ctx().request_repaint();
         }
         if arrange && let Some(tiles) = &self.tiles_workspace {
@@ -98,6 +98,7 @@ impl PipeWireAoApp {
                     self.reveal_panel(tab);
                 }
                 Action::SetVisibility(tab, visible) => self.set_panel_visibility(tab, visible),
+                Action::RemoveView(tab) => self.edit_workspace_view(&tab, true),
             }
         }
     }

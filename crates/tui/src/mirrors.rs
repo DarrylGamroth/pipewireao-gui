@@ -164,6 +164,23 @@ impl Mirrors {
             .collect()
     }
 
+    pub fn restore_maps(&mut self, maps: &[pipewireao_gui::workspace::arrange::MirrorMap]) {
+        for map in maps {
+            if let Some(index) = self.panel_index(&map.tab)
+                && !self.is_copy(index)
+                && self.displays[index].presentation.values == map.presentation.values
+            {
+                let display = &mut self.displays[index];
+                display.presentation = map.presentation.clone().normalized();
+                display.scale = if map.compact {
+                    MapScale::Compact
+                } else {
+                    MapScale::Fit
+                };
+            }
+        }
+    }
+
     pub fn restore_views(&mut self, saved: &pipewireao_gui::workspace::arrange::LinkedViews) {
         for (index, view) in self.views.iter_mut().enumerate() {
             if let Some(displays) = saved.get(view.id()) {

@@ -132,8 +132,12 @@ impl RemovedView {
     }
 
     pub fn update_layout(&self, layout: &mut Layout) -> bool {
+        self.update_panels(&mut layout.panels)
+    }
+
+    pub fn update_panels(&self, panels: &mut Vec<LayoutPanel>) -> bool {
         let mut changed = false;
-        layout.panels.retain_mut(|panel| {
+        panels.retain_mut(|panel| {
             let LayoutPanel::Tab(tab) = panel else {
                 return true;
             };
@@ -171,6 +175,7 @@ pub struct WfsViewSettings {
     pub table: bool,
     pub compact: bool,
     pub detector: crate::array_display::ScaleSettings,
+    pub zoom: u32,
     pub flux: crate::array_display::ScaleSettings,
 }
 
@@ -181,9 +186,19 @@ impl Default for WfsViewSettings {
             table: false,
             compact: false,
             detector: Default::default(),
+            zoom: 1,
             flux: crate::array_display::ScaleSettings::flux(),
         }
     }
+}
+
+/// A configured terminal map. Multiple products can share the same mirror ID.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorMap {
+    pub tab: PanelTab,
+    pub presentation: crate::view_panel::DeformableMirrorPresentation,
+    pub compact: bool,
 }
 
 pub type LinkedViews = BTreeMap<String, Vec<crate::view_panel::SavedDisplay>>;
@@ -193,6 +208,10 @@ pub type WfsViews = BTreeMap<String, Vec<WfsViewSettings>>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedLayouts {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<LayoutPanel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirror_maps: Vec<MirrorMap>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked_views: LinkedViews,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -206,6 +225,8 @@ impl Default for SavedLayouts {
     fn default() -> Self {
         Self {
             version: VERSION,
+            pinned: Vec::new(),
+            mirror_maps: Vec::new(),
             wfs_views: BTreeMap::new(),
             linked_views: BTreeMap::new(),
             current: None,
@@ -221,34 +242,47 @@ impl SavedLayouts {
         }
         let layouts: Self =
             serde_json::from_str(serialized).map_err(|_| "Could not read saved layouts.")?;
-        if layouts.version != VERSION {
+        layouts.validate()?;
+        Ok(layouts)
+    }
+
+    /// Enforce the same limits before replacing a catalog and when loading one.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.version != VERSION {
             return Err("Saved layouts use an unsupported version.");
         }
-        if layouts
+        if self.pinned.len() > MAX_PANELS
+            || self.pinned.iter().any(|panel| !panel.valid())
+            || self.mirror_maps.len() > MAX_PANELS
+            || self.mirror_maps.iter().any(|map| {
+                !matches!(map.tab.route(), PanelRoute::View(id, _) if !id.is_empty() && id.len() <= MAX_PANEL_ID_BYTES)
+                    || matches!(map.tab, PanelTab::Instance(..))
+            })
+            || self
             .wfs_views
             .values()
             .map(Vec::len)
-            .chain(layouts.linked_views.values().map(Vec::len))
+            .chain(self.linked_views.values().map(Vec::len))
             .sum::<usize>()
             > MAX_PANELS
-            || layouts
+            || self
                 .wfs_views
                 .keys()
-                .chain(layouts.linked_views.keys())
+                .chain(self.linked_views.keys())
                 .any(|id| id.is_empty() || id.len() > MAX_PANEL_ID_BYTES)
-            || layouts.named.len() > MAX_NAMED_LAYOUTS
-            || layouts
+            || self.named.len() > MAX_NAMED_LAYOUTS
+            || self
                 .current
                 .as_ref()
                 .is_some_and(|layout| !layout.valid())
-            || layouts
+            || self
                 .named
                 .iter()
                 .any(|(name, layout)| !valid_name(name) || !layout.valid())
         {
             return Err("Saved layouts contain an invalid entry.");
         }
-        Ok(layouts)
+        Ok(())
     }
 
     pub fn save(&mut self, name: &str, layout: &Layout) -> Result<(), &'static str> {

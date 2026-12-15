@@ -1388,6 +1388,35 @@ fn chart_help_matches_the_displayed_chart_and_range_mode() {
 }
 
 #[test]
+fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
+    let history = |times: &[f64]| {
+        times
+            .iter()
+            .map(|&elapsed_seconds| Measurement {
+                elapsed_seconds,
+                values: vec![],
+            })
+            .collect::<VecDeque<_>>()
+    };
+    assert!(trail_bands(&history(&[]), 0.).is_empty());
+    assert!(trail_bands(&history(&[1.]), 1.).is_empty());
+    let sparse = trail_bands(&history(&[0., 9., 10.]), 0.);
+    let dense = trail_bands(&history(&[0., 0.5, 1., 1.5, 9., 10.]), 0.);
+    assert_eq!(dense.len(), 3);
+    assert_eq!(dense[0].samples, 0..=3);
+    assert_eq!(dense[1].samples, 3..=4);
+    assert_eq!(dense[1].strength, sparse[0].strength);
+    assert!(dense[0].strength >= 0.30);
+    assert!(dense[0].strength < dense[1].strength && dense[1].strength < 1.);
+    assert_eq!(dense[2].strength, 1.);
+    let clipped = trail_bands(&history(&[0., 9., 10.]), 9.);
+    assert_eq!(clipped.len(), 1);
+    assert_eq!(clipped[0].samples, 0..=1);
+    assert_eq!(clipped[0].strength, 1.);
+    assert_eq!(trail_bands(&history(&[1., 1.]), 1.)[0].strength, 1.);
+}
+
+#[test]
 fn xy_chart_pairs_owned_values_and_uses_bounded_trail_and_latest_marker() {
     let spec = xy_spec();
     let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
@@ -1411,14 +1440,34 @@ fn xy_chart_pairs_owned_values_and_uses_bounded_trail_and_latest_marker() {
     let latest = memory
         .transform()
         .position_from_point(&egui_plot::PlotPoint::new(4., -4.));
-    let trajectory = output
-        .shapes
-        .iter()
-        .position(|shape| {
-            matches!(&shape.shape, egui::Shape::Path(path)
-            if path.points.len() == 3 && path.points[2] == latest)
-        })
-        .expect("trajectory ending at the latest sample");
+    let at = |x: f64| {
+        memory
+            .transform()
+            .position_from_point(&egui_plot::PlotPoint::new(x, -x))
+    };
+    let segment = |from, to| {
+        output
+            .shapes
+            .iter()
+            .enumerate()
+            .find_map(|(i, shape)| {
+                let egui::Shape::Path(path) = &shape.shape else {
+                    return None;
+                };
+                let egui::epaint::ColorMode::Solid(color) = path.stroke.color else {
+                    return None;
+                };
+                (path.points == [from, to]).then_some((i, color))
+            })
+            .expect("continuous time-coloured segment")
+    };
+    let (old, faded) = segment(at(2.), at(3.));
+    let (trajectory, bright) = segment(at(3.), latest);
+    assert!(old < trajectory);
+    // Mid-window samples should remain visible without saturating at crossings.
+    assert!((100..=150).contains(&faded.a()));
+    assert!(faded.b() > 40 && faded.b() < faded.a());
+    assert_eq!(bright, channel_color(1));
     let marker = output.shapes.iter().position(|shape| {
         matches!(&shape.shape, egui::Shape::Circle(circle) if circle.center == latest && circle.radius >= 4.)
     }).expect("latest sample marker");

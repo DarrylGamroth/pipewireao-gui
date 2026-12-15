@@ -105,21 +105,33 @@ fn workspace_manages_extra_views_without_removing_the_configured_panel() {
     select_shwfs(&mut harness);
     let original = PanelTab::View("calibrated-pixels".into());
     let copy = PanelTab::Instance("calibrated-pixels".into(), 1);
-    assert!(
+    let original_name = original.title(&harness.state().views);
+    assert_eq!(
         harness
-            .get_by_label("Remove view")
-            .accesskit_node()
-            .is_disabled()
+            .query_all_by_label(&format!("Remove view {original_name}"))
+            .count(),
+        0
     );
     harness.get_by_label("Add view").click();
     harness.run_steps(5);
     assert_eq!(harness.state().navigation.selected(), Some(&copy));
     assert!(harness.state().panel_visible(&original));
     assert!(harness.state().panel_visible(&copy));
-    harness.get_by_label("Remove view").click();
+    let name = copy.title(&harness.state().views);
+    let remove = format!("Remove view {name}");
+    let eye = format!("Hide {name}");
+    assert!(
+        harness.get_by_label(&remove).rect().right() < harness.get_by_label(&eye).rect().left()
+    );
+    harness.get_by_label(&eye).click();
+    harness.run_steps(4);
+    assert!(!harness.state().panel_visible(&copy));
+    assert!(harness.state().panel_visible(&original));
+    harness.get_by_label(&remove).click();
     harness.run_steps(5);
     assert!(harness.state().panel_visible(&original));
     assert!(!harness.state().panel_visible(&copy));
+    assert_eq!(harness.query_all_by_label(&remove).count(), 0);
     assert_eq!(harness.state().navigation.selected(), Some(&original));
     assert_preview_is_inert(harness.state());
 }

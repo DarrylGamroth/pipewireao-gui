@@ -2,13 +2,68 @@
 
 use super::*;
 
-fn series_color(schema: &str, series_index: usize, channel_index: usize) -> egui::Color32 {
+/// Resolve an observed series by its stable slot or published pupil index.
+pub fn series_color(schema: &str, series_index: usize, channel_index: usize) -> egui::Color32 {
     let index = if schema == crate::schemas::PYRAMID_PUPIL_FLUX_ADU_F64_V1 {
         channel_index
     } else {
         series_index
     };
     channel_color(index)
+}
+
+// One item keeps the original sample indices for hovering and autoscale,
+// even where the path changes opacity or crosses an earlier sample.
+struct Trajectory {
+    base: egui_plot::PlotItemBase,
+    points: Vec<egui_plot::PlotPoint>,
+    bands: Vec<TrailBand>,
+}
+
+impl egui_plot::PlotItem for Trajectory {
+    fn shapes(
+        &self,
+        ui: &egui::Ui,
+        transform: &egui_plot::PlotTransform,
+        shapes: &mut Vec<egui::Shape>,
+    ) {
+        for band in &self.bands {
+            let path = self.points[band.samples.clone()]
+                .iter()
+                .map(|p| transform.position_from_point(p))
+                .collect();
+            // Cap the contrast of old strokes even where many crossings stack.
+            let colour = ui
+                .visuals()
+                .extreme_bg_color
+                .lerp_to_gamma(self.color(), band.strength);
+            shapes.push(egui::Shape::line(
+                path,
+                egui::Stroke::new(1.5, colour.gamma_multiply(band.strength)),
+            ));
+        }
+    }
+
+    fn color(&self) -> egui::Color32 {
+        channel_color(1)
+    }
+    fn geometry(&self) -> egui_plot::PlotGeometry<'_> {
+        egui_plot::PlotGeometry::Points(&self.points)
+    }
+    fn bounds(&self) -> egui_plot::PlotBounds {
+        let mut bounds = egui_plot::PlotBounds::NOTHING;
+        for point in &self.points {
+            bounds.extend_with(point);
+        }
+        bounds
+    }
+    fn base(&self) -> &egui_plot::PlotItemBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut egui_plot::PlotItemBase {
+        &mut self.base
+    }
+    fn initialize(&mut self, _: std::ops::RangeInclusive<f64>) {}
 }
 
 fn tick_label(mut mark: GridMark, unit: DisplayUnit<'_>) -> String {
@@ -183,9 +238,9 @@ impl TimeSeriesPanel {
         // egui_plot uses an absolute tolerance when comparing data aspect ratios.
         let x_aspect = equal_axes_aspect.unwrap_or(1.0);
         let x_tick_unit = if x_aspect == 1.0 { x_unit } else { y_unit };
-        let points: Vec<[f64; 2]> = self
+        let points: Vec<_> = self
             .visible_history(start)
-            .map(|point| [point.values[x] / x_aspect, point.values[y]])
+            .map(|point| egui_plot::PlotPoint::new(point.values[x] / x_aspect, point.values[y]))
             .collect();
         let mut chart =
             egui_plot::Plot::new(("measurement-xy", &spec.id)).id(panel_id.with("measurement-xy"));
@@ -249,13 +304,18 @@ impl TimeSeriesPanel {
                     // Paint the marker over the trajectory while keeping hover
                     // indexed to the trajectory's history samples.
                     plot.points(
-                        egui_plot::Points::new("Latest", vec![*latest])
+                        egui_plot::Points::new("Latest", vec![[latest.x, latest.y]])
+                            .color(channel_color(0))
                             .radius(5.)
                             .highlight(true)
                             .allow_hover(false),
                     );
                 }
-                plot.line(egui_plot::Line::new("Trajectory", points));
+                plot.add(Trajectory {
+                    base: egui_plot::PlotItemBase::new("Trajectory".into()),
+                    points,
+                    bands: trail_bands(&self.history, start),
+                });
             });
     }
 }

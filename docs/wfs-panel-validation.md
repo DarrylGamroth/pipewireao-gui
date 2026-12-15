@@ -128,6 +128,25 @@ Formatting, native Clippy, WASM checks, browser accessibility checks and
 The vendored Smithay toolkit still emitted five warnings. Loop writes were
 tested against a test owner. No real loop transition was needed.
 
+## Workspace controls and saving, 2026-12-15
+
+Started in the clean `pipewireao-gui-public` main checkout at `fb8837a`.
+Native egui and terminal tests covered adding, hiding and deleting a copy,
+keeping the configured panel, and saving display settings. Explicit Shift
+events for Add and Save failed before the TUI keyboard change and passed
+afterwards. Chromium verified accessibility, 4K Arrange, and both graph-only
+and configured reconnects. Three additional fresh browser profiles confirmed
+the storage error, retry, reload and removal of a hidden copy.
+
+Formatting, Clippy, WASM checks and `scripts/test-native-coverage.sh` passed.
+A reused target contained an older TUI test executable and counted more
+instrumented lines than the source files contained. After rebuilding the
+workspace packages, final native line coverage was 85,478 / 92,931 (91.98%)
+and 408 / 427 instrumented changed Rust lines (95.55%). The existing Smithay
+warnings, one LLVM profile mismatch and private PipeWire teardown warnings
+remained. The isolated module and browser stream checks passed. These checks
+did not operate the live Classic loop.
+
 ## SHWFS meter and hover checks, 2026-12-15
 
 Tested the main checkout at `fb8837a5` with the existing Workspace and Save
@@ -257,3 +276,45 @@ passed the native suite and private browser checks with 86,819 of 94,409 lines c
 The current diff covered 128 of 134 instrumented lines (95.52%). The
 existing Smithay warnings, one LLVM profile mismatch and private
 PipeWire port teardown warnings recurred.
+
+## Compact DM meter follow-up, 2026-12-15
+
+On main at `662871d` with the local Workspace edits, the 56 × 23 regression
+now checks one signed bar beside Minimum and the numeric Maximum below it.
+The 110 × 28 test checks both ends of that bar. A 144 × 98 Classic CPU
+session with a copy of the saved layout showed the Applied and Demanded
+bars on two rows before the change and one row afterwards.
+
+All 141 TUI tests passed. The native workspace tests, private registry,
+engineering fixtures and module smoke test covered 84,957 of 94,307 lines
+(90.09%), including all changed executable lines in `mirror_view.rs`.
+Formatting, workspace Clippy and the shared WASM check passed.
+
+## X–Y persistence and observed chart colours, 2026-12-15
+
+On main at `662871d` with the existing local Workspace and meter edits,
+tests covered irregular sample times, clipped history, shared segment
+endpoints, hover indices, marker visibility and terminal colours. In a
+144 × 98 Classic CPU session the terminal rendered 16 blue intensities
+at 149 samples. Chromium on port 8081 showed the fading trail and red
+latest point. Both clients showed uncorrected RMS in red and corrected
+RMS in blue.
+
+Native workspace tests, private registry, engineering fixtures and module
+smoke checks covered 85,033 of 94,390 lines (90.09%). LLVM reported one
+profile mismatch as in prior runs. Formatting, workspace Clippy and the
+shared WASM check passed.
+
+### Longer X–Y persistence
+
+On the same local main checkout, the updated fade retains at least 30%
+strength and limits the brightness of overlapping old strokes. The GUI
+regression checks mid-window opacity and contrast. The TUI checks the
+mid-window blue intensity. Live Classic CPU checks showed 16 shades at
+162 samples in the TUI. The 35 s browser captures before and after the
+change showed more of the slope distribution with the new fade. A second
+capture after another 46 s still distinguished the latest motion.
+
+The workspace rerun, private registry, engineering fixtures and module
+smoke tests covered 85,039 of 94,394 lines (90.09%). LLVM again reported
+one profile mismatch. Formatting, Clippy and the shared WASM check passed.

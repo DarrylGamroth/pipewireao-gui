@@ -46,6 +46,7 @@ pub fn update(
     lock.try_lock()?;
     let mut saved = load(path, legacy)?;
     edit(&mut saved).map_err(io::Error::other)?;
+    saved.validate().map_err(io::Error::other)?;
     let text = serde_json::to_vec(&saved)?;
     if text.len() > MAX_LAYOUT_BYTES {
         return Err(io::Error::other("Layout storage limit exceeded"));
@@ -60,6 +61,24 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_workspace_keeps_previous_layout_file() {
+        use pipewireao_gui::workspace::arrange::{LayoutPanel, MAX_PANELS};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layouts.json");
+        update(&path, None, |saved| {
+            saved.save("Original", &Default::default())
+        })
+        .unwrap();
+        let original = fs::read(&path).unwrap();
+        let result = update(&path, None, |saved| {
+            saved.pinned = vec![LayoutPanel::RequestHistory; MAX_PANELS + 1];
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
 
     #[test]
     fn failed_replacement_cleans_only_its_temporary_file_and_releases_the_lock() {
