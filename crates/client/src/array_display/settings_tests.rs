@@ -673,3 +673,161 @@ fn histogram_comboboxes_work_in_drawer_and_popup() {
         assert_eq!(display.histogram_bins, 256);
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn switching_range_in_image_settings_holds_the_current_bounds_and_resets() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let image = gray8(2, 1, vec![10, 40]);
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    display.initialize_levels(&image);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(380., 420.))
+        .build_ui_state(
+            |ui, display: &mut ArrayDisplay| display.show_scale_settings(ui, Some(&image)),
+            display,
+        );
+    for mode in [
+        DisplayRange::Auto,
+        DisplayRange::Hold,
+        DisplayRange::Custom,
+        DisplayRange::Symmetric,
+    ] {
+        harness
+            .get_by_role_and_label(egui::Role::ComboBox, "Range")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label(mode.label()).click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().range, mode);
+        let bounds = harness.state().presentation().levels;
+        if mode == DisplayRange::Auto {
+            assert_eq!(bounds, None);
+        } else {
+            let black = if mode == DisplayRange::Symmetric {
+                -40.
+            } else {
+                10.
+            };
+            assert_eq!(bounds, Some(DisplayLevels { black, white: 40. }));
+        }
+    }
+    harness.get_by_label("Limit ±");
+    harness.get_by_label("Reset levels").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().range, DisplayRange::Hold);
+    assert_eq!(harness.state().black, 10.);
+}
+
+#[test]
+fn auto_levels_follow_revisions_and_saved_percentiles_without_saving_live_bounds() {
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    display.range = DisplayRange::Auto;
+    display.scale_percentile = 75.;
+    let first = gray8(3, 1, vec![0, 10, 20]);
+    let mut next = gray8(3, 1, vec![20, 30, 40]);
+    display.initialize_levels(&first);
+    assert_eq!((display.black, display.white), (5., 15.));
+    display.initialize_levels(&next); // Identical revision reuses the computed bounds.
+    assert_eq!(display.black, 5.);
+    next.sample_revision += 1;
+    display.initialize_levels(&next);
+    assert_eq!((display.black, display.white), (25., 35.));
+    let json = serde_json::to_string(&display.presentation()).unwrap();
+    let saved: ArrayPresentation = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved.levels, None);
+    let mut copy = display.copy_with_settings(&saved);
+    copy.initialize_levels(&first);
+    assert_eq!(
+        (copy.range, copy.black, copy.white),
+        (DisplayRange::Auto, 5., 15.)
+    );
+    let mut legacy = serde_json::to_value(saved).unwrap();
+    legacy.as_object_mut().unwrap().remove("range");
+    legacy.as_object_mut().unwrap().remove("percentile");
+    let old: ArrayPresentation = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        (old.range, old.percentile),
+        (DisplayRange::Hold, DEFAULT_SCALE_PERCENTILE)
+    );
+}
+
+#[test]
+fn image_range_keyboard_edits_commit_cancel_and_validate() {
+    let context = egui::Context::default();
+    context.global_style_mut(|style| style.animation_time = 0.);
+    let image = gray8(2, 1, vec![10, 40]);
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    let size = egui::vec2(380., 700.);
+    let output = settings_frame(&context, &mut display, Some(&image), size, None);
+    let header = rendered_text_position(&output, "Colour scale").unwrap();
+    settings_frame(&context, &mut display, Some(&image), size, Some(header));
+    for (mode, label, input, key, expected) in [
+        (
+            DisplayRange::Hold,
+            "Black",
+            "2",
+            egui::Key::Escape,
+            (10., 40.),
+        ),
+        (
+            DisplayRange::Hold,
+            "Black",
+            "2",
+            egui::Key::Enter,
+            (2., 40.),
+        ),
+        (
+            DisplayRange::Custom,
+            "White",
+            "1",
+            egui::Key::Enter,
+            (2., 40.),
+        ),
+        (
+            DisplayRange::Symmetric,
+            "Limit ±",
+            "30",
+            egui::Key::Enter,
+            (-30., 30.),
+        ),
+    ] {
+        if mode == DisplayRange::Symmetric {
+            display.range = mode;
+            display.black = -display.white;
+        }
+        assert_eq!(display.range, mode);
+        let output = settings_frame(&context, &mut display, Some(&image), size, None);
+        let y = rendered_text_position(&output, label).unwrap().y;
+        let x = rendered_text_position(&output, "99.99").unwrap().x;
+        settings_frame(
+            &context,
+            &mut display,
+            Some(&image),
+            size,
+            Some(egui::pos2(x, y)),
+        );
+        settings_input(
+            &context,
+            &mut display,
+            Some(&image),
+            size,
+            vec![egui::Event::Text(input.into())],
+        );
+        settings_input(
+            &context,
+            &mut display,
+            Some(&image),
+            size,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        settings_frame(&context, &mut display, Some(&image), size, None);
+        assert_eq!((display.black, display.white), expected, "{label} {key:?}");
+    }
+}

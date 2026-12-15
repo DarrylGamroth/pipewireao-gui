@@ -68,7 +68,7 @@ pub(crate) fn percentile_bounds(values: &mut [f64], percentile: f64) -> (f64, f6
     (black, white)
 }
 
-fn select_quantile(values: &mut [f64], probability: f64) -> f64 {
+pub(crate) fn select_quantile(values: &mut [f64], probability: f64) -> f64 {
     let position = probability * (values.len() - 1) as f64;
     let lower = position.floor() as usize;
     let upper = position.ceil() as usize;

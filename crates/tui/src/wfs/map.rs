@@ -61,11 +61,17 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
     } else {
         None
     };
+    let suffix = flux.settings.flux_normalization.suffix();
     let levels = detector.as_ref().and_then(|r| r.normalization);
     let labels = levels.map(|n| n.labels()).or_else(|| {
         flux_range
             .filter(|range| range.low < range.high)
-            .map(|range| (flux_label(range.low), flux_label(range.high)))
+            .map(|range| {
+                (
+                    flux_label(range.low, suffix),
+                    flux_label(range.high, suffix),
+                )
+            })
     });
     let gradient = |fraction: f64| match &detector {
         Some(r) => rgb(r.palette.rgb((fraction * 255.0).round() as u8)),
@@ -101,13 +107,19 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
             spans.extend((0..8).map(|i| Span::raw("█").fg(gradient(f64::from(i) / 7.0))));
             spans.push(Span::raw(format!(" {}", high.trim())));
             details_text.push(Line::from(spans));
-        } else if let Some(ShackHartmannFluxScale { low, high }) = flux_range
+        } else if let Some(ShackHartmannFluxScale { low, high, .. }) = flux_range
             && low == high
         {
             details_text.push(Line::from(vec![
                 Span::raw("█ ").fg(gradient(0.5)),
-                Span::raw(format!("{low:.1}")),
+                Span::raw(format!("{low:.1}{suffix}")),
             ]));
+        } else if product == WfsDisplay::Flux
+            && samples.is_some()
+            && flux_range.is_none()
+            && !suffix.is_empty()
+        {
+            details_text.push(Line::raw("Waiting for a positive median flux"));
         } else if (detector.is_some() && levels.is_none())
             || (product == WfsDisplay::Flux
                 && samples.is_some()
@@ -333,12 +345,12 @@ fn draw_detector(
     }
 }
 
-fn flux_label(value: f64) -> String {
-    let decimal = format!("{value:.1}");
+fn flux_label(value: f64, suffix: &str) -> String {
+    let decimal = format!("{value:.1}{suffix}");
     if decimal.len() <= FLUX_LABEL_WIDTH {
         format!("{decimal:<FLUX_LABEL_WIDTH$}")
     } else {
-        format!("{value:<FLUX_LABEL_WIDTH$.3e}")
+        format!("{:<FLUX_LABEL_WIDTH$}", format!("{value:.3e}{suffix}"))
     }
 }
 

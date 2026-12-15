@@ -869,3 +869,88 @@ fn added_shwfs_views_keep_their_identity_and_settings_on_reload() {
         4
     );
 }
+
+#[test]
+fn relative_flux_settings_label_the_bar_and_keep_the_raw_readout() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let (mut model, frames) = detector_fixture();
+    observe(&mut wfs, &mut model, true);
+    model.reduce_event(group(frames));
+    let copy = wfs.add_view().unwrap();
+    wfs.select_sensor(copy);
+    wfs.navigate_rows(KeyCode::Down);
+    wfs.toggle_settings();
+    choose(&mut wfs, "Normalization", "median");
+    let screen = render(&mut wfs, model.snapshot());
+    for label in ["150.0%", "0.0%", "35.000"] {
+        assert!(screen.contains(label), "missing {label}");
+    }
+    choose(&mut wfs, "Range", "hold");
+    assert_eq!(wfs.sensors[copy].flux.range(), DisplayRange::Hold);
+    choose(&mut wfs, "Range", "auto");
+    assert_eq!(wfs.sensors[copy].flux.range(), DisplayRange::Auto);
+    assert!(render(&mut wfs, model.snapshot()).contains("100.0%"));
+    choose(&mut wfs, "Normalization", "none");
+    assert!(!render(&mut wfs, model.snapshot()).contains("100.0%"));
+}
+
+#[test]
+fn detector_symmetric_range_and_manual_edits_are_specific_to_a_view() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    wfs.toggle_settings();
+    choose(&mut wfs, "Range", "sym");
+    choose(&mut wfs, "Limit", "12.5");
+    let colors = &mut wfs.sensors[0].detector.colors;
+    assert!(colors.edit(Field::Limit, "0").is_err());
+    let levels = colors.levels().unwrap();
+    assert_eq!((levels.black, levels.white), (-12.5, 12.5));
+    let saved = serde_json::to_string(&wfs.saved_views()).unwrap();
+    let mut copy = Wfs::default();
+    copy.configure(Some(&views()));
+    copy.restore_views(&serde_json::from_str(&saved).unwrap());
+    let restored = &copy.sensors[0].detector.colors;
+    assert_eq!(restored.range(), DisplayRange::Symmetric);
+    assert_eq!(restored.levels(), Some(levels));
+    choose(&mut wfs, "Range", "custom");
+    choose(&mut wfs, "White", "20");
+    assert_eq!(wfs.sensors[0].detector.colors.levels().unwrap().white, 20.);
+    choose(&mut wfs, "Range", "auto");
+    assert_eq!(wfs.sensors[0].detector.colors.range(), DisplayRange::Auto);
+    assert_eq!(wfs.sensors[0].detector.colors.levels(), None);
+}
+
+#[test]
+fn detector_auto_tracks_new_frames_while_hold_freezes_display_only() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let (mut model, mut frames) = detector_fixture();
+    observe(&mut wfs, &mut model, true);
+    model.reduce_event(group(frames.clone()));
+    wfs.toggle_settings();
+    choose(&mut wfs, "Range", "auto");
+    let levels = |wfs: &mut Wfs, model: &ClientModel| {
+        render(wfs, model.snapshot());
+        wfs.sensors[0].detector.colors.levels().unwrap().white
+    };
+    assert_eq!(levels(&mut wfs, &model), 16.);
+    for (offset, expected) in [(10, 26.), (20, 26.)] {
+        frames[0].bytes = Arc::new(SampleBytes::new(
+            (1u16..=16)
+                .flat_map(|v| (v + offset).to_le_bytes())
+                .collect(),
+        ));
+        for frame in &mut frames {
+            frame.sample_revision += 1;
+            frame.header.as_mut().unwrap().sequence += 1;
+        }
+        model.reduce_event(group(frames.clone()));
+        assert_eq!(levels(&mut wfs, &model), expected);
+        if offset == 10 {
+            choose(&mut wfs, "Range", "hold");
+        }
+    }
+    choose(&mut wfs, "Reset levels", "");
+    assert_eq!(levels(&mut wfs, &model), 36.);
+}

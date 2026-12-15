@@ -217,7 +217,7 @@ pub(crate) fn paint_colorbar(
     colormap: &ScalarColormap,
     levels: Option<(f64, f64)>,
 ) {
-    paint_colorbar_with(ui, rect, levels, egui::Align::Min, |level| {
+    paint_colorbar_with(ui, rect, levels, egui::Align::Min, "", |level| {
         crate::colormap::sample(level, colormap)
     });
 }
@@ -227,6 +227,7 @@ pub(crate) fn paint_colorbar_with(
     rect: egui::Rect,
     levels: Option<(f64, f64)>,
     align: egui::Align,
+    suffix: &str,
     color: impl Fn(u8) -> egui::Color32,
 ) {
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
@@ -267,7 +268,10 @@ pub(crate) fn paint_colorbar_with(
         painter.text(
             position,
             align,
-            value.map_or_else(|| "—".into(), crate::array_display::format_level),
+            value.map_or_else(
+                || "—".into(),
+                |v| format!("{}{suffix}", crate::array_display::format_level(v)),
+            ),
             egui::FontId::monospace(11.0),
             ui.visuals().text_color(),
         );

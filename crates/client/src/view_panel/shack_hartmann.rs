@@ -6,7 +6,9 @@ pub(super) mod render;
 
 use serde::{Deserialize, Serialize};
 
-use crate::array_display::{DisplayLevels, Scale, ScaleSettings, percentile_bounds};
+use crate::array_display::{
+    DisplayLevels, FluxNormalization, Scale, ScaleSettings, percentile_bounds, select_quantile,
+};
 use crate::operator_view::{ColormapCatalog, ScalarColormap};
 
 /// Existing Shack–Hartmann summary measurements available in each pixel panel.
@@ -73,6 +75,7 @@ impl ShackHartmannMeasurement {
 pub struct ShackHartmannFluxScale {
     pub low: f64,
     pub high: f64,
+    multiplier: f64,
 }
 
 impl ShackHartmannFluxScale {
@@ -84,7 +87,11 @@ impl ShackHartmannFluxScale {
             .map(f64::from)
             .map(|flux| [flux, flux])
             .reduce(|[low, high], [flux, _]| [low.min(flux), high.max(flux)])?;
-        Some(Self { low, high })
+        Some(Self {
+            low,
+            high,
+            multiplier: 1.0,
+        })
     }
 
     pub const DEFAULT_PALETTE: &str = "Blue–cyan";
@@ -102,16 +109,37 @@ impl ShackHartmannFluxScale {
     /// Flux is already calibrated. Ignore rejected lenslets before computing
     /// quantiles, and never round fractional measurements to detector counts.
     pub fn automatic(settings: &ScaleSettings, values: impl Iterator<Item = f32>) -> Option<Self> {
-        let values = values.filter(|v| v.is_finite() && (settings.scale != Scale::Log || *v > 0.0));
-        if settings.percentile == 100.0 {
-            return Self::new(values);
+        let relative = settings.flux_normalization == FluxNormalization::RelativeToMedian;
+        if !relative && settings.percentile == 100.0 {
+            return Self::new(values.filter(|v| settings.scale != Scale::Log || *v > 0.0));
         }
-        let mut values: Vec<_> = values.map(f64::from).collect();
+        let mut values: Vec<_> = values.filter(|v| v.is_finite()).map(f64::from).collect();
         if values.is_empty() {
             return None;
         }
+        // The denominator describes the entire valid pupil, independent
+        // of clipping and of which samples can be plotted logarithmically.
+        let multiplier = if relative {
+            let median = select_quantile(&mut values, 0.5);
+            if median <= 0.0 {
+                return None;
+            }
+            100.0 / median
+        } else {
+            1.0
+        };
+        if settings.scale == Scale::Log {
+            values.retain(|v| *v > 0.);
+            if values.is_empty() {
+                return None;
+            }
+        }
         let (low, high) = percentile_bounds(&mut values, settings.percentile);
-        Some(Self { low, high })
+        Some(Self {
+            low: low * multiplier,
+            high: high * multiplier,
+            multiplier,
+        })
     }
 
     pub fn from_samples(
@@ -132,14 +160,16 @@ impl ShackHartmannFluxScale {
     }
 
     pub fn effective(settings: &ScaleSettings, automatic: Option<Self>) -> Option<Self> {
-        settings
-            .levels
-            .get()
-            .map(|l| Self {
-                low: l.black,
-                high: l.white,
-            })
-            .or(automatic)
+        let multiplier = match settings.flux_normalization {
+            FluxNormalization::None => 1.0,
+            FluxNormalization::RelativeToMedian => automatic?.multiplier,
+        };
+        let levels = settings.effective_levels(automatic.map(Self::levels))?;
+        Some(Self {
+            low: levels.black,
+            high: levels.white,
+            multiplier,
+        })
     }
 
     /// Build the nonlinear transform once per map. A uniform field retains
@@ -150,7 +180,7 @@ impl ShackHartmannFluxScale {
             let fraction = if settings.scale == Scale::Log && flux <= 0.0 {
                 0.0
             } else {
-                normalization.map_or(0.5, |n| n.fraction(f64::from(flux)))
+                normalization.map_or(0.5, |n| n.fraction(f64::from(flux) * self.multiplier))
             };
             settings.rgb(fraction, Self::gradient)
         }
@@ -209,8 +239,10 @@ impl ShackHartmannPresentation {
     pub(super) fn normalized(mut self) -> Self {
         self.overlay_opacity = finite_or(self.overlay_opacity, 0.85).clamp(0.05, 1.0);
         self.slope_scale = finite_or(self.slope_scale, 1.0).clamp(0.1, 8.0);
-        if self.flux.levels.get().is_none() {
-            self.flux.levels.set(self.legacy_flux_levels.take());
+        if self.flux.levels.get().is_none()
+            && let Some(levels) = self.legacy_flux_levels.take()
+        {
+            let _ = self.flux.set_levels(levels);
         }
         self.legacy_flux_scale = 0.0;
         self
@@ -250,6 +282,85 @@ mod tests {
         assert_eq!((clipped.low, clipped.high), (1.5, 2.5));
         assert_eq!(clipped.colors(&settings)(1.), Flux::gradient(0.));
         assert!(Flux::from_samples(&settings, &samples[1..3]).is_none());
+    }
+
+    #[test]
+    fn median_flux_uses_valid_lenslets_and_keeps_a_fixed_percent_range() {
+        let mut settings = ScaleSettings::flux();
+        settings.linear_threshold = Some(12.);
+        settings.set_flux_normalization(FluxNormalization::RelativeToMedian);
+        assert_eq!(settings.linear_threshold, None);
+        let sample = |flux, valid| SubapertureMeasurement {
+            flux,
+            valid,
+            slope: None,
+        };
+        let samples = [
+            sample(Some(1000.), true),
+            sample(Some(3000.), true),
+            sample(Some(1.), false),
+            sample(None, true),
+            sample(Some(f32::INFINITY), true),
+        ];
+        let automatic = Flux::from_samples(&settings, &samples).unwrap();
+        assert_eq!((automatic.low, automatic.high), (50., 150.));
+        let selected = Flux::effective(&settings, Some(automatic)).unwrap();
+        assert_eq!((selected.low, selected.high), (0., 150.));
+        let mid = selected.colors(&settings)(2000.);
+        assert_eq!(mid, Flux::gradient(2. / 3.));
+        let brighter = Flux::automatic(&settings, [2000., 4000., 6000.].into_iter());
+        assert_eq!(
+            Flux::effective(&settings, brighter)
+                .unwrap()
+                .colors(&settings)(4000.),
+            mid
+        );
+        assert_eq!(samples[0].flux, Some(1000.));
+        for values in [[-1., 1.], [-3., -1.], [f32::NAN, 0.]] {
+            assert!(
+                Flux::effective(&settings, Flux::automatic(&settings, values.into_iter()))
+                    .is_none()
+            );
+        }
+        settings.set_flux_normalization(FluxNormalization::None);
+        assert_eq!(settings, ScaleSettings::flux());
+    }
+
+    #[test]
+    fn median_is_independent_of_log_filtering_and_percentile_clipping() {
+        let mut settings = ScaleSettings::flux();
+        settings.scale = Scale::Log;
+        settings.percentile = 75.;
+        settings.set_flux_normalization(FluxNormalization::RelativeToMedian);
+        assert_eq!(settings.levels.get().unwrap().black, 1.);
+        // The median is 2 including the zero. The positive quartiles are 2 and 6.
+        let range = Flux::automatic(&settings, [0., 1., 3., 9.].into_iter()).unwrap();
+        assert_eq!((range.low, range.high), (100., 300.));
+        assert_eq!(range.colors(&settings)(0.), Flux::gradient(0.));
+    }
+
+    #[test]
+    fn hold_on_a_uniform_flux_frame_centres_its_value_and_survives_the_next_frame() {
+        let settings = ScaleSettings::flux();
+        let flat = Flux::from_samples(
+            &settings,
+            &[SubapertureMeasurement {
+                flux: Some(42.),
+                valid: true,
+                slope: None,
+            }],
+        )
+        .unwrap();
+        settings.set_range(
+            crate::array_display::DisplayRange::Hold,
+            Some(flat.levels()),
+        );
+        let brighter = Flux::new([70., 80.].into_iter());
+        let held = Flux::effective(&settings, brighter).unwrap();
+        assert_eq!(held.low.midpoint(held.high), 42.);
+        assert!(held.low < held.high);
+        assert_eq!(held.colors(&settings)(42.), Flux::gradient(0.5));
+        assert_eq!(held.colors(&settings)(70.), Flux::gradient(1.0));
     }
 
     #[test]

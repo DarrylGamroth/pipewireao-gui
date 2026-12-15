@@ -4,7 +4,7 @@ use super::{
     flux_scale, show_settings_grid,
 };
 use crate::{
-    array_display::{self, DisplayLevels, Scale},
+    array_display::{self, DisplayLevels, DisplayRange, FluxNormalization, Scale},
     client::ClientSnapshot,
     settings_search::Section,
     view_panel::WfsSamples,
@@ -20,7 +20,7 @@ impl WfsOverlay {
         Section::new("Flux colour scale")
             .keywords(concat!(
                 "Subaperture flux Colormap Blue–cyan Scale Linear Log Symmetric log ",
-                "ASINH Power Percentile Threshold Exponent Black White Reset levels"
+                "ASINH Power Percentile Threshold Exponent Black White Reset levels Range Auto Hold Custom Symmetric Limit Normalization Relative to median"
             ))
             .matching_child(crate::colormap::matches_settings(ui, &self.catalog))
             .id_salt(("wfs-flux", id))
@@ -62,7 +62,24 @@ impl WfsOverlay {
                 .response
                 .labelled_by(label.id);
             ui.end_row();
-            let mut bounds = levels.unwrap_or(DisplayLevels {
+            let label = ui.label("Normalization");
+            let mut normalization = settings.flux_normalization;
+            egui::ComboBox::from_id_salt("flux-normalization")
+                .selected_text(normalization.label())
+                .show_ui(ui, |ui| {
+                    for choice in FluxNormalization::ALL {
+                        ui.selectable_value(&mut normalization, choice, choice.label());
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ui.end_row();
+            if normalization != settings.flux_normalization {
+                settings.set_flux_normalization(normalization);
+                self.flux_drag_start.set(None);
+                return;
+            }
+            let bounds = levels.unwrap_or(DisplayLevels {
                 black: 0.,
                 white: 1.,
             });
@@ -74,40 +91,39 @@ impl WfsOverlay {
                 &mut settings.percentile,
                 bounds,
             ) {
-                settings.levels.set(None);
+                settings.reset_levels();
                 self.flux_drag_start.set(None);
                 return;
             }
-            if levels.is_some() {
-                let speed = ((bounds.white - bounds.black).abs() / 200.).max(0.01);
-                let mut changed = false;
-                for (name, value) in [("Black", &mut bounds.black), ("White", &mut bounds.white)] {
-                    let label = ui.label(name);
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(value)
-                                .speed(speed)
-                                .update_while_editing(false),
-                        )
-                        .labelled_by(label.id)
-                        .changed();
-                    ui.end_row();
-                }
-                if changed && let Err(error) = settings.set_levels(bounds) {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                    ui.end_row();
-                }
-            } else if settings.scale == Scale::Log {
-                ui.weak("No positive display range");
-                ui.end_row();
+            let mode = settings.range(DisplayRange::Auto);
+            if let Some((choice, bounds)) = array_display::range_controls(
+                ui,
+                mode,
+                settings.scale,
+                settings.levels.get().or(levels),
+                normalization.suffix(),
+            ) {
+                settings.set_range(choice, bounds);
+                self.flux_drag_start.set(None);
             }
-            let manual = settings.levels.get().is_some();
-            ui.label(if manual { "Manual" } else { "Auto" });
+            if levels.is_none() {
+                if normalization == FluxNormalization::RelativeToMedian {
+                    ui.weak("Waiting for a positive median flux");
+                    ui.end_row();
+                } else if settings.scale == Scale::Log {
+                    ui.weak("No positive display range");
+                    ui.end_row();
+                }
+            }
+            ui.label("");
             if ui
-                .add_enabled(manual, egui::Button::new("Reset levels"))
+                .add_enabled(
+                    mode != DisplayRange::Auto,
+                    egui::Button::new("Reset levels"),
+                )
                 .clicked()
             {
-                settings.levels.set(None);
+                settings.reset_levels();
                 self.flux_drag_start.set(None);
             }
             ui.end_row();

@@ -138,9 +138,11 @@ press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
 **Detector** keeps the brightest pixel in each bin, with two colour samples
 per terminal cell. In **Settings**, use **Colormap** to choose a palette and
 **Colour scale** to choose Linear, Log, Symmetric log, ASINH or Power.
-Adjust **Percentile** to set both limits from the whole image, or edit
-**Black** and **White** in detector units. **Reset levels** measures the
-limits again. Each view keeps its own colour settings.
+Use **Range** to choose how the limits follow the image. **Hold** keeps
+the first frame’s limits by default. **Auto** updates them for each new
+frame. Edit **Black** and **White** for a **Custom** range in detector units,
+or choose **Symmetric** to enter one positive limit around zero.
+**Reset levels** measures the limits again. Each view keeps its own colour settings.
 
 Use `=` and `-` to zoom in and out around the selected subaperture, or `0`
 to fit the whole detector. You can also click **Zoom +**, **Zoom -** or
@@ -150,8 +152,9 @@ rescaling its colours. The zoom is temporary. Use `+` to add a view.
 In **Flux**, press `s` and use **Colormap** and **Colour scale** to adjust
 the subaperture map and its bar together. Each copy starts with blue–cyan
 and a linear scale unless it inherits another view’s choices. Adjusting
-flux leaves the detector and other views unchanged. **Black** and **White**
-use calibrated flux units. **Reset levels** resumes automatic scaling.
+flux leaves the detector and other views unchanged. **Normalization** can
+show flux as a percentage of the median. **Reset levels** resumes automatic
+scaling in the selected units. See [Image and flux ranges](#image-and-flux-ranges).
 
 **Slopes** shows the direction of each slope with an
 arrow. Read its X and Y components above the map. Red marks invalid
@@ -455,12 +458,35 @@ in Detector, invalid subapertures are red.
 Open **Flux colour scale** in the detector settings with the flux layer
 enabled, or in a separate **Flux** view. Choose **Blue–cyan** (default)
 or a catalogued colormap such as **Viridis**. The GUI and TUI both offer
-Linear, Log, Symmetric log, ASINH and Power. Both start at **Percentile**
-100, spanning all valid finite readings in each frame. For example, 98
-sets the limits at the 2nd and 98th percentiles. Log takes its limits from
-positive readings. Editing **Black** or **White** fixes both limits until
-you use **Reset levels**, change the scale, or change the percentile.
-The layout saves these choices separately for each view.
+Linear, Log, Symmetric log, ASINH and Power. The layout saves these choices
+separately for each view.
+
+### Image and flux ranges
+
+Use **Settings → Colour scale → Range** for an image. For a Shack–Hartmann
+flux overlay or map in the GUI, use **Flux colour scale**. In the TUI, open
+**Colour scale** on the detector or flux map.
+
+| Range | Behaviour |
+| --- | --- |
+| Auto | Recalculate the limits for each new frame. This is the default for flux. |
+| Hold | Keep the current limits as new frames arrive. Images start here and use their first frame. |
+| Custom | Enter **Black** and **White**. Editing either limit or dragging the GUI colour bar selects this mode. |
+| Symmetric | Enter a positive **Limit ±** for signed data. A limit of 500 gives −500 to +500 in the source units. Log requires positive values, so it omits this choice. |
+
+**Percentile** controls the automatic limits. At 98, the lower and upper
+limits are the 2nd and 98th percentiles. Flux starts at 100 and uses all
+valid finite measurements. Log flux uses positive values for its limits.
+Changing the scale or percentile measures new limits. **Reset levels**
+does the same, or double-click the bar in the GUI.
+
+**Normalization → Relative to median** colours each lenslet by its flux
+divided by the median of the valid, finite fluxes in the same frame.
+The bar starts at 0–150% (1–150% for Log). A lenslet at half the median
+reads 50% on the bar. The selected flux and mean flux keep their calibrated
+units. If the median is missing or nonpositive, relative colours are
+unavailable. Normalization can hide changes in total illumination. To
+monitor overall dimming, choose **None** and **Hold** in calibrated units.
 
 There is no built-in pyramid Differential signal panel or configured
 Differential-signal view kind. Adding a configured kind requires a concrete

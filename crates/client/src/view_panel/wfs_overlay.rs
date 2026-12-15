@@ -344,7 +344,10 @@ impl WfsOverlay {
             drag_start: drag,
             gradient: ShackHartmannFluxScale::gradient,
             title: "Subaperture flux",
-            units,
+            units: match layers.flux.flux_normalization {
+                crate::array_display::FluxNormalization::RelativeToMedian => Some("% of median"),
+                crate::array_display::FluxNormalization::None => units,
+            },
         }
     }
 

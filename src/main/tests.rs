@@ -432,6 +432,8 @@ fn same_source_views_keep_display_and_workspace_state_independent() {
         selected_source: None,
         selected_controls_source: None,
         display: ArrayPresentation {
+            range: pipewireao_gui::array_display::DisplayRange::Hold,
+            percentile: pipewireao_gui::array_display::DEFAULT_SCALE_PERCENTILE,
             measurements: pipewireao_gui::array_display::Measurements {
                 scope: pipewireao_gui::array_display::MeasurementScope::QueryRegion,
                 selected: vec![pipewireao_gui::array_display::RegionStatistic::Minimum],
@@ -465,6 +467,8 @@ fn same_source_views_keep_display_and_workspace_state_independent() {
         selected_source: None,
         selected_controls_source: None,
         display: ArrayPresentation {
+            range: pipewireao_gui::array_display::DisplayRange::Hold,
+            percentile: pipewireao_gui::array_display::DEFAULT_SCALE_PERCENTILE,
             measurements: pipewireao_gui::array_display::Measurements {
                 scope: pipewireao_gui::array_display::MeasurementScope::WholeImage,
                 selected: Vec::new(),

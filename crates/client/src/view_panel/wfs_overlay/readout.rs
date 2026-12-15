@@ -364,6 +364,10 @@ impl WfsDetector<'_> {
         self.0.source
     }
 
+    pub fn sample_revision(self) -> u64 {
+        self.0.sample_revision
+    }
+
     /// Use the same unbinned, validated pixels and percentiles as the GUI.
     pub fn levels(
         self,

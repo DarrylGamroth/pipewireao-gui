@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    array_display::Scale,
+    array_display::{DisplayRange, FluxNormalization, Scale},
     client::{ClientIntent, ClientSnapshot},
     operator_view::{
         ColormapCatalog, OperatorViewDocument, OperatorViewSpec, OverlaySpec, ScalarColormap,
@@ -60,6 +60,9 @@ enum Field {
     View,
     Scale,
     Stretch,
+    Range,
+    Normalization,
+    Limit,
     Colormap,
     Percentile,
     Threshold,
@@ -76,6 +79,8 @@ enum Choice {
     Table(bool),
     Scale(MapScale),
     Stretch(Scale),
+    Range(DisplayRange),
+    Normalization(FluxNormalization),
     Colormap(Option<ScalarColormap>),
 }
 
@@ -376,6 +381,15 @@ impl Wfs {
                                 colors.reset_levels();
                             }
                         }
+                        Choice::Range(mode) => {
+                            let colors = sensor.colors_mut();
+                            colors.settings.set_range(mode, colors.levels());
+                            colors.automatic = None;
+                        }
+                        Choice::Normalization(mode) => {
+                            sensor.flux.settings.set_flux_normalization(mode);
+                            sensor.flux.automatic = None;
+                        }
                         Choice::Colormap(map) => sensor.colors_mut().settings.colormap = map,
                     }
                     self.changed = true;
@@ -420,6 +434,32 @@ impl Wfs {
                             }),
                         );
                     }
+                    Field::Range => {
+                        let colors = self.sensors[self.selected].colors();
+                        settings.begin_choices(
+                            row,
+                            DisplayRange::choices(colors.settings.scale).map(|mode| {
+                                (
+                                    Choice::Range(mode),
+                                    mode.label().into(),
+                                    mode == colors.range(),
+                                )
+                            }),
+                        );
+                    }
+                    Field::Normalization => {
+                        let current = self.sensors[self.selected].flux.settings.flux_normalization;
+                        settings.begin_choices(
+                            row,
+                            FluxNormalization::ALL.map(|mode| {
+                                (
+                                    Choice::Normalization(mode),
+                                    mode.label().into(),
+                                    mode == current,
+                                )
+                            }),
+                        );
+                    }
                     Field::Colormap => {
                         let sensor = &self.sensors[self.selected];
                         let current = sensor.colors().palette();
@@ -440,6 +480,7 @@ impl Wfs {
                     | Field::Threshold
                     | Field::Exponent
                     | Field::Percentile
+                    | Field::Limit
                     | Field::Black
                     | Field::White => settings.begin_edit(row, ()),
                     _ => {}

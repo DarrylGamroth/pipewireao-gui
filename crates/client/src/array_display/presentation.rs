@@ -1,3 +1,4 @@
+use super::{DisplayRange, FluxNormalization};
 use egui;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,9 @@ pub struct ScaleSettings {
     pub percentile: f64,
     pub linear_threshold: Option<f64>,
     pub power_exponent: f64,
+    // Older views have no mode. Their default depends on the product.
+    range: std::cell::Cell<Option<DisplayRange>>,
+    pub flux_normalization: FluxNormalization,
     pub levels: std::cell::Cell<Option<DisplayLevels>>,
 }
 
@@ -48,6 +52,8 @@ impl Default for ScaleSettings {
             percentile: super::DEFAULT_SCALE_PERCENTILE,
             linear_threshold: None,
             power_exponent: super::default_power_exponent(),
+            range: Default::default(),
+            flux_normalization: Default::default(),
             levels: Default::default(),
         }
     }
@@ -72,11 +78,18 @@ impl ScaleSettings {
         if !super::SCALE_PERCENTILE_RANGE.contains(&self.percentile) {
             self.percentile = 100.0;
         }
-        self.levels.set(
-            self.levels
-                .get()
-                .filter(|levels| self.normalize(*levels).is_some()),
-        );
+        let mode = self.range(DisplayRange::Auto);
+        let levels = self
+            .levels
+            .get()
+            .filter(|levels| self.normalize(*levels).is_some());
+        if mode == DisplayRange::Symmetric && self.scale == super::Scale::Log
+            || matches!(mode, DisplayRange::Symmetric | DisplayRange::Custom) && levels.is_none()
+        {
+            self.reset_levels();
+        } else if self.range.get().is_some() || levels.is_some() {
+            self.set_range(mode, levels);
+        }
     }
 
     pub fn normalize(&self, levels: DisplayLevels) -> Option<super::Normalization> {
@@ -89,6 +102,56 @@ impl ScaleSettings {
         )
     }
 
+    pub fn range(&self, default: DisplayRange) -> DisplayRange {
+        self.range.get().unwrap_or_else(|| {
+            if self.levels.get().is_some() {
+                DisplayRange::Custom
+            } else {
+                default
+            }
+        })
+    }
+
+    pub fn set_range(&self, mode: DisplayRange, current: Option<DisplayLevels>) {
+        self.levels.set(mode.initial(current, self.scale));
+        self.range.set(Some(mode));
+    }
+
+    pub fn reset_levels(&self) {
+        self.range.set(None);
+        self.levels.set(None);
+    }
+
+    pub fn effective_levels(&self, automatic: Option<DisplayLevels>) -> Option<DisplayLevels> {
+        if self.range.get() == Some(DisplayRange::Hold) && self.levels.get().is_none() {
+            self.set_range(DisplayRange::Hold, automatic);
+        }
+        self.levels.get().or(automatic)
+    }
+
+    pub fn set_flux_normalization(&mut self, mode: FluxNormalization) {
+        if self.flux_normalization == mode {
+            return;
+        }
+        self.flux_normalization = mode;
+        // Neither manual limits nor a threshold in ADU can carry over to percent.
+        self.linear_threshold = None;
+        self.reset_levels();
+        if mode == FluxNormalization::RelativeToMedian {
+            self.set_range(
+                DisplayRange::Custom,
+                Some(DisplayLevels {
+                    black: if self.scale == super::Scale::Log {
+                        1.
+                    } else {
+                        0.
+                    },
+                    white: 150.,
+                }),
+            );
+        }
+    }
+
     pub fn set_levels(&self, levels: DisplayLevels) -> Result<(), &'static str> {
         if self.normalize(levels).is_none() {
             return Err(if self.scale == super::Scale::Log {
@@ -98,6 +161,7 @@ impl ScaleSettings {
             });
         }
         self.levels.set(Some(levels));
+        self.range.set(Some(DisplayRange::Custom));
         Ok(())
     }
 
@@ -119,6 +183,8 @@ pub struct ArrayPresentation {
     pub linear_threshold: Option<f64>,
     pub power_exponent: f64,
     pub show_overview: bool,
+    pub range: DisplayRange,
+    pub percentile: f64,
     pub levels: Option<DisplayLevels>,
     pub query_region: Option<QueryRegion>,
     pub show_query_statistics: bool,
@@ -145,6 +211,10 @@ struct SavedArrayPresentation {
     power_exponent: f64,
     #[serde(default = "default_show_overview")]
     show_overview: bool,
+    #[serde(default)]
+    range: DisplayRange,
+    #[serde(default)]
+    percentile: f64,
     levels: Option<DisplayLevels>,
     query_region: Option<QueryRegion>,
     #[serde(default)]
@@ -193,6 +263,12 @@ impl From<SavedArrayPresentation> for ArrayPresentation {
             linear_threshold: saved.linear_threshold,
             power_exponent: super::scale::valid_power_exponent(saved.power_exponent),
             show_overview: saved.show_overview,
+            range: saved.range,
+            percentile: if super::SCALE_PERCENTILE_RANGE.contains(&saved.percentile) {
+                saved.percentile
+            } else {
+                super::DEFAULT_SCALE_PERCENTILE
+            },
             levels: saved.levels,
             query_region: saved.query_region,
             show_query_statistics: measurements.scope == super::MeasurementScope::QueryRegion

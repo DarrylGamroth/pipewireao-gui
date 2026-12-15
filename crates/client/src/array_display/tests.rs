@@ -1532,6 +1532,8 @@ fn binding_a_different_source_resets_source_scoped_display_state() {
 fn presentation_round_trip_preserves_only_panel_owned_display_state() {
     let presentation = ArrayPresentation {
         scale: crate::array_display::Scale::Linear,
+        range: crate::array_display::DisplayRange::Hold,
+        percentile: crate::array_display::DEFAULT_SCALE_PERCENTILE,
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
@@ -1590,6 +1592,8 @@ fn invalid_persisted_presentation_uses_safe_source_defaults() {
     let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
     display.restore_presentation(&ArrayPresentation {
         scale: crate::array_display::Scale::Linear,
+        range: crate::array_display::DisplayRange::Hold,
+        percentile: crate::array_display::DEFAULT_SCALE_PERCENTILE,
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,

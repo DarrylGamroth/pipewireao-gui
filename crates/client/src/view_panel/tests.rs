@@ -498,7 +498,12 @@ fn flux_settings_use_the_shared_palette_and_restore_independently_of_pixels() {
         );
     harness.get_by_label("Flux colour scale").click();
     harness.run_steps(4);
-    for (field, choice) in [("Colormap", "Viridis"), ("Scale", "Power")] {
+    for (field, choice) in [
+        ("Colormap", "Viridis"),
+        ("Scale", "Power"),
+        ("Normalization", "Relative to median"),
+        ("Range", "Hold"),
+    ] {
         harness
             .get_by_role_and_label(egui::Role::ComboBox, field)
             .click();
@@ -523,6 +528,13 @@ fn flux_settings_use_the_shared_palette_and_restore_independently_of_pixels() {
     };
     assert_eq!(layers.flux.colormap, Some(ScalarColormap::Viridis));
     assert_eq!(layers.flux.scale, Scale::Power);
+    use crate::array_display::{DisplayRange, FluxNormalization};
+    assert_eq!(
+        layers.flux.flux_normalization,
+        FluxNormalization::RelativeToMedian
+    );
+    assert_eq!(layers.flux.range(DisplayRange::Auto), DisplayRange::Hold);
+    assert_eq!(layers.flux.levels.get().unwrap().white, 150.);
 }
 
 #[test]
@@ -1606,6 +1618,8 @@ fn explicit_source_and_display_presentation_survive_reconnection() {
             selected: vec![crate::array_display::RegionStatistic::Minimum],
         },
         scale: crate::array_display::Scale::Linear,
+        range: crate::array_display::DisplayRange::Hold,
+        percentile: crate::array_display::DEFAULT_SCALE_PERCENTILE,
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
@@ -1737,6 +1751,8 @@ fn choosing_a_different_source_records_a_match_and_resets_source_scoped_presenta
             selected: vec![crate::array_display::RegionStatistic::Minimum],
         },
         scale: crate::array_display::Scale::Linear,
+        range: crate::array_display::DisplayRange::Hold,
+        percentile: crate::array_display::DEFAULT_SCALE_PERCENTILE,
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,

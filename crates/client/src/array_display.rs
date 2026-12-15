@@ -6,6 +6,7 @@ mod histogram;
 mod measurement_tests;
 mod measurements;
 mod presentation;
+mod range;
 mod render;
 mod scale;
 mod textures;
@@ -20,8 +21,10 @@ use measurements::StatisticsCache;
 use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
 pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, ScaleSettings, Viewport};
+pub(crate) use range::range_controls;
+pub use range::{DisplayRange, FluxNormalization};
 pub use render::{DEFAULT_SCALE_PERCENTILE, SCALE_PERCENTILE_RANGE};
-pub(crate) use render::{format_level, percentile_bounds};
+pub(crate) use render::{format_level, percentile_bounds, select_quantile};
 
 pub(crate) struct AdditionalScale<'a> {
     pub automatic_levels: Option<DisplayLevels>,
@@ -49,6 +52,7 @@ impl AdditionalScale<'_> {
             rect,
             levels.map(|levels| (levels.black, levels.white)),
             egui::Align::Min,
+            self.settings.flux_normalization.suffix(),
             |value| {
                 let [r, g, b] = self.settings.rgb(f64::from(value) / 255.0, self.gradient);
                 egui::Color32::from_rgb(r, g, b)
@@ -58,10 +62,16 @@ impl AdditionalScale<'_> {
 
     fn update(&self, response: &egui::Response) -> Option<DisplayLevels> {
         if response.double_clicked_by(egui::PointerButton::Primary) {
-            self.settings.levels.set(None);
+            self.settings.reset_levels();
             self.drag_start.set(None);
         }
-        if let Some(levels) = self.settings.levels.get().or(self.automatic_levels) {
+        if self.settings.flux_normalization == FluxNormalization::RelativeToMedian
+            && self.automatic_levels.is_none()
+        {
+            self.drag_start.set(None);
+            return None;
+        }
+        if let Some(levels) = self.settings.effective_levels(self.automatic_levels) {
             let mut start = self.drag_start.get();
             if let Some(((black, white), delta)) =
                 colorbar_drag(response, (levels.black, levels.white), &mut start)
@@ -72,7 +82,7 @@ impl AdditionalScale<'_> {
             }
             self.drag_start.set(start);
         }
-        self.settings.levels.get().or(self.automatic_levels)
+        self.settings.effective_levels(self.automatic_levels)
     }
 }
 
@@ -155,7 +165,9 @@ pub(crate) struct ArrayDisplay {
     normalization: Option<Normalization>,
     black: f64,
     white: f64,
+    range: DisplayRange,
     levels_initialized: bool,
+    levels_sample: Option<(Option<crate::client::NodeIdentity>, u64, Option<usize>)>,
     scale_percentile: f64,
     rendered: Option<RenderKey>,
     texture: Option<Arc<egui::TextureHandle>>,
@@ -283,7 +295,9 @@ impl ArrayDisplay {
             normalization: None,
             black: 0.0,
             white: 1.0,
+            range: DisplayRange::Hold,
             levels_initialized: false,
+            levels_sample: None,
             scale_percentile: DEFAULT_SCALE_PERCENTILE,
             rendered: None,
             texture: None,
@@ -323,6 +337,7 @@ impl ArrayDisplay {
 
     pub(crate) fn invalidate_source_frame(&mut self) {
         self.rendered = None;
+        self.levels_sample = None;
         self.whole_statistics.clear();
         self.query_statistics.clear();
         self.histogram.clear();
@@ -339,6 +354,7 @@ impl ArrayDisplay {
         self.black = 0.0;
         self.white = 1.0;
         self.levels_initialized = false;
+        self.range = DisplayRange::Hold;
         self.scale_percentile = DEFAULT_SCALE_PERCENTILE;
         self.query_region = None;
         self.query_enabled = false;
@@ -354,10 +370,14 @@ impl ArrayDisplay {
             linear_threshold: self.linear_threshold,
             power_exponent: self.power_exponent,
             show_overview: self.show_overview,
-            levels: self.levels_initialized.then_some(DisplayLevels {
-                black: self.black,
-                white: self.white,
-            }),
+            range: self.range,
+            percentile: self.scale_percentile,
+            levels: (self.levels_initialized && self.range != DisplayRange::Auto).then_some(
+                DisplayLevels {
+                    black: self.black,
+                    white: self.white,
+                },
+            ),
             query_region: self.query_region,
             show_query_statistics: self.measurements.scope == MeasurementScope::QueryRegion
                 && !self.measurements.selected.is_empty()
@@ -377,6 +397,9 @@ impl ArrayDisplay {
             self.colormap = colormap;
         }
         self.scale = presentation.scale;
+        self.scale_percentile = presentation.percentile;
+        self.range = presentation.range;
+        self.levels_sample = None;
         self.power_exponent = valid_power_exponent(presentation.power_exponent);
         self.show_overview = presentation.show_overview;
         self.linear_threshold = presentation
@@ -384,6 +407,8 @@ impl ArrayDisplay {
             .filter(|value| value.is_finite() && *value > 0.0);
         if let Some(levels) = presentation
             .levels
+            .filter(|_| self.range != DisplayRange::Auto)
+            .filter(|levels| self.range != DisplayRange::Symmetric || levels.black == -levels.white)
             .filter(|levels| levels.black.is_finite() && levels.white.is_finite())
             .filter(|levels| levels.black < levels.white)
             .filter(|levels| self.scale != Scale::Log || levels.black > 0.0)
@@ -392,6 +417,9 @@ impl ArrayDisplay {
             self.white = levels.white;
             self.levels_initialized = true;
         } else {
+            if self.range != DisplayRange::Auto {
+                self.range = DisplayRange::Hold;
+            }
             self.black = 0.0;
             self.white = 1.0;
             self.levels_initialized = false;
@@ -602,6 +630,7 @@ impl ArrayDisplay {
             layout.colorbar,
             self.normalization.map(|scale| (scale.black, scale.white)),
             align,
+            "",
             |level| crate::colormap::sample(level, &self.colormap),
         );
 
@@ -679,6 +708,7 @@ impl ArrayDisplay {
             ("Zoom", "Scroll / right-drag"),
             ("Brightness / contrast", "Drag colour bar"),
             ("Reset levels", "Double-click colour bar"),
+            ("Range", "Settings → Colour scale → Range"),
             ("Panel Settings", "Right-click"),
         ];
         if self.query_enabled {
@@ -726,7 +756,7 @@ impl ArrayDisplay {
                 });
             });
         Section::new("Colour scale")
-            .keywords("Scale Exponent Linear threshold Percentile Black White Minimum Maximum levels reset")
+            .keywords("Scale Exponent Linear threshold Percentile Range Auto Hold Custom Symmetric Limit Black White Minimum Maximum levels reset")
             .matching_child(crate::settings_search::matches_any(
                 ui,
                 Scale::ALL.map(Scale::label),
@@ -995,12 +1025,31 @@ impl ArrayDisplay {
                 &mut self.scale_percentile,
                 limits,
             ) {
-                self.levels_initialized = false;
+                self.refresh_levels(frame);
+                return;
+            }
+            if let Some((mode, bounds)) = range_controls(
+                ui,
+                self.range,
+                self.scale,
+                self.levels_initialized.then_some(limits),
+                "",
+            ) {
+                self.range = mode;
                 self.colorbar_drag_start = None;
-                if let Some(frame) = frame {
-                    self.reset_levels(frame);
+                if let Some(bounds) = bounds {
+                    self.black = bounds.black;
+                    self.white = bounds.white;
+                    self.levels_initialized = true;
+                } else {
+                    self.refresh_levels(frame);
                 }
             }
+            ui.label("");
+            if ui.button("Reset levels").clicked() {
+                self.refresh_levels(frame);
+            }
+            ui.end_row();
             if self.scale == Scale::Log
                 && self.levels_initialized
                 && (self.black <= 0.0 || self.white <= 0.0)
@@ -1052,7 +1101,31 @@ impl ArrayDisplay {
     }
 
     fn initialize_levels(&mut self, frame: &dyn ScalarFrame) {
-        if !self.levels_initialized {
+        if !self.levels_initialized
+            || (self.range == DisplayRange::Auto
+                && self.levels_sample != Some(Self::sample_key(frame)))
+        {
+            self.reset_levels(frame);
+        }
+    }
+
+    fn sample_key(
+        frame: &dyn ScalarFrame,
+    ) -> (Option<crate::client::NodeIdentity>, u64, Option<usize>) {
+        (
+            frame.node_identity(),
+            frame.sample_revision(),
+            frame.shared_sample().and_then(|(_, plane)| plane),
+        )
+    }
+
+    fn refresh_levels(&mut self, frame: Option<&dyn ScalarFrame>) {
+        if self.range != DisplayRange::Auto {
+            self.range = DisplayRange::Hold;
+        }
+        self.colorbar_drag_start = None;
+        self.levels_initialized = false;
+        if let Some(frame) = frame {
             self.reset_levels(frame);
         }
     }
@@ -1109,7 +1182,7 @@ impl ArrayDisplay {
     fn update_colorbar(&mut self, response: &egui::Response, frame: &dyn ScalarFrame) -> bool {
         let previous = (self.black, self.white);
         if response.double_clicked_by(egui::PointerButton::Primary) {
-            self.reset_levels(frame);
+            self.refresh_levels(Some(frame));
         }
         if let Some(((black, white), total_delta)) = colorbar_drag(
             response,
@@ -1130,6 +1203,7 @@ impl ArrayDisplay {
             );
             let (black, white) = (normalization.inverse(black), normalization.inverse(white));
             if black.is_finite() && white.is_finite() && black < white {
+                self.range = DisplayRange::Custom;
                 (self.black, self.white) = (black, white);
             }
         }
@@ -1137,6 +1211,7 @@ impl ArrayDisplay {
     }
 
     fn reset_levels(&mut self, frame: &dyn ScalarFrame) {
+        self.levels_sample = Some(Self::sample_key(frame));
         let levels = DisplayLevels::automatic(frame, self.scale, self.scale_percentile);
         (self.black, self.white) = (levels.black, levels.white);
         self.levels_initialized = true;
