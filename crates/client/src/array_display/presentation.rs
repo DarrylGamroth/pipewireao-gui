@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::operator_view::ScalarColormap;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRegion {
     pub min_x: u32,

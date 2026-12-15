@@ -12,17 +12,19 @@ pub(super) enum AttackDirection {
 /// Snapshot identity gates target acceptance. Repaints can integrate a held
 /// target, but cannot replace it or restart an attack. Call once per real GUI
 /// frame, before any invisible layout measurement or repeated rendering.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ReadoutEnvelope<const N: usize> {
     state: Option<EnvelopeState<N>>,
 }
 
+#[derive(Clone)]
 struct EnvelopeState<const N: usize> {
     scope: egui::Id,
     snapshot: egui::Id,
     time: f64,
     targets: [f64; N],
     displayed: [f64; N],
+    peak: [f64; N],
 }
 
 impl<const N: usize> ReadoutEnvelope<N> {
@@ -55,6 +57,7 @@ impl<const N: usize> ReadoutEnvelope<N> {
                 time,
                 targets,
                 displayed: targets,
+                peak: targets.map(f64::abs),
             });
             return Some(targets);
         }
@@ -62,6 +65,9 @@ impl<const N: usize> ReadoutEnvelope<N> {
         if snapshot != state.snapshot {
             state.snapshot = snapshot;
             state.targets = targets;
+            for (peak, target) in state.peak.iter_mut().zip(targets) {
+                *peak = peak.max(target.abs());
+            }
         }
         let elapsed = time - state.time;
         state.time = time;
@@ -79,13 +85,21 @@ impl<const N: usize> ReadoutEnvelope<N> {
         Some(state.displayed)
     }
 
+    /// Only accepted snapshots can extend the scale. Baseline, time and
+    /// source changes follow exactly the same reset rules as the envelope.
+    pub(super) fn peak(&self) -> Option<[f64; N]> {
+        self.state.as_ref().map(|state| state.peak)
+    }
+
     pub(super) fn is_settling(&self) -> bool {
         self.state.as_ref().is_some_and(|state| {
             state
                 .displayed
                 .iter()
                 .zip(state.targets)
-                .any(|(shown, target)| (shown - target).abs() > 1.0e-6 * target.abs().max(1.0))
+                .zip(state.peak)
+                // A fixed floor of one masks changes in metre-scale OPD inputs.
+                .any(|((shown, target), peak)| (shown - target).abs() > 1.0e-6 * peak)
         })
     }
 }

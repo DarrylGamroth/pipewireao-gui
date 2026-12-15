@@ -1,8 +1,8 @@
 //! SHWFS detector sampling and shared scale editors for the detector and flux map.
 use pipewireao_gui::{
     array_display::{
-        DisplayLevels, DisplayRange, Normalization, POWER_EXPONENT_RANGE, SCALE_PERCENTILE_RANGE,
-        Scale, ScaleSettings,
+        DetectorMonitor, DetectorScale, DisplayLevels, DisplayRange, Normalization,
+        POWER_EXPONENT_RANGE, SCALE_PERCENTILE_RANGE, Scale, ScaleSettings,
     },
     client::NodeIdentity,
     operator_view::{ColormapCatalog, ScalarColormap},
@@ -13,19 +13,24 @@ use super::{Field, Section, Setting};
 
 #[derive(Clone)]
 pub(super) struct Detector {
+    configured_detector: DetectorScale,
     pub colors: ColourScale,
+    pub monitor: DetectorMonitor,
     sample: Option<(NodeIdentity, u64)>,
+    pub meters: pipewireao_gui::view_panel::ShackHartmannMeters,
     pub zoom: u32,
 }
 
 #[derive(Clone)]
 pub(super) struct ColourScale {
     configured: Option<ScalarColormap>,
+    pub detector: DetectorScale,
     pub settings: ScaleSettings,
     pub automatic: Option<DisplayLevels>,
 }
 
 pub(super) struct Raster<'a> {
+    pub readings: Option<[(String, Option<pipewireao_gui::view_panel::MeterLevel>); 4]>,
     pub image: WfsDetector<'a>,
     pub palette: &'a ScalarColormap,
     pub normalization: Option<Normalization>,
@@ -33,19 +38,36 @@ pub(super) struct Raster<'a> {
 }
 
 impl Detector {
-    pub fn new(configured: ScalarColormap) -> Self {
+    pub fn new(configured: ScalarColormap, detector: DetectorScale) -> Self {
         Self {
+            configured_detector: detector,
+            monitor: Default::default(),
             colors: ColourScale {
+                detector,
                 configured: Some(configured),
                 settings: ScaleSettings::default(),
                 automatic: None,
             },
             sample: None,
+            meters: Default::default(),
             zoom: 1,
         }
     }
 
-    pub fn prepare<'a>(&'a mut self, image: WfsDetector<'a>) -> Raster<'a> {
+    pub fn update_limit(&mut self, published: Option<std::num::NonZeroU16>) {
+        let detector = self.configured_detector.with_source(published);
+        let colors = &mut self.colors;
+        if colors.detector != detector {
+            let mode = detector.rebind(colors.detector, colors.range(), colors.settings.scale);
+            colors.detector = detector;
+            if mode != colors.range() {
+                colors.settings.set_range(mode, None);
+                colors.automatic = None;
+            }
+        }
+    }
+
+    pub fn prepare<'a>(&'a mut self, image: WfsDetector<'a>, id: &str) -> Raster<'a> {
         let colors = &mut self.colors;
         let settings = &colors.settings;
         let key = (image.source(), image.sample_revision());
@@ -68,6 +90,7 @@ impl Detector {
             settings.effective_levels(colors.automatic);
         }
         Raster {
+            readings: image.readings(&mut self.meters, crate::meters::time(), id),
             image,
             palette: colors.palette().expect("configured detector palette"),
             normalization,
@@ -80,6 +103,7 @@ impl ColourScale {
     pub fn flux() -> Self {
         Self {
             configured: None,
+            detector: DetectorScale::None,
             settings: ScaleSettings::flux(),
             automatic: None,
         }
@@ -87,6 +111,10 @@ impl ColourScale {
     pub fn restore(&mut self, saved: &ScaleSettings, catalog: &ColormapCatalog) {
         self.settings = saved.clone();
         self.settings.resolve(catalog);
+        if matches!(self.range(), DisplayRange::Detector(_)) {
+            let mode = self.detector.resolve(self.range(), self.settings.scale);
+            self.settings.set_range(mode, None);
+        }
         self.automatic = None;
     }
     pub fn palette(&self) -> Option<&ScalarColormap> {
@@ -141,8 +169,10 @@ impl ColourScale {
             ));
         }
         let mode = self.range();
-        rows.push(Setting::choice(Field::Range, "Range", mode.label()));
-        if let Some(levels) = self.levels() {
+        rows.push(Setting::choice(Field::Range, "Range", mode.description()));
+        if !matches!(mode, DisplayRange::Detector(_))
+            && let Some(levels) = self.levels()
+        {
             let relative = !s.flux_normalization.suffix().is_empty();
             if mode == DisplayRange::Symmetric {
                 rows.push(Setting::new(
@@ -197,7 +227,9 @@ impl ColourScale {
                     return Err("Enter a percentile from 50.01 to 100");
                 }
                 self.settings.percentile = value;
-                self.reset_levels();
+                if !matches!(self.range(), DisplayRange::Detector(_)) {
+                    self.reset_levels();
+                }
             }
             Field::Exponent if POWER_EXPONENT_RANGE.contains(&value) => {
                 self.settings.power_exponent = value

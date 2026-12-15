@@ -127,3 +127,133 @@ Formatting, native Clippy, WASM checks, browser accessibility checks and
 (93.75%) against `e662550`. LLVM reported one profile mismatch.
 The vendored Smithay toolkit still emitted five warnings. Loop writes were
 tested against a test owner. No real loop transition was needed.
+
+## SHWFS meter and hover checks, 2026-12-15
+
+Tested the main checkout at `fb8837a5` with the existing Workspace and Save
+edits preserved. The Flux hover test initially failed to find the pointed
+subaperture. It now reports its measurements without moving the selection
+or requiring detector pixels. Tests also covered relative flux, source loss,
+meter timing and scale, and the slope equations. Chromium with fixture data
+confirmed the vertical labels ⟨F⟩, x, y and ‖s‖, the equation at the pointer
+and horizontal meters inside compact readouts. The RTC supplies the summary
+values. Only the graphical level has attack and fade in the SHWFS display.
+
+Formatting, Clippy, WASM and dependency checks passed. The workspace and
+private PipeWire checks in `scripts/test-native-coverage.sh` passed with
+core `6bb95ba` and FITS `e1bceb0`. Native line coverage was 86,017 / 93,474
+(92.02%), including 697 / 712 (97.89%) instrumented Rust lines changed in
+this pass. Smithay warnings, one LLVM profile mismatch and private PipeWire
+teardown warnings remained. The checks used isolated fixtures and left
+the live Classic session and browser unchanged.
+
+## Adaptive RMS labels, 2026-12-15
+
+Tested on `main` at `fb8837a5` with the preceding uncommitted changes.
+The initial ‖s‖ label with an rms subscript exceeded its 34.5 point slot.
+Five native desktop tests also reported a missing double bar in the
+proportional font. The shared renderer now uses the bundled monospace
+symbols with a smaller, lowered rms suffix. Tests check each label’s painted
+bounds and baseline in both orientations. All 134 desktop tests passed.
+
+Chromium with synthetic data at 2100 × 544, 2100 × 659 and 2100 × 800
+showed upright labels, rotated labels and horizontal bars respectively.
+Both vertical layouts retained the RMS equation on hover. The 3840 × 2160
+check retained the numeric readouts. Formatting, Clippy, WASM and dependency
+checks passed. The native coverage script passed with private PipeWire
+lifecycle and stream checks, 86,085 / 93,545 instrumented lines (92.03%)
+and 160 / 161 changed Rust lines (99.38%). The Smithay, LLVM profile and
+private teardown warnings described above remained. No live deployment.
+
+## Shared detector and DM meters, 2026-12-15
+
+Tested the working tree on `main` at `fb8837a5` in `pipewireao-gui-public`,
+preserving the existing Workspace, graphical readout and browser edits.
+Both clients use the same signed interval, colours and display envelope.
+Tests cover matching and losing the SHWFS summary, releasing its observation,
+signed endpoints on the same side of zero, crossing zero, saturation, and
+the terminal's narrow and wide placements.
+
+With separate extrema bars the 1500 × 900 DM fixture moved the numeric
+readouts below the map. Combining them restored the side layout. The
+resize test checks the numeric Minimum label and the shared Range track
+at 1500 × 900 and 1800 × 900. Chromium showed the paired horizontal and
+vertical bars on the production browser at 2340 × 1220 and 3320 × 850.
+The TUI showed a shared horizontal range at 73 columns and a vertical
+one at 210. Live Classic CPU observations covered 188 subapertures and
+277 actuators. Both 8081 endpoints retained observation-only access.
+No control operations or hardware tests were performed on that session.
+
+The shared palette test checks 17 positions on each side of zero against
+RMS. Live RGB terminal output and Chromium confirmed the mirrored colours.
+Formatting, workspace Clippy, WASM and browser checks passed. The native
+coverage script passed its 90.01% line gate at 91.55%, including private
+PipeWire lifecycle and stream checks. Its report also counted a separate
+pre-change resize-test binary. Moving that unused binary out of the report
+directory and repeating the report on the same profiles gave 86,503 /
+93,986 lines (92.04%) and 505 / 530 changed lines (95.28%). The existing
+Smithay warnings, one LLVM profile mismatch and private PipeWire teardown
+warnings remained.
+
+## Detector and mirror limits, 2026-12-15
+
+Tested the working tree on `main` at `fb8837a5` in `pipewireao-gui-public`
+with the existing Workspace and meter edits in place. The egui regression
+initially rendered a single varying extrema line and used the map scale.
+The TUI regression also exposed a missing limit for inline feedback.
+All 19 focused tests passed after the fixes. Tests include a changed ADC
+declaration on restore, zoomed full-frame saturation, warning clearance,
+and fixed-width hover rows across sign and exponent changes.
+
+On the Classic CPU simulator, both clients showed a saturation count with
+the deliberately low 8-bit display preset. Both cleared it at the
+configured 12-bit ADC range of 0–4095 ADU. In Chromium, the DM hover
+held at ±0.8 µm OPD as the automatic map limit moved from 0.392 to
+0.608 µm OPD. The simulator and both observation-only browser endpoints
+retained their process IDs. These checks involved no RTC control writes
+or hardware measurements.
+
+`cargo fmt-project -- --check`, native workspace Clippy, WASM checks,
+browser lint and dependency checks passed. `scripts/test-native-coverage.sh`
+passed the native workspace and private PipeWire checks with 92.05% line
+coverage (86,709 of 94,196), including 217 of 228 instrumented lines
+changed in this pass (95.18%). The Smithay warnings, one LLVM profile
+mismatch and private PipeWire port teardown warnings persisted.
+
+## Source detector limits and compact mirror meters, 2026-12-15
+
+Tested `codex/detector-range` in the GUI and AdaptiveOpticsSimPipeWireHIL
+worktrees under `detector-range-20261215`. The GUI starts at `fb8837a5`
+with the existing local Workspace, colour scale and meter edits copied
+into the index (tree `93c9be33`). The producer starts at `de0fd4c`.
+
+Used the installed Classic CPU definition with Julia 1.13.5, a private
+PipeWireAO core, and a capacity-one ndarray queue. The standalone two-buffer
+setup failed buffer allocation. Using the three frame buffers required by
+Classic let the queue link negotiate. The producer advertised
+`pipewireao.detector.max-adu = 4095` for a 352 × 352 image even when its
+brightest pixel was 355 ADU. The queue used a separate node identity.
+Neither client had a range in its view configuration.
+
+* Chromium on loopback port 18086 offered only the 12-bit detector choice.
+  Frame sequence advanced from 45 to 59 across selection.
+* A temporary Ratatui test used the native adapter to observe the same
+  queue. The rendered scale showed 4095 on frames 700, 701 and 702.
+  The harness supplied fixture slopes, flux and validity to complete the
+  SHWFS group. The detector pixels and limits came from the live producer.
+* A 56 × 23 cell mirror test verified a horizontal RMS bar and a single
+  signed track spanning both extrema rows, with all three values intact.
+
+The private camera ran free-running with no RTC control writes. These
+checks cover software display and digital code limits only. They do not
+qualify full-well saturation, real-time performance or a closed loop.
+
+All 222 Julia assertions passed across managed contracts, standalone
+simulation, and optical declarations and preparation with Proper 0.4.6.
+The optical test checked a separate 16-bit sensor and an undeclared
+floating-point response. Rust formatting, workspace Clippy, WASM checks
+and browser dependency checks passed. `scripts/test-native-coverage.sh`
+passed the native suite and private browser checks with 86,819 of 94,409 lines covered (91.96%).
+The current diff covered 128 of 134 instrumented lines (95.52%). The
+existing Smithay warnings, one LLVM profile mismatch and private
+PipeWire port teardown warnings recurred.

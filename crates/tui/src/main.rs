@@ -13,6 +13,7 @@ mod app;
 mod arrange;
 mod diagnostics;
 mod measurements;
+mod meters;
 mod mirror_settings;
 mod mirror_view;
 mod mirrors;

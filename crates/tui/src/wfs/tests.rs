@@ -14,9 +14,7 @@ use pipewireao_gui::{
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
 
-pub(crate) fn views() -> OperatorViewDocument {
-    parse_and_validate(
-        r#"
+const VIEWS: &str = r#"
 schema_version: 11
 overlay:
 - id: sh
@@ -65,10 +63,10 @@ view:
   title: Pyramid detector
   source: {node_name: detector, media_name: pixels}
   overlay: pyramid
-"#,
-        crate::VIEW_LIMITS,
-    )
-    .unwrap()
+"#;
+
+pub(crate) fn views() -> OperatorViewDocument {
+    parse_and_validate(VIEWS, crate::VIEW_LIMITS).unwrap()
 }
 
 fn frame(
@@ -119,7 +117,11 @@ fn observe(wfs: &mut Wfs, model: &mut ClientModel, visible: bool) -> Vec<Adapter
 }
 
 fn render(wfs: &mut Wfs, snapshot: &ClientSnapshot) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+    render_size(wfs, snapshot, 110, 24)
+}
+
+fn render_size(wfs: &mut Wfs, snapshot: &ClientSnapshot, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
             wfs.draw_panel(
@@ -452,8 +454,14 @@ fn detector_fixture() -> (ClientModel, Vec<NdArrayFrameSnapshot>) {
         ("flux", "flux"),
         ("validity", "validity"),
     ]);
+    (model, detector_products([image, vectors, light, flags]))
+}
+
+fn detector_products(
+    [image, vectors, light, flags]: [NodeIdentity; 4],
+) -> Vec<NdArrayFrameSnapshot> {
     let floats = |v: &[f32]| v.iter().flat_map(|n| n.to_le_bytes()).collect();
-    let frames = vec![
+    vec![
         frame(
             image,
             "raw-u16",
@@ -482,8 +490,7 @@ fn detector_fixture() -> (ClientModel, Vec<NdArrayFrameSnapshot>) {
             NdArrayElementType::Bool8,
             vec![0, 1],
         ),
-    ];
-    (model, frames)
+    ]
 }
 
 fn group(frames: Vec<NdArrayFrameSnapshot>) -> AdapterEvent {
@@ -968,4 +975,132 @@ fn deleting_a_flux_copy_keeps_its_sibling_mode_and_original_sensor() {
     wfs.remove_view(flux).unwrap();
     assert_eq!(wfs.selected(), 0);
     assert_eq!(wfs.add_view(0), Some(flux));
+}
+
+#[test]
+fn detector_meters_follow_the_matched_summary_and_release_it_with_pixels() {
+    let config = VIEWS.replace(
+        "    slopes:",
+        "    summary:
+      source: {node_name: summary, media_name: stats}
+      expected_schema: pipewireao/shack-hartmann-summary-f32/1
+    slopes:",
+    );
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(
+        &parse_and_validate(&config, crate::VIEW_LIMITS).unwrap(),
+    ));
+    let (mut model, [image, vectors, light, flags, summary]) = model_with_sources([
+        ("detector", "pixels"),
+        ("slopes", "slopes"),
+        ("flux", "flux"),
+        ("validity", "validity"),
+        ("summary", "stats"),
+    ]);
+    assert_eq!(observe(&mut wfs, &mut model, true).len(), 5);
+    let mut frames = detector_products([image, vectors, light, flags]);
+    frames.push(frame(
+        summary,
+        pipewireao_gui::schemas::SHACK_HARTMANN_SUMMARY_V1,
+        vec![8],
+        NdArrayElementType::F32Le,
+        [2.0f32, 1., 123.75, 0.25, 0.5, 0.75, 0., 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    ));
+    model.reduce_event(group(frames.clone()));
+    let text = render(&mut wfs, model.snapshot());
+    for label in [
+        "⟨F⟩",
+        "123.750",
+        "xᵣₘₛ",
+        "0.2500",
+        "yᵣₘₛ",
+        "0.5000",
+        "‖s‖ᵣₘₛ",
+        "0.7500",
+    ] {
+        assert!(text.contains(label), "missing {label}: {text}");
+    }
+    // A wide panel has room for four tall meters in addition to the colour scale.
+    assert_eq!(text.matches("⟨F⟩").count(), 2);
+    assert!(text.contains("▀▀    ▀▀    ▀▀    ▀▀"));
+    let narrow = render_size(&mut wfs, model.snapshot(), 60, 48);
+    assert_eq!(narrow.matches("⟨F⟩").count(), 1);
+    assert!(narrow.contains("123.750 █████"));
+    assert!(narrow.contains("0.7500 █████"));
+    let mut snapshot = model.snapshot().clone();
+    snapshot.nodes.retain(|node| node.name != "summary");
+    assert!(!render(&mut wfs, &snapshot).contains("123.750"));
+    wfs.toggle_view();
+    let stop = observe(&mut wfs, &mut model, true);
+    assert_eq!(stop.len(), 2);
+    assert!(!render(&mut wfs, model.snapshot()).contains("123.750"));
+}
+
+#[test]
+fn detector_limits_are_source_specific_and_saturation_is_independent_of_contrast() {
+    let configured = |max| {
+        parse_and_validate(
+            &VIEWS.replacen(
+                "  overlay: sh",
+                &format!("  detector_max_adu: {max}\n  overlay: sh"),
+                1,
+            ),
+            crate::VIEW_LIMITS,
+        )
+    };
+    assert!(configured(0).is_err());
+    assert!(configured(65536).is_err());
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&configured(15).unwrap()));
+    let (mut model, frames) = detector_fixture();
+    observe(&mut wfs, &mut model, true);
+    model.reduce_event(group(frames));
+    wfs.toggle_settings();
+    choose(&mut wfs, "Range", "detector");
+    assert!(render(&mut wfs, model.snapshot()).contains("2 saturated ≥ 15 ADU"));
+    let colors = &wfs.sensors[0].detector.colors;
+    let levels = colors.levels().unwrap();
+    assert_eq!((levels.black, levels.white), (0., 15.));
+    assert_eq!(wfs.sensors[0].flux.detector, DetectorScale::None);
+    let saved = serde_json::to_string(&wfs.saved_views()).unwrap();
+    let mut copy = Wfs::default();
+    copy.configure(Some(&configured(31).unwrap()));
+    copy.restore_views(&serde_json::from_str(&saved).unwrap());
+    assert_eq!(copy.sensors[0].detector.colors.levels().unwrap().white, 31.);
+    wfs.zoom(KeyCode::Char('='));
+    assert_eq!(wfs.sensors[0].detector.zoom, 2);
+    choose(&mut wfs, "Range", "auto");
+    assert!(render(&mut wfs, model.snapshot()).contains("2 saturated ≥ 15 ADU"));
+    assert_eq!(wfs.sensors[0].detector.colors.levels().unwrap().white, 16.);
+}
+
+#[test]
+fn detector_range_uses_pipewire_metadata_even_before_the_first_sample() {
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&views()));
+    let (model, _) = detector_fixture();
+    let mut graph = model.snapshot().clone();
+    let property = |value: &str| {
+        Arc::new(std::collections::BTreeMap::from([(
+            "pipewireao.detector.max-adu".into(),
+            value.to_string(),
+        )]))
+    };
+    graph.nodes[0].info_properties = property("4095");
+    wfs.observe(&graph, vec![0]);
+    wfs.toggle_settings();
+    choose(&mut wfs, "Range", "detector");
+    let white = |w: &Wfs| w.sensors[0].detector.colors.levels().unwrap().white;
+    assert_eq!(white(&wfs), 4095.);
+    assert_eq!(wfs.sensors[0].flux.detector, DetectorScale::None);
+    graph.nodes[0].info_properties = property("1023");
+    wfs.observe(&graph, vec![0]);
+    assert_eq!(white(&wfs), 1023.);
+    graph.nodes.clear();
+    wfs.observe(&graph, vec![]);
+    assert_eq!(wfs.sensors[0].detector.colors.range(), DisplayRange::Hold);
+    assert_eq!(wfs.sensors[0].detector.colors.levels(), None);
 }

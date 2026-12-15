@@ -99,6 +99,7 @@ impl NdArrayPanel {
             binding,
             port_observation: None,
             configured_source_locked: false,
+            configured_detector: Default::default(),
             source_match_criteria: None,
             selected_source: None,
             configured_plane_name: plane_name.clone(),
@@ -278,6 +279,19 @@ impl NdArrayPanel {
         }
     }
 
+    fn update_detector_scale(&mut self, snapshot: Option<&ClientSnapshot>) {
+        let fallback = if self.port_observation.is_none()
+            && (self.configured_source_locked || self.source_match_criteria.is_none())
+        {
+            self.configured_detector
+        } else {
+            Default::default()
+        };
+        let published =
+            snapshot.and_then(|snapshot| snapshot.detector_max_adu(self.selected_source?));
+        self.display.set_detector(fallback.with_source(published));
+    }
+
     fn select_source(&mut self, source: Option<NodeIdentity>, snapshot: &ClientSnapshot) {
         if self.configured_source_locked || self.port_observation.is_some() {
             self.update(snapshot);
@@ -293,10 +307,16 @@ impl NdArrayPanel {
         if selection != self.source_match_criteria || source != self.selected_source {
             self.source_match_criteria = selection;
             self.bind_selected_source(source, true);
+            self.update_detector_scale(Some(snapshot));
         }
     }
 
     pub(super) fn update(&mut self, snapshot: &ClientSnapshot) {
+        self.update_binding(snapshot);
+        self.update_detector_scale(Some(snapshot));
+    }
+
+    fn update_binding(&mut self, snapshot: &ClientSnapshot) {
         if let Some(port) = &self.port_observation {
             let source = port.is_current(snapshot).then_some(port.source);
             self.source_match_criteria = None;
@@ -436,6 +456,7 @@ impl PanelPresentation for NdArrayPanel {
         self.plane_catalog_key = None;
         self.plane_catalog_error = None;
         self.error = None;
+        self.update_detector_scale(None);
         self.display.restore_presentation(&saved.display);
         true
     }
@@ -992,6 +1013,28 @@ view:
             }
             _ => None,
         })
+    }
+
+    #[test]
+    fn detector_range_follows_the_bound_camera_for_registered_and_generic_images() {
+        use crate::array_display::DetectorScale;
+        let mut snapshot = snapshot();
+        snapshot.connection_generation = Some(ConnectionGeneration(1));
+        snapshot.connection_status = crate::client::ConnectionStatus::Connected;
+        let max = std::num::NonZeroU16::new(4095).unwrap();
+        for mut view in views() {
+            let panel = view.ndarray_mut();
+            let props = std::collections::BTreeMap::from([(
+                "pipewireao.detector.max-adu".into(),
+                "4095".into(),
+            )]);
+            snapshot.nodes[0].info_properties = props.into();
+            panel.update(&snapshot);
+            assert_eq!(panel.display.detector, DetectorScale::Published(max));
+            snapshot.nodes[0].info_properties = Default::default();
+            panel.update(&snapshot);
+            assert_eq!(panel.display.detector, panel.configured_detector);
+        }
     }
 
     #[test]

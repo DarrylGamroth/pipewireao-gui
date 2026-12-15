@@ -100,6 +100,30 @@ impl<'a> DeformableMirrorSample<'a> {
         surface_panel::readout_targets(self.values)
     }
 
+    /// Minimum, maximum and RMS persistence uses the live sample identity and the mirror's amplitude limit when available.
+    pub fn meter_levels(
+        &self,
+        meter: &mut super::MirrorMeters,
+        time: f64,
+        presentation: &DeformableMirrorPresentation,
+        values: [f64; 3],
+        limit: f32,
+    ) -> Option<[super::MeterLevel; 2]> {
+        let scope = egui::Id::unique((
+            self.data.source(),
+            presentation.values,
+            presentation.remove_piston,
+            presentation.remove_tip_tilt,
+        ));
+        let revision = egui::Id::unique(self.data.sample_revision()?);
+        let [minimum, maximum, rms] = meter.update(time, scope, revision, values)?;
+        let limit = f64::from(self.data.mirror_limit().unwrap_or(limit));
+        Some([
+            super::MeterLevel::range(minimum, maximum, limit)?,
+            super::MeterLevel::new(rms, limit)?,
+        ])
+    }
+
     /// Count in the matched observed snapshot, independent of marker hold and fade.
     pub fn clipped_count(&self) -> Option<usize> {
         self.data.clipped_count()
@@ -589,6 +613,14 @@ impl DeformableMirrorPanel {
             return;
         };
         let count = demanded.surface_layout.actuators.len();
+        // Inline views supply amplitude limits with feedback. Resolved
+        // instruments already carry them on each compatible product.
+        if demanded.binding.units == binding.units {
+            demanded
+                .binding
+                .limiter
+                .get_or_insert_with(|| binding.limiter.clone());
+        }
         demanded.feedback_declared = true;
         demanded.frame_association = binding.frame_association;
         self.native_feedback = Some(native_feedback::NativeFeedback::new(binding, count));

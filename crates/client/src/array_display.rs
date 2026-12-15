@@ -22,7 +22,7 @@ use measurements::region_statistics;
 pub use measurements::{MeasurementScope, Measurements, RegionStatistic};
 pub use presentation::{ArrayPresentation, DisplayLevels, QueryRegion, ScaleSettings, Viewport};
 pub(crate) use range::range_controls;
-pub use range::{DisplayRange, FluxNormalization};
+pub use range::{DetectorMonitor, DetectorScale, DisplayRange, FluxNormalization};
 pub use render::{DEFAULT_SCALE_PERCENTILE, SCALE_PERCENTILE_RANGE};
 pub(crate) use render::{format_level, percentile_bounds, select_quantile};
 
@@ -113,9 +113,9 @@ use scale::{automatic_threshold, valid_power_exponent};
 use crate::operator_view::ScalarColormap;
 use crate::settings_search::Section;
 use crate::view_panel::layout::{
-    measurement_checkboxes, readout_block_height, settings_checkbox, settings_combo, show_readouts,
-    show_settings_grid,
+    measurement_checkboxes, settings_checkbox, settings_combo, show_settings_grid,
 };
+use crate::view_panel::meters;
 
 const WHOLE_IMAGE_LABEL: &str = "Whole image";
 
@@ -165,6 +165,8 @@ pub(crate) struct ArrayDisplay {
     normalization: Option<Normalization>,
     black: f64,
     white: f64,
+    pub(crate) detector: DetectorScale,
+    monitor: DetectorMonitor,
     range: DisplayRange,
     levels_initialized: bool,
     levels_sample: Option<(Option<crate::client::NodeIdentity>, u64, Option<usize>)>,
@@ -175,6 +177,7 @@ pub(crate) struct ArrayDisplay {
     measurements: Measurements,
     whole_statistics: StatisticsCache,
     query_statistics: StatisticsCache,
+    meters: [meters::Meter; 2],
     query_region: Option<QueryRegion>,
     histogram_scope: Option<MeasurementScope>,
     histogram_log_scale: bool,
@@ -295,6 +298,8 @@ impl ArrayDisplay {
             normalization: None,
             black: 0.0,
             white: 1.0,
+            detector: Default::default(),
+            monitor: Default::default(),
             range: DisplayRange::Hold,
             levels_initialized: false,
             levels_sample: None,
@@ -305,6 +310,7 @@ impl ArrayDisplay {
             measurements: Measurements::default(),
             whole_statistics: StatisticsCache::default(),
             query_statistics: StatisticsCache::default(),
+            meters: Default::default(),
             query_region: None,
             histogram_scope: None,
             histogram_log_scale: false,
@@ -338,6 +344,7 @@ impl ArrayDisplay {
     pub(crate) fn invalidate_source_frame(&mut self) {
         self.rendered = None;
         self.levels_sample = None;
+        self.meters = Default::default();
         self.whole_statistics.clear();
         self.query_statistics.clear();
         self.histogram.clear();
@@ -345,6 +352,24 @@ impl ArrayDisplay {
         self.texture = None;
         self.query_anchor = None;
         self.colorbar_drag_start = None;
+    }
+
+    pub(crate) fn set_detector(&mut self, detector: DetectorScale) {
+        if detector == self.detector {
+            return;
+        }
+        let range = detector.rebind(self.detector, self.range, self.scale);
+        self.detector = detector;
+        if self.range != range {
+            self.range = range;
+            self.colorbar_drag_start = None;
+            self.levels_initialized = false;
+            if let Some(bounds) = range.initial(None, self.scale) {
+                self.black = bounds.black;
+                self.white = bounds.white;
+                self.levels_initialized = true;
+            }
+        }
     }
 
     pub(crate) fn reset_for_source_change(&mut self) {
@@ -398,15 +423,19 @@ impl ArrayDisplay {
         }
         self.scale = presentation.scale;
         self.scale_percentile = presentation.percentile;
-        self.range = presentation.range;
+        self.range = self.detector.resolve(presentation.range, self.scale);
         self.levels_sample = None;
         self.power_exponent = valid_power_exponent(presentation.power_exponent);
         self.show_overview = presentation.show_overview;
         self.linear_threshold = presentation
             .linear_threshold
             .filter(|value| value.is_finite() && *value > 0.0);
-        if let Some(levels) = presentation
-            .levels
+        // A changed declaration takes precedence over saved bounds.
+        let saved = match (presentation.range, self.range) {
+            (DisplayRange::Detector(_), _) => self.range.initial(None, self.scale),
+            _ => presentation.levels,
+        };
+        if let Some(levels) = saved
             .filter(|_| self.range != DisplayRange::Auto)
             .filter(|levels| self.range != DisplayRange::Symmetric || levels.black == -levels.white)
             .filter(|levels| levels.black.is_finite() && levels.white.is_finite())
@@ -455,7 +484,14 @@ impl ArrayDisplay {
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
     ) -> Result<Option<DisplayedImage>, String> {
-        self.show_with_readouts(ui, frame, preserve_square_pixels, |_, _| 0.0, None, |_| {})
+        self.show_with_readouts(
+            ui,
+            frame,
+            preserve_square_pixels,
+            |_, _| (0.0, 0),
+            None,
+            |_, _| {},
+        )
     }
 
     pub(crate) fn show_with_readouts(
@@ -463,9 +499,9 @@ impl ArrayDisplay {
         ui: &mut egui::Ui,
         frame: &dyn ScalarFrame,
         preserve_square_pixels: bool,
-        additional_height: impl Fn(&egui::Ui, f32) -> f32,
+        additional_size: impl Fn(&egui::Ui, f32) -> (f32, usize),
         scale: Option<AdditionalScale<'_>>,
-        show_additional: impl FnOnce(&mut egui::Ui),
+        show_additional: impl FnOnce(&mut egui::Ui, Option<meters::Strip>),
     ) -> Result<Option<DisplayedImage>, String> {
         let max_side = ui.input(|input| input.max_texture_side);
         if frame.columns() as usize > max_side || frame.rows() as usize > max_side {
@@ -508,6 +544,12 @@ impl ArrayDisplay {
         let mut available = ui.available_size_before_wrap();
         let histogram_height = self.histogram_height(available);
         available.y -= histogram_height;
+        let channels = self
+            .measurements
+            .selected
+            .iter()
+            .filter(|s| s.meter().is_some())
+            .count();
         let mut layout = crate::scalar_viewport::ReadoutLayout::allocate(
             ui,
             available,
@@ -517,13 +559,13 @@ impl ArrayDisplay {
             scale.is_some(),
             |ui, width| {
                 let own = self.measurement_footer_height(ui, width);
-                let additional = additional_height(ui, width);
-                own + additional
-                    + if own > 0.0 && additional > 0.0 {
-                        ui.spacing().item_spacing.y
-                    } else {
-                        0.0
-                    }
+                let (additional, extra_channels) = additional_size(ui, width);
+                let gap = if own > 0.0 && additional > 0.0 {
+                    ui.spacing().item_spacing.y
+                } else {
+                    0.0
+                };
+                (own + additional + gap, channels + extra_channels)
             },
         );
         let (image, canvas) = layout.show_canvas(ui, |ui, available| {
@@ -557,10 +599,19 @@ impl ArrayDisplay {
             None
         };
         layout.show_readouts(ui, |ui| {
+            let (own, additional) = match layout.meters {
+                Some(strip) if channels > 0 => {
+                    let (a, b) = strip.split(channels);
+                    (Some(a), Some(b))
+                }
+                strip => (None, strip),
+            };
             if has_readouts {
-                self.show_measurement_readouts(ui, statistics);
+                self.show_measurement_readouts(ui, Some(frame), statistics, own);
+            } else {
+                self.meters = Default::default();
             }
-            show_additional(ui);
+            show_additional(ui, additional);
         });
         if histogram_height > 0.0 {
             self.show_histogram(
@@ -638,6 +689,18 @@ impl ArrayDisplay {
             scale.show(ui, rect, response.id.with("additional-scale"));
         }
 
+        if let Some(message) = self.monitor.warning(frame, self.detector.limit(self.range)) {
+            let badge = ui.painter().layout_no_wrap(
+                message,
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::WHITE,
+            );
+            let rect =
+                egui::Rect::from_min_size(layout.canvas.min + egui::vec2(3., 3.), badge.size());
+            let painter = ui.painter().with_clip_rect(layout.canvas);
+            painter.rect_filled(rect.expand(3.), 2., egui::Color32::DARK_RED);
+            painter.galley(rect.min, badge, egui::Color32::WHITE);
+        }
         if self.update_colorbar(&colorbar_response, frame) {
             self.normalize_levels();
             self.update_texture(ui, frame)?;
@@ -727,7 +790,7 @@ impl ArrayDisplay {
         let (canvas, _) = ui.allocate_exact_size(canvas_size, egui::Sense::hover());
         crate::view_panel::layout::paint_data_status(ui, canvas, 0.0, status);
         if has_readouts {
-            self.show_measurement_readouts(ui, None);
+            self.show_measurement_readouts(ui, None, None, None);
         }
     }
 
@@ -837,14 +900,7 @@ impl ArrayDisplay {
     }
 
     fn measurement_footer_height(&self, ui: &egui::Ui, width: f32) -> f32 {
-        readout_block_height(
-            ui,
-            width,
-            self.measurements
-                .selected
-                .iter()
-                .map(|statistic| statistic.label()),
-        )
+        meters::height(ui, width, self.measurements.selected.len())
     }
 
     /// Image statistics and any component-specific measurement choices in one grid.
@@ -922,18 +978,46 @@ impl ArrayDisplay {
     }
 
     fn show_measurement_readouts(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
+        frame: Option<&dyn ScalarFrame>,
         statistics: Option<measurements::RegionStatistics>,
+        strip: Option<meters::Strip>,
     ) {
-        show_readouts(
+        use RegionStatistic::{RootMeanSquare, StandardDeviation};
+        let region = match self.measurements.scope {
+            MeasurementScope::WholeImage => None,
+            MeasurementScope::QueryRegion => self.query_region,
+        };
+        let selected = &self.measurements.selected;
+        let mut levels = [None; 2];
+        for (i, statistic) in [RootMeanSquare, StandardDeviation].into_iter().enumerate() {
+            if selected.contains(&statistic)
+                && let (Some(frame), Some(s)) = (frame, statistics)
+            {
+                let target = if statistic == RootMeanSquare {
+                    s.root_mean_square
+                } else {
+                    s.standard_deviation
+                };
+                levels[i] = self.meters[i].update(ui, frame, region, target);
+            } else {
+                self.meters[i] = Default::default();
+            }
+        }
+        meters::show(
             ui,
-            "array-measurement-cards",
-            self.measurements.selected.iter().map(|statistic| {
+            strip,
+            selected.iter().map(|statistic| {
                 (
                     statistic.label(),
-                    statistics
-                        .map_or_else(|| "—".into(), |statistics| statistics.readout(*statistic)),
+                    statistics.map_or_else(|| "—".into(), |s| s.readout(*statistic)),
+                    statistic.meter(),
+                    match statistic {
+                        RootMeanSquare => levels[0],
+                        StandardDeviation => levels[1],
+                        _ => None,
+                    },
                 )
             }),
         );
@@ -1025,7 +1109,9 @@ impl ArrayDisplay {
                 &mut self.scale_percentile,
                 limits,
             ) {
-                self.refresh_levels(frame);
+                if !matches!(self.range, DisplayRange::Detector(_)) || self.scale == Scale::Log {
+                    self.refresh_levels(frame);
+                }
                 return;
             }
             if let Some((mode, bounds)) = range_controls(
@@ -1034,6 +1120,7 @@ impl ArrayDisplay {
                 self.scale,
                 self.levels_initialized.then_some(limits),
                 "",
+                self.detector,
             ) {
                 self.range = mode;
                 self.colorbar_drag_start = None;

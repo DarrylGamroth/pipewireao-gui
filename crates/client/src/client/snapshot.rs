@@ -87,6 +87,52 @@ impl ClientSnapshot {
         }))
     }
 
+    /// Raw ADC codes are inclusive from zero. A queue's output is a different
+    /// node, so only inherit metadata across one unambiguous queue input link.
+    pub fn detector_max_adu(&self, source: NodeIdentity) -> Option<std::num::NonZeroU16> {
+        const MAX_ADU: &str = "pipewireao.detector.max-adu";
+        if self.connection_status != ConnectionStatus::Connected
+            || self.connection_generation != Some(source.connection_generation)
+        {
+            return None;
+        }
+        let node = unique_node(
+            self.nodes
+                .iter()
+                .filter(|node| node.identity == Some(source)),
+        )?;
+        let producer = if node.device_api == "pipewireao.queue" {
+            node.client_id?;
+            let inputs = transport_input_nodes(self.nodes.iter(), node);
+            if inputs.len() != 1 {
+                return None;
+            }
+            let mut links = self
+                .links
+                .iter()
+                .filter(|link| inputs.contains(&link.input_node_id));
+            let link = links.next()?;
+            if links.next().is_some() || link.state == "unlinked" || link.state.starts_with("error")
+            {
+                return None;
+            }
+            unique_node(self.nodes.iter().filter(|candidate| {
+                candidate.identity.is_some_and(|id| {
+                    id.object_id == link.output_node_id
+                        && id.connection_generation == source.connection_generation
+                })
+            }))?
+        } else {
+            node
+        };
+        let value = producer.info_properties.get(MAX_ADU)?;
+        value
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| value.parse().ok())
+            .flatten()
+    }
+
     pub fn control_source_for(&self, video_source: NodeIdentity) -> Option<&NodeSnapshot> {
         let video = self
             .nodes

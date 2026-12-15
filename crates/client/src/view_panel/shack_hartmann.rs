@@ -25,11 +25,21 @@ pub enum ShackHartmannMeasurement {
     SlopeRmsX,
     /// Root mean square of valid Y slopes.
     SlopeRmsY,
-    /// Magnitude of the displayed X and Y RMS slopes.
+    /// Root mean square of the slope vector magnitude over valid subapertures.
     RmsMagnitude,
 }
 
 impl ShackHartmannMeasurement {
+    pub(super) fn meter(self) -> Option<super::meters::Channel> {
+        match self {
+            Self::Subapertures | Self::Valid => None,
+            Self::MeanFlux => Some(super::meters::Channel::MeanFlux),
+            Self::SlopeRmsX => Some(super::meters::Channel::SlopeX),
+            Self::SlopeRmsY => Some(super::meters::Channel::SlopeY),
+            Self::RmsMagnitude => Some(super::meters::Channel::Magnitude),
+        }
+    }
+
     pub(super) const OPTIONS: [(Self, &'static str, &'static str); 6] = [
         (
             Self::Subapertures,
@@ -44,22 +54,22 @@ impl ShackHartmannMeasurement {
         (
             Self::MeanFlux,
             "Mean flux",
-            "Mean flux over valid subapertures, using the existing display envelope.",
+            "Mean flux over valid subapertures. The bar follows the displayed value with a short fade.",
         ),
         (
             Self::SlopeRmsX,
             "Slope RMS X",
-            "RMS of valid X slopes, using the existing display envelope.",
+            "RMS of valid X slopes. The bar follows the displayed value with a short fade.",
         ),
         (
             Self::SlopeRmsY,
             "Slope RMS Y",
-            "RMS of valid Y slopes, using the existing display envelope.",
+            "RMS of valid Y slopes. The bar follows the displayed value with a short fade.",
         ),
         (
             Self::RmsMagnitude,
             "RMS magnitude",
-            "Magnitude of the displayed X and Y RMS slopes.",
+            "Root mean square of the slope vector magnitude over valid subapertures.",
         ),
     ];
 
@@ -172,6 +182,10 @@ impl ShackHartmannFluxScale {
         })
     }
 
+    pub(super) fn display_flux(self, flux: f32) -> f64 {
+        f64::from(flux) * self.multiplier
+    }
+
     /// Build the nonlinear transform once per map. A uniform field retains
     /// its midpoint colour without inventing a nonzero measured range.
     pub fn colors(self, settings: &ScaleSettings) -> impl Fn(f32) -> [u8; 3] + '_ {
@@ -180,7 +194,7 @@ impl ShackHartmannFluxScale {
             let fraction = if settings.scale == Scale::Log && flux <= 0.0 {
                 0.0
             } else {
-                normalization.map_or(0.5, |n| n.fraction(f64::from(flux) * self.multiplier))
+                normalization.map_or(0.5, |n| n.fraction(self.display_flux(flux)))
             };
             settings.rgb(fraction, Self::gradient)
         }

@@ -52,6 +52,9 @@ impl Mirrors {
         }
         self.observed.clear();
         self.active.clear();
+        for display in &mut self.displays {
+            *display.meter.get_mut() = Default::default();
+        }
         self.settings = None;
         self.clipping_animating = false;
         self.checked_instrument = false;
@@ -221,6 +224,11 @@ impl Mirrors {
                 }
             }
         }
+        for &panel in &self.active {
+            if !visible.contains(&panel) {
+                *self.displays[panel].meter.get_mut() = Default::default();
+            }
+        }
         self.observed = wanted;
         self.active = visible;
         intents
@@ -380,6 +388,16 @@ impl Mirrors {
         self.active
             .iter()
             .any(|&panel| self.sample(panel).is_some())
+    }
+
+    pub fn meters_settling(&self) -> bool {
+        self.active
+            .iter()
+            .any(|&p| self.displays[p].meter.borrow().is_settling())
+    }
+
+    pub fn is_draft(&self, panel: usize) -> bool {
+        self.panels[panel].1 == ViewRole::ShapeControl
     }
 
     pub fn update_clipping(&mut self, time_seconds: f64) -> bool {

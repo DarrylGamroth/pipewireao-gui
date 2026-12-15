@@ -311,6 +311,7 @@ fn video_panel(id: &str) -> ViewPanel {
 
 fn ndarray_panel(id: &str) -> ViewPanel {
     ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         overlay: None,
@@ -875,6 +876,7 @@ fn native_hil_ndarray_offscreen_render_and_reconnect() -> Result<(), String> {
     adapter.set_update_rate(Duration::from_millis(20))?;
     let mut model = ClientModel::default();
     let mut panel = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         overlay: None,

@@ -9,6 +9,7 @@ mod instances;
 pub use instances::SavedDisplay;
 pub(crate) mod layout;
 pub(crate) mod metadata;
+pub(crate) mod meters;
 mod ndarray;
 mod node_properties;
 pub use node_properties::simulator::SimulatorSummary;
@@ -31,6 +32,7 @@ pub use layout::{
     AWAITING_DATA, DATA_UNAVAILABLE, PanelArea, PanelContent, SettingsLayout, ShelfArea,
     ShelfLayout, ShelfOptions, ShelfOrientation, ShelfSide,
 };
+pub use meters::{Level as MeterLevel, MirrorMeters, ShackHartmannMeters};
 pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};
 pub use rtc_graph_controls::RtcGraphControlsPanel;
 pub use rtc_session_picker::{RtcSessionPicker, RtcSessionPickerAction, RtcSessionPickerView};
@@ -160,9 +162,9 @@ impl PixelPanelContext<'_> {
                 ui,
                 frame,
                 square_pixels,
-                |ui, width| overlay.summary_height(ui, width),
+                |ui, width| overlay.summary_size(ui, width),
                 overlay.flux_colorbar(frame),
-                |ui| overlay.show_summary(ui, frame),
+                |ui, strip| overlay.show_summary(ui, frame, strip),
             )?
         } else {
             display.show(ui, frame, square_pixels)?
@@ -240,6 +242,7 @@ struct NdArrayPanel {
     binding: SourceBinding,
     port_observation: Option<crate::client::PortObservation>,
     configured_source_locked: bool,
+    configured_detector: crate::array_display::DetectorScale,
     source_match_criteria: Option<SourceMatchCriteria>,
     selected_source: Option<NodeIdentity>,
     configured_plane_name: Option<String>,
@@ -362,6 +365,8 @@ impl ViewPanel {
                     spec.plane_name.clone(),
                     spec.expected_schema.clone(),
                 );
+                panel.configured_detector = crate::array_display::DetectorScale::from_view(&spec);
+                panel.display.detector = panel.configured_detector;
                 if let Some(defaults) = &spec.egui {
                     panel.pixel_outline = defaults.pixel_outline.clone();
                     panel.metadata_indicator = defaults.metadata_indicator.clone();

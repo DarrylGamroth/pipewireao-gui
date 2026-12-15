@@ -831,3 +831,84 @@ fn image_range_keyboard_edits_commit_cancel_and_validate() {
         assert_eq!((display.black, display.white), expected, "{label} {key:?}");
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn detector_range_tracks_digitizer_codes_not_the_brightest_pixel() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let mut image = ndarray_f32(2, 2, NdArrayLayout::RowMajor, vec![]);
+    image.element_type = NdArrayElementType::U16Le;
+    image.bytes = Arc::new(SampleBytes::new(
+        [0u16, 10, 4094, 4095]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    ));
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    display.detector = DetectorScale::Presets;
+    display.initialize_levels(&image);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(380., 480.))
+        .build_ui_state(
+            |ui, display: &mut ArrayDisplay| display.show_scale_settings(ui, Some(&image)),
+            display,
+        );
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "Range")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label("Detector 12-bit (0–4095 ADU)").click();
+    harness.run_steps(3);
+    let saved = harness.state().presentation();
+    drop(harness);
+    let ctx = egui::Context::default();
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    display.detector = DetectorScale::Presets;
+    display.restore_presentation(&saved);
+    let paint =
+        |d: &mut ArrayDisplay, frame: &dyn ScalarFrame| image_frame(&ctx, d, frame, vec![]).0;
+    assert!(
+        rendered_text_position(&paint(&mut display, &image), "1 saturated ≥ 4095 ADU").is_some()
+    );
+    image.bytes = Arc::new(SampleBytes::new(vec![0; 8]));
+    image.sample_revision += 1;
+    assert!(
+        rendered_text_position(&paint(&mut display, &image), "1 saturated ≥ 4095 ADU").is_none()
+    );
+    assert_eq!((display.black, display.white), (0., 4095.));
+    display.detector = DetectorScale::Declared(1023.try_into().unwrap());
+    display.restore_presentation(&saved);
+    assert_eq!((display.black, display.white), (0., 1023.));
+    assert!(
+        display
+            .detector
+            .choices(Scale::Log)
+            .all(|m| !matches!(m, DisplayRange::Detector(_)))
+    );
+    display.detector = DetectorScale::None;
+    display.restore_presentation(&saved);
+    assert_eq!(display.range, DisplayRange::Hold);
+    assert!(!display.levels_initialized);
+}
+
+#[test]
+fn published_limit_rebinds_detector_levels_only() {
+    let mut display = ArrayDisplay::new(ScalarColormap::Grayscale);
+    let max = std::num::NonZeroU16::new(4095).unwrap();
+    let other = std::num::NonZeroU16::new(1023).unwrap();
+    display.detector = DetectorScale::Declared(other);
+    display.range = DisplayRange::Detector(other);
+    display.set_detector(display.detector.with_source(Some(max)));
+    assert_eq!(display.range, DisplayRange::Detector(max));
+    assert_eq!((display.black, display.white), (0., 4095.));
+    assert!(display.levels_initialized);
+    display.set_detector(DetectorScale::Presets);
+    assert_eq!(display.range, DisplayRange::Hold);
+    assert!(!display.levels_initialized);
+    display.range = DisplayRange::Custom;
+    display.white = 32.;
+    display.set_detector(DetectorScale::Published(other));
+    assert_eq!(display.range, DisplayRange::Custom);
+    assert_eq!(display.white, 32.);
+    assert_eq!(display.detector.limit(display.range), Some(other));
+}

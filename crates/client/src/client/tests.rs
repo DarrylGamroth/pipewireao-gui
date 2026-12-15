@@ -979,3 +979,71 @@ fn trigger_views_keep_independent_frames_and_clear_on_acquisition_boundaries() {
     });
     assert!(model.snapshot().ndarray_trigger_frames.is_empty());
 }
+
+#[test]
+fn detector_limit_requires_current_source_or_unique_queue_route() {
+    let mut snapshot = ClientSnapshot {
+        connection_status: ConnectionStatus::Connected,
+        connection_generation: Some(ConnectionGeneration(1)),
+        ..Default::default()
+    };
+    let camera = source(1, 1);
+    let output = source(1, 3);
+    let property = |value: &str| {
+        Arc::new(BTreeMap::from([(
+            "pipewireao.detector.max-adu".to_owned(),
+            value.to_owned(),
+        )]))
+    };
+    snapshot.nodes.push(NodeSnapshot {
+        identity: Some(camera),
+        ..Default::default()
+    });
+    for invalid in ["0", "65536", "12-bit", "+4095", "4095 "] {
+        snapshot.nodes[0].info_properties = property(invalid);
+        assert_eq!(snapshot.detector_max_adu(camera), None);
+    }
+    snapshot.nodes[0].info_properties = property("4095");
+    let expected = std::num::NonZeroU16::new(4095);
+    assert_eq!(snapshot.detector_max_adu(camera), expected);
+    assert_eq!(snapshot.detector_max_adu(source(2, 1)), None);
+    for (id, class) in [(2, "Data/Sink"), (3, "Data/Source")] {
+        snapshot.nodes.push(NodeSnapshot {
+            identity: Some(source(1, id)),
+            device_api: "pipewireao.queue".into(),
+            media_class: class.into(),
+            queue_id: "detector-queue".into(),
+            client_id: Some(14),
+            ..Default::default()
+        });
+    }
+    assert_eq!(snapshot.detector_max_adu(output), None);
+    let link = LinkSnapshot {
+        id: 4,
+        object_serial: None,
+        output_node_id: 1,
+        output_port_id: 10,
+        input_node_id: 2,
+        input_port_id: 11,
+        state: "active".into(),
+    };
+    snapshot.links.push(link.clone());
+    assert_eq!(snapshot.detector_max_adu(output), expected);
+    snapshot.nodes[1].client_id = Some(15);
+    assert_eq!(snapshot.detector_max_adu(output), None);
+    snapshot.nodes[1].client_id = Some(14);
+    snapshot.links.push(LinkSnapshot {
+        id: 5,
+        output_node_id: 9,
+        ..link
+    });
+    assert_eq!(snapshot.detector_max_adu(output), None);
+    snapshot.links.pop();
+    snapshot.links[0].state = "error: buffers".into();
+    assert_eq!(snapshot.detector_max_adu(output), None);
+    snapshot.links[0].state = "unlinked".into();
+    assert_eq!(snapshot.detector_max_adu(output), None);
+    snapshot.links[0].state = "active".into();
+    snapshot.nodes.remove(0);
+    assert_eq!(snapshot.detector_max_adu(output), None);
+}

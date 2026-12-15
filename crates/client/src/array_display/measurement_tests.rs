@@ -477,7 +477,7 @@ fn restored_selections_cannot_exceed_the_closed_statistic_set() {
 }
 
 #[test]
-fn measurement_cards_keep_their_label_positions_as_values_change() {
+fn measurement_labels_keep_their_positions_as_values_change() {
     for width in [240.0, 320.0, 600.0] {
         for font_scale in [1.0, 1.4] {
             let context = egui::Context::default();
@@ -506,7 +506,7 @@ fn measurement_cards_keep_their_label_positions_as_values_change() {
                     |ui| {
                         expected_height =
                             display.measurement_footer_height(ui, ui.available_width());
-                        display.show_measurement_readouts(ui, statistics);
+                        display.show_measurement_readouts(ui, Some(&frame), statistics, None);
                         right = ui.min_rect().right();
                         actual_height = ui.min_rect().height();
                     },

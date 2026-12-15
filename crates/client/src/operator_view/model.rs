@@ -404,6 +404,8 @@ pub enum NdArrayTerminalPresentation {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NdArrayView {
+    /// Inclusive upper digitizer code of this source, independent of storage width.
+    pub detector_max_adu: Option<std::num::NonZeroU16>,
     /// Stable view identity independent of title.
     pub id: String,
     /// Human-readable title.

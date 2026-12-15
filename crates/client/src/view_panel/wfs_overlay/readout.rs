@@ -1,6 +1,7 @@
 //! Shared WFS selection, measurements and optional matched detector pixels.
 
 use crate::array_display::ScalarFrame;
+use crate::view_panel::{MeterLevel, ShackHartmannMeters, shack_hartmann::input::SensorStatistics};
 
 use crate::{
     client::{
@@ -220,20 +221,28 @@ impl WfsReadout {
         view_id: &str,
     ) -> impl Iterator<Item = ClientIntent> {
         self.bindings().map(move |(role, binding, _)| {
-            let observation = ObservationId::new(view_id, role);
-            let kind = ObservationKind::NdArray;
-            match snapshot
-                .resolve_ndarray_source(binding)
-                .and_then(|node| node.identity)
-            {
-                Some(source) => ClientIntent::RequestObservation {
-                    observation,
-                    kind,
-                    source,
-                },
-                None => ClientIntent::StopObservation { observation, kind },
-            }
+            Self::observation(snapshot, view_id, role, Some(binding))
         })
+    }
+
+    /// Subscribe to a declared summary only alongside its detector.
+    pub fn detector_observations(
+        &self,
+        snapshot: &ClientSnapshot,
+        view_id: &str,
+        binding: Option<&SourceBinding>,
+    ) -> impl Iterator<Item = ClientIntent> {
+        let pixels = self.observe_detector(snapshot, view_id, binding);
+        let summary = match &self.products {
+            Products::ShackHartmann(_, products) => products.summary.as_ref(),
+            Products::Pyramid(..) => None,
+        }
+        .map(|summary| {
+            let source = matches!(pixels, ClientIntent::RequestObservation { .. })
+                .then_some(&summary.source);
+            Self::observation(snapshot, view_id, ViewBinding::Summary, source)
+        });
+        std::iter::once(pixels).chain(summary)
     }
 
     pub fn observe_detector(
@@ -242,7 +251,16 @@ impl WfsReadout {
         view_id: &str,
         binding: Option<&SourceBinding>,
     ) -> ClientIntent {
-        let observation = ObservationId::new(view_id, ViewBinding::Source);
+        Self::observation(snapshot, view_id, ViewBinding::Source, binding)
+    }
+
+    fn observation(
+        snapshot: &ClientSnapshot,
+        view_id: &str,
+        role: ViewBinding,
+        binding: Option<&SourceBinding>,
+    ) -> ClientIntent {
+        let observation = ObservationId::new(view_id, role);
         let kind = ObservationKind::NdArray;
         match binding
             .and_then(|binding| snapshot.resolve_ndarray_source(binding))
@@ -274,12 +292,30 @@ impl WfsReadout {
             &ObservationId::new(view_id, ViewBinding::Source),
             ObservationKind::NdArray,
         )?;
+        let summary = group.frames.get(4).and_then(|frame| {
+            let Products::ShackHartmann(_, products) = &self.products else {
+                return None;
+            };
+            let binding = products.summary.as_ref()?;
+            let current = snapshot.observation(
+                &ObservationId::new(view_id, ViewBinding::Summary),
+                ObservationKind::NdArray,
+            )?;
+            if current.state != crate::client::ObservationState::Established
+                || frame.source != current.source
+                || frame.schema != binding.expected_schema
+                || snapshot.resolve_ndarray_source(&binding.source)?.identity != Some(frame.source)
+            {
+                return None;
+            }
+            super::native::decode(frame, 3, layout.subaperture_origins.len())?.statistics()
+        });
         (observation.source == source
             && observation.state == crate::client::ObservationState::Established
             && pixels.source == source
             && pixels.native_shape == layout.detector_shape
             && super::native::compatible_detector(layout, pixels))
-        .then_some(WfsDetector(pixels))
+        .then_some(WfsDetector(pixels, summary))
     }
 
     pub fn hide(&self, view_id: &str) -> impl Iterator<Item = ClientIntent> {
@@ -357,9 +393,28 @@ impl WfsReadout {
 
 /// A validated rank-two detector frame, in logical detector coordinates.
 #[derive(Clone, Copy)]
-pub struct WfsDetector<'a>(&'a NdArrayFrameSnapshot);
+pub struct WfsDetector<'a>(&'a NdArrayFrameSnapshot, Option<SensorStatistics>);
 
 impl WfsDetector<'_> {
+    pub fn saturation_warning(
+        self,
+        monitor: &mut crate::array_display::DetectorMonitor,
+        limit: Option<std::num::NonZeroU16>,
+    ) -> Option<String> {
+        monitor.warning(self.0, limit)
+    }
+
+    /// Display samples use the owner summary from the same observation group.
+    pub fn readings(
+        self,
+        meters: &mut ShackHartmannMeters,
+        time: f64,
+        id: &str,
+    ) -> Option<[(String, Option<MeterLevel>); 4]> {
+        let readings = meters.readings(time, self.0, id, self.1);
+        self.1.map(|_| readings)
+    }
+
     pub fn source(self) -> crate::client::NodeIdentity {
         self.0.source
     }

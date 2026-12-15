@@ -66,6 +66,15 @@ command order. The colour bar sits beside the map when there is space and
 moves above it in a narrow pane. The panel shows the selected actuator value,
 minimum, maximum, and RMS in the same metric display unit. A 0.0000008 m OPD excursion can read 0.8 µm OPD. Range edits use the displayed unit and save in the original unit. The colour scale uses published
 mirror limits when available and otherwise follows the observed values.
+On live maps, **Range** lights the interval between **Minimum** and
+**Maximum**. The centre mark is zero. Negative values are to the left or
+below it. From zero toward either limit, the colours follow the same
+blue, green, yellow and orange scale as RMS.
+The meters use the largest absolute actuator limit published for the
+mirror, even when the map uses **Auto** or **Custom**. Without published
+limits, the meters use the map scale. **RMS** starts at zero and uses the
+positive limit. The numbers still show values outside the scale. Actuator and clipping counts stay numeric. Shape drafts show the
+values directly.
 On **Demanded**, clipping highlights build up, hold and fade with the same
 timing as in the graphical viewer. The readout shows the selected actuator's
 correction role and current clipping side when matching feedback is available.
@@ -137,6 +146,16 @@ Press `w` or select **WFS** to inspect the configured wavefront sensors.
 For a Shack–Hartmann sensor with native products, start on **Detector** and
 press `+` twice to open **Flux** and **Slopes** alongside it. In **Settings**
 (`s`), open **Display** to choose a mode.
+When a matching sensor summary is available, **Detector** shows mean flux
+⟨F⟩ and three slope readings, xᵣₘₛ, yᵣₘₛ and ‖s‖ᵣₘₛ. All three RMS bars
+share one scale. The numbers show the latest sample. The bars rise with a
+50 ms attack and fade over 600 ms. Blue through orange indicates the
+position in the range. These colours carry no alarm state.
+
+Detector and mirror meters sit beside the image if there is space. Compact
+panels use horizontal bars beside the numbers. Press `z` to maximize a panel
+if the values alone fill the available width.
+
 **Detector** keeps the brightest pixel in each bin, with two colour samples
 per terminal cell. In **Settings**, use **Colormap** to choose a palette and
 **Colour scale** to choose Linear, Log, Symmetric log, ASINH or Power.
@@ -144,6 +163,8 @@ Use **Range** to choose how the limits follow the image. **Hold** keeps
 the first frame’s limits by default. **Auto** updates them for each new
 frame. Edit **Black** and **White** for a **Custom** range in detector units,
 or choose **Symmetric** to enter one positive limit around zero.
+For a raw detector, choose [the detector range](#image-and-flux-ranges)
+to see how close the brightest pixels are to digital saturation.
 **Reset levels** measures the limits again. Each view keeps its own colour settings.
 
 Use `=` and `-` to zoom in and out around the selected subaperture, or `0`
@@ -444,11 +465,42 @@ all earlier operator-view schemas are rejected.
 In the GUI, select the Shack–Hartmann panel and choose **Settings →
 Display** to switch between **Detector**, **Flux** and **Slopes**. Choose
 **Workspace → Add view** to keep the current display open alongside another one.
-Click a subaperture in any view or set its number in **Settings**. The yellow
-outline and compact readout follow that selection across views of the same
-sensor in this client. **Display scale** changes arrow length in Slopes
-without changing the measurements. If only Flux and Slopes are visible,
-the client releases the detector pixel stream.
+Hover over a subaperture in any view to see its origin, slopes, flux and
+validity. **Detector** also shows the pixel coordinates and intensity.
+Click to select a subaperture across views of that sensor, or set its
+number in **Settings**. Hover over the selection readout to inspect that
+subaperture again. Moving the pointer leaves the yellow selection in place.
+**Display scale** changes arrow length in Slopes without changing the
+measurements. If only Flux and Slopes are visible, the client releases the
+detector pixel stream.
+
+In **Detector**, the mean flux and slope RMS meters follow the published
+summary for the displayed exposure. The numbers show current values.
+The bars use a 50 ms attack and a 600 ms fade. A missing measurement
+clears its bar. Choose which measurements to show in **Settings**.
+
+Tall meters sit beside the colour scale when space permits. Their labels
+stay upright when they fit and turn 90° together when space is tight.
+If the meters would shrink the image, the bars run horizontally inside
+the measurement boxes.
+Blue, green, yellow and orange show increasing fractions of the display
+range. These colours have no alarm thresholds. Hover over a bar for its
+value and range. **⟨F⟩** shows mean flux. For slope vector s = (x, y),
+**xᵣₘₛ**, **yᵣₘₛ** and **‖s‖ᵣₘₛ** under **Slope RMS** show √⟨x²⟩, √⟨y²⟩ and
+√⟨x² + y²⟩ on a shared scale. Angle brackets denote the mean over valid
+subapertures. The RTC supplies all three RMS values.
+Sensor and image meter ranges expand in powers of two as larger values
+arrive. Image RMS and standard deviation follow
+the selected image or query region. Live mirror meters follow the smoothed
+readouts against the mirror’s published amplitude limits. They use the
+colour bar limits only when the mirror supplies no bounds. Select both **Minimum** and **Maximum**
+under **Settings → Measurements** for one **Range** bar. The lit interval
+runs between the two values, even when both are positive or both are
+negative. The centre mark is zero. Both halves use the RMS colour scale,
+with blue at zero and orange at either limit.
+Selecting just one endpoint shows the interval between zero and that value.
+RMS starts at zero and uses the positive limit. Colours show position in
+the range. Check **Clipped** for the number of actuators at a constraint.
 
 In Classic, use **Slopes** to see where the current displacements occur
 across the pupil. Use **WFS slope history** to follow configured components
@@ -479,12 +531,23 @@ flux overlay or map in the GUI, use **Flux colour scale**. In the TUI, open
 | Auto | Recalculate the limits for each new frame. This is the default for flux. |
 | Hold | Keep the current limits as new frames arrive. Images start here and use their first frame. |
 | Custom | Enter **Black** and **White**. Editing either limit or dragging the GUI colour bar selects this mode. |
+| Detector | Show zero through the inclusive ADC limit, independent of image brightness. Log requires positive values, so use another scale for this range. |
 | Symmetric | Enter a positive **Limit ±** for signed data. A limit of 500 gives −500 to +500 in the source units. Log requires positive values, so it omits this choice. |
+
+When the instrument declares a maximum, the panel counts pixels at or
+above it across the full detector, even while zoomed or using **Auto**.
+For a WFS without a declared maximum, select a known ADC preset. For
+example, **Detector 12-bit (0–4095 ADU)** matches the Classic CPU
+simulator. The preset checks saturation only while selected. Choose the
+digitizer range from the detector configuration. A 16-bit pixel buffer
+can carry 12-bit samples. Digital clipping and physical full-well
+saturation can occur at different levels.
 
 **Percentile** controls the automatic limits. At 98, the lower and upper
 limits are the 2nd and 98th percentiles. Flux starts at 100 and uses all
 valid finite measurements. Log flux uses positive values for its limits.
-Changing the scale or percentile measures new limits. **Reset levels**
+The detector range stays fixed across percentile changes and compatible
+scale changes. Other ranges recompute their limits. **Reset levels**
 does the same, or double-click the bar in the GUI.
 
 **Normalization → Relative to median** colours each lenslet by its flux
@@ -536,6 +599,18 @@ view:
     colormap: viridis
     preserve_square_pixels: true
 ```
+
+For raw detector images, both clients read `pipewireao.detector.max-adu`
+from the PipeWire producer, including through a uniquely linked PipeWireAO
+queue. Select **Range → Detector 12-bit (0–4095 ADU)** for a 12-bit camera.
+The initial **Hold** mode stays in effect until you change it. A pixel at
+the published maximum counts as digitally saturated even if you change
+the colour scale. This does not measure analogue full-well saturation.
+
+For older sources an `ndarray` view can declare `detector_max_adu: 4095`
+alongside `source` and `overlay`. The published maximum takes precedence.
+Without either, raw detector views offer manual presets. Use the camera's
+actual maximum code, even when the transport uses a wider integer type.
 
 For `video_source` and `ndarray`, the optional `egui` mapping can contain only
 the settings to override. Omitted fields use the same presentation as an omitted

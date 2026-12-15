@@ -26,14 +26,15 @@ pub fn draw_panel(
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 
+    let display = mirrors.display(index);
     let Some(mut sample) = mirrors.sample(index) else {
+        *display.meter.borrow_mut() = Default::default();
         frame.render_widget(
             Paragraph::new(mirrors.status(index)).wrap(Wrap { trim: true }),
             inner,
         );
         return None;
     };
-    let display = mirrors.display(index);
     let presentation = &display.presentation;
     let (values, fitted) = sample.displayed_values(presentation);
     sample.values = &values;
@@ -82,12 +83,25 @@ pub fn draw_panel(
         ("Units", unit.label().to_owned()),
     ];
     let mut measurements = Vec::new();
+    let mut levels = None;
     if let Some([minimum, maximum, rms]) = sample.measurements() {
+        if !mirrors.is_draft(index) && !show_roles {
+            levels = sample.meter_levels(
+                &mut display.meter.borrow_mut(),
+                crate::meters::time(),
+                presentation,
+                [minimum, maximum, rms],
+                limit,
+            );
+        }
         measurements.extend([
             ("RMS", readout(rms)),
             ("Minimum", readout(minimum)),
             ("Maximum", readout(maximum)),
         ]);
+    }
+    if levels.is_none() {
+        *display.meter.borrow_mut() = Default::default();
     }
     if sample.feedback_declared() {
         measurements.insert(
@@ -100,8 +114,8 @@ pub fn draw_panel(
             ),
         );
     }
-    let mut lines = readout_columns(
-        crate::view::readout_rows(selection, 15),
+    let (mut lines, first, meter_x) = readout_columns(
+        crate::view::readout_rows(selection, if inner.width < 64 { 13 } else { 15 }),
         crate::view::readout_rows(measurements, 7),
         inner.width,
     );
@@ -145,6 +159,22 @@ pub fn draw_panel(
         crate::view::side_colorbar_width(lower.len().max(upper.len()) as u16)
     };
     let mut grid = Grid::new(map, &sample, actuator, display.scale, colorbar);
+    // A small map is easier to read with the bars next to their numbers.
+    // Leave enough cells for both sides of the signed min/max track.
+    let compact = map.height < 16 && details.width >= meter_x + 7;
+    let vertical =
+        levels
+            .filter(|_| !compact)
+            .zip(grid.as_mut())
+            .is_some_and(|([range, rms], grid)| {
+                crate::meters::beside(
+                    frame,
+                    map,
+                    &mut grid.area,
+                    colorbar,
+                    &[("RMS", Some(rms)), ("Range", Some(range))],
+                )
+            });
     let side_colorbar = !show_roles
         && grid.as_mut().is_some_and(|grid| {
             crate::view::side_colorbar(frame, map, &mut grid.area, &lower, &upper, |from_top| {
@@ -171,6 +201,24 @@ pub fn draw_panel(
     }
     lines.push(Line::from(legend));
     frame.render_widget(Paragraph::new(lines), details);
+    if !vertical && let Some([range, rms]) = levels {
+        let minimum = first + 1 + u16::from(sample.feedback_declared());
+        // One continuous track spans the two numerical extrema rows.
+        for (row, height, level) in [(first, 1, rms), (minimum, 2, range)] {
+            if row + height <= details.height && meter_x < details.width {
+                crate::meters::horizontal(
+                    frame,
+                    Rect::new(
+                        details.x + meter_x,
+                        details.y + row,
+                        details.width - meter_x,
+                        height,
+                    ),
+                    level,
+                );
+            }
+        }
+    }
     if let Some(grid) = &grid {
         draw_grid(frame, grid, &sample, actuator, limit, show_roles);
     }
@@ -181,17 +229,22 @@ fn readout_columns(
     mut left: Vec<Line<'static>>,
     right: Vec<Line<'static>>,
     available: u16,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, u16, u16) {
+    let compact = available < 64;
     let left_width = left
         .iter()
         .map(Line::width)
         .max()
         .unwrap_or_default()
-        .max(30);
+        .max(if compact { 25 } else { 30 });
     let right_width = right.iter().map(Line::width).max().unwrap_or_default();
-    let gap = 4;
-    if left_width + gap + right_width > usize::from(available) {
+    let gap = if compact { 2 } else { 4 };
+    // Report the first measurement row and the column beyond the longest value.
+    let stacked = left_width + gap + right_width > usize::from(available);
+    let (first, end) = if stacked {
+        let first = left.len();
         left.extend(right);
+        (first, right_width)
     } else {
         left.resize_with(left.len().max(right.len()), Line::default);
         for (line, right) in left.iter_mut().zip(right) {
@@ -199,8 +252,9 @@ fn readout_columns(
                 .push(Span::raw(" ".repeat(left_width + gap - line.width())));
             line.spans.extend(right.spans);
         }
-    }
-    left
+        (0, left_width + gap + right_width)
+    };
+    (left, first as u16, (end + 1) as u16)
 }
 
 fn horizontal_colorbar(limit: f32, width: u16, lower: &str, upper: &str) -> Line<'static> {

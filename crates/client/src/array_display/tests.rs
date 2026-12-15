@@ -2041,7 +2041,7 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
                         ui,
                         &frame,
                         true,
-                        |_, _| 0.0,
+                        |_, _| (0.0, 0),
                         Some(AdditionalScale {
                             automatic_levels: Some(automatic),
                             settings: &flux_settings,
@@ -2050,7 +2050,7 @@ fn secondary_colorbar_uses_the_same_mouse_rules_independently() {
                             title: "Subaperture flux",
                             units: Some("ADU"),
                         }),
-                        |_| {},
+                        |_, _| {},
                     )
                     .unwrap();
             },

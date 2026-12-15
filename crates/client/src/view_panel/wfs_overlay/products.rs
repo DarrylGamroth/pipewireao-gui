@@ -1,13 +1,13 @@
 //! Independent SHWFS maps reuse the detector renderer, hit testing and units.
 use super::{
-    ShackHartmannData, ShackHartmannPresentation, Viewport, WfsOverlayPresentation, image_canvas,
-    show_readouts, subaperture_at,
+    ShackHartmannData, ShackHartmannPresentation, Viewport, WfsOverlayPresentation,
+    hover_subaperture, image_canvas, subaperture_at,
 };
 use crate::{
     client::{ClientIntent, ClientSnapshot, SHACK_HARTMANN_PRODUCT_ROLES},
     view_panel::{
         DATA_UNAVAILABLE, PanelContent, SubapertureMeasurement, ViewPanel, WfsReadout, WfsSamples,
-        layout::{DATA_AVAILABLE, readout_block_height, show_settings_grid},
+        layout::{DATA_AVAILABLE, show_settings_grid},
         shack_hartmann::{
             input::{SensorStatistics, SubapertureGeometry},
             render::subaperture_region,
@@ -107,7 +107,7 @@ impl ViewPanel {
             return;
         };
         let available = ui.available_size();
-        let height = (available.y - compact_height(ui, available.x)).max(0.0);
+        let height = (available.y - compact_height(ui)).max(0.0);
         let [rows, cols] = layout.detector_shape.map(|v| v as f32);
         let bar_width = if product == WfsDisplay::Flux && available.x >= 160.0 {
             64.0
@@ -158,9 +158,17 @@ impl ViewPanel {
                 &presentation,
                 false,
             );
+            hover_subaperture(
+                &response,
+                Viewport::FULL,
+                &data,
+                layers,
+                Some(readout),
+                None,
+            );
             select_and_outline(ui, &response, Viewport::FULL, &data, readout);
         }
-        show_compact(ui, readout, &data);
+        show_compact(ui, readout, &data, layers);
     }
 }
 
@@ -213,19 +221,39 @@ fn units(readout: &WfsReadout) -> String {
     )
 }
 
-pub(super) fn compact_height(ui: &egui::Ui, width: f32) -> f32 {
-    readout_block_height(ui, width, WfsReadout::LABELS) + ui.spacing().item_spacing.y
+pub(super) fn compact_height(ui: &egui::Ui) -> f32 {
+    ui.spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body))
+        + ui.spacing().item_spacing.y
 }
 
-pub(super) fn show_compact(ui: &mut egui::Ui, readout: &WfsReadout, data: &dyn ShackHartmannData) {
+pub(super) fn show_compact(
+    ui: &mut egui::Ui,
+    readout: &WfsReadout,
+    data: &dyn ShackHartmannData,
+    layers: &ShackHartmannPresentation,
+) {
     let i = readout.selected();
-    let sample = data.validity(i).map(|valid| SubapertureMeasurement {
-        valid,
-        slope: data.slope(i),
-        flux: data.flux(i),
+    let count = format!("{} / {}", i + 1, readout.origins().len());
+    let response = ui
+        .horizontal(|ui| {
+            if ui.available_width() > 220.0 {
+                ui.label("Subaperture");
+            }
+            ui.label(count);
+            match data.validity(i) {
+                Some(false) => ui.colored_label(ui.visuals().warn_fg_color, "Invalid"),
+                Some(true) => ui.label("Valid"),
+                None => ui.weak("—"),
+            }
+        })
+        .response;
+    response.on_hover_ui(|ui| {
+        crate::view_panel::hover::show_title(ui, &format!("Selected subaperture {}", i + 1));
+        super::show_lenslet(ui, i, data, Some(readout), layers);
     });
-    show_readouts(ui, "selected-subaperture", readout.compact(sample.as_ref()))
-        .on_hover_text(units(readout));
 }
 
 struct MapInput<'a> {

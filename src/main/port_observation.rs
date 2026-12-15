@@ -121,6 +121,7 @@ impl PipeWireAoApp {
             id = format!("{prefix}-{suffix}");
         }
         let mut view = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+            detector_max_adu: None,
             plane_name: None,
             expected_schema: None,
             id: id.clone(),

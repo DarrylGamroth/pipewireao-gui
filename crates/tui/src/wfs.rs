@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use pipewireao_gui::{
-    array_display::{DisplayRange, FluxNormalization, Scale},
+    array_display::{DetectorScale, DisplayRange, FluxNormalization, Scale},
     client::{ClientIntent, ClientSnapshot},
     operator_view::{
         ColormapCatalog, OperatorViewDocument, OperatorViewSpec, OverlaySpec, ScalarColormap,
@@ -143,7 +143,15 @@ impl Wfs {
                             kind,
                             readout: WfsReadout::new(overlay).map(Rc::new),
                             flux: ColourScale::flux(),
-                            detector: Detector::new(palette.unwrap_or(ScalarColormap::Grayscale)),
+                            detector: Detector::new(
+                                palette.unwrap_or(ScalarColormap::Grayscale),
+                                match view {
+                                    OperatorViewSpec::NdArray(spec) => {
+                                        DetectorScale::from_view(spec)
+                                    }
+                                    _ => DetectorScale::None,
+                                },
+                            ),
                             scale: MapScale::default(),
                             rows: TableState::default(),
                             show_table: false,
@@ -404,7 +412,11 @@ impl Wfs {
                             let colors = sensor.colors_mut();
                             if colors.settings.scale != scale {
                                 colors.settings.scale = scale;
-                                colors.reset_levels();
+                                if scale == Scale::Log
+                                    || !matches!(colors.range(), DisplayRange::Detector(_))
+                                {
+                                    colors.reset_levels();
+                                }
                             }
                         }
                         Choice::Range(mode) => {
@@ -460,10 +472,10 @@ impl Wfs {
                         let colors = self.sensors[self.selected].colors();
                         settings.begin_choices(
                             row,
-                            DisplayRange::choices(colors.settings.scale).map(|mode| {
+                            colors.detector.choices(colors.settings.scale).map(|mode| {
                                 (
                                     Choice::Range(mode),
-                                    mode.label().into(),
+                                    mode.description(),
                                     mode == colors.range(),
                                 )
                             }),
@@ -666,6 +678,10 @@ impl Wfs {
         }
     }
 
+    pub fn meters_settling(&self) -> bool {
+        self.sensors.iter().any(|s| s.detector.meters.is_settling())
+    }
+
     pub fn is_streaming(&self) -> bool {
         !self.observing.is_empty()
     }
@@ -677,6 +693,18 @@ impl Wfs {
     ) -> Vec<ClientIntent> {
         // All visible siblings use the same canonical observation identity.
         // Only request the detector while its image (not its table) is shown.
+        for (index, sensor) in self.sensors.iter_mut().enumerate() {
+            let maximum = snapshot
+                .resolve_ndarray_source(&sensor.source)
+                .and_then(|node| snapshot.detector_max_adu(node.identity?));
+            sensor.detector.update_limit(maximum);
+            if !visible.contains(&index)
+                || sensor.display != WfsDisplay::Detector
+                || sensor.show_table
+            {
+                sensor.detector.meters = Default::default();
+            }
+        }
         let mut detectors = Vec::new();
         visible = visible
             .into_iter()
@@ -706,14 +734,18 @@ impl Wfs {
             if !detectors.contains(&index) {
                 let sensor = &self.sensors[index];
                 if let Some(readout) = &sensor.readout {
-                    intents.push(readout.observe_detector(snapshot, &sensor.id, None));
+                    intents.extend(readout.detector_observations(snapshot, &sensor.id, None));
                 }
             }
         }
         for &index in &detectors {
             let sensor = &self.sensors[index];
             if let Some(readout) = &sensor.readout {
-                intents.push(readout.observe_detector(snapshot, &sensor.id, Some(&sensor.source)));
+                intents.extend(readout.detector_observations(
+                    snapshot,
+                    &sensor.id,
+                    Some(&sensor.source),
+                ));
             }
         }
         self.detectors = detectors;
@@ -770,7 +802,19 @@ impl Wfs {
         } else {
             None
         };
-        let block = if image && detector.is_none() && samples.is_some() {
+        if detector.is_none() {
+            sensor.detector.meters = Default::default();
+        }
+        let colors = &sensor.detector.colors;
+        let warning = detector.and_then(|pixels| {
+            pixels.saturation_warning(
+                &mut sensor.detector.monitor,
+                colors.detector.limit(colors.range()),
+            )
+        });
+        let block = if let Some(warning) = warning {
+            block.title_top(Line::from(warning).red().bold().right_aligned())
+        } else if image && detector.is_none() && samples.is_some() {
             block.title_top(Line::from("Detector unavailable").dim().right_aligned())
         } else if samples.is_none() {
             block.title_top(
@@ -800,7 +844,7 @@ impl Wfs {
                     readout,
                     layout,
                     product: sensor.display,
-                    detector: detector.map(|pixels| sensor.detector.prepare(pixels)),
+                    detector: detector.map(|pixels| sensor.detector.prepare(pixels, &sensor.id)),
                     samples: rows,
                     flux: &mut sensor.flux,
                     scale: sensor.scale,

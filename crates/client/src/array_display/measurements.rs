@@ -25,6 +25,14 @@ pub enum RegionStatistic {
 }
 
 impl RegionStatistic {
+    pub(super) fn meter(self) -> Option<crate::view_panel::meters::Channel> {
+        match self {
+            Self::RootMeanSquare => Some(crate::view_panel::meters::Channel::Rms),
+            Self::StandardDeviation => Some(crate::view_panel::meters::Channel::Deviation),
+            _ => None,
+        }
+    }
+
     pub const ALL: [Self; 7] = [
         Self::FiniteSampleCount,
         Self::Minimum,

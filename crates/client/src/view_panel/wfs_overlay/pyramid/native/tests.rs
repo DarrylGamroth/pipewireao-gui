@@ -463,7 +463,7 @@ fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels(
     }
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
         overlay.show_measurement_settings(ui);
-        overlay.show_summary(ui, pixels(&snapshot));
+        overlay.show_summary(ui, pixels(&snapshot), None);
     });
     let labels = texts(&output);
     for label in [
@@ -483,7 +483,7 @@ fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels(
     stale.observations[1].state = ObservationState::Stale;
     overlay.update(&stale, "pwfs", Some(source(1)));
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-        overlay.show_summary(ui, pixels(&snapshot))
+        overlay.show_summary(ui, pixels(&snapshot), None)
     });
     assert_eq!(
         texts(&output)
@@ -499,7 +499,7 @@ fn native_pyramid_readout_cards_are_bound_optional_and_never_measure_raw_pixels(
     overlay.native_pyramid = None;
     let output = context.run_test_ui(egui::RawInput::default(), |ui| {
         overlay.show_measurement_settings(ui);
-        assert_eq!(overlay.summary_height(ui, ui.available_width()), 0.);
+        assert_eq!(overlay.summary_size(ui, ui.available_width()).0, 0.);
     });
     assert!(texts(&output).iter().any(|text| text == "Unavailable"));
 }
@@ -568,6 +568,7 @@ fn invalid_native_flux_keeps_the_latest_raw_image_displayed() {
     use crate::operator_view::{NdArrayView, OperatorViewSpec};
     use crate::view_panel::ViewPanel;
     let mut panel = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         id: "pwfs".into(),
@@ -665,6 +666,7 @@ fn live_pupil_summary_fits_reserved_height_at_narrow_width() {
     overlay.update(&snapshot, "pwfs", Some(source(1)));
     let panel = crate::view_panel::ViewPanel::new(crate::operator_view::OperatorViewSpec::NdArray(
         crate::operator_view::NdArrayView {
+            detector_max_adu: None,
             plane_name: None,
             expected_schema: None,
             id: "pwfs".into(),

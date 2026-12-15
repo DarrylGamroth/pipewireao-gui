@@ -690,6 +690,7 @@ pub(crate) fn measurement_checkboxes<M: Copy + PartialEq>(
 }
 
 /// Returns the vertical space occupied by a fixed-cell readout grid.
+#[cfg(test)]
 pub(crate) fn readout_block_height<'a>(
     ui: &egui::Ui,
     available_width: f32,
@@ -772,6 +773,7 @@ fn readout_content_height(
 }
 
 /// Shows compact readouts in a deterministic fixed-cell grid.
+#[cfg(test)]
 pub(crate) fn show_readouts<'a>(
     ui: &mut egui::Ui,
     id_salt: impl Hash + std::fmt::Debug,
@@ -863,7 +865,11 @@ mod tests {
             let bg = visuals.panel_fill;
             context.set_visuals(visuals);
             let output = context.run_test_ui(Default::default(), |ui| {
-                show_readouts(ui, "readout-contrast", [("Actuators", "97".into())]);
+                super::super::meters::show(
+                    ui,
+                    None,
+                    std::iter::once(("Actuators", "97".into(), None, None)),
+                );
                 super::super::RtcPanel::default().show_content(
                     ui,
                     &crate::rtc::RtcSnapshot {

@@ -102,6 +102,7 @@ impl WfsOverlay {
                 settings.scale,
                 settings.levels.get().or(levels),
                 normalization.suffix(),
+                array_display::DetectorScale::None,
             ) {
                 settings.set_range(choice, bounds);
                 self.flux_drag_start.set(None);

@@ -88,6 +88,7 @@ fn native_shwfs_fixture() -> (ViewPanel, ClientSnapshot) {
         expected_schema: name.into(),
     };
     let mut panel = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         id: "wfs".into(),
@@ -309,6 +310,75 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
 }
 
 #[test]
+fn flux_inspection_preserves_calibrated_units_and_drops_unmatched_samples() {
+    use crate::{array_display::FluxNormalization, workspace::WfsDisplay};
+    let (mut panel, mut snapshot) = native_shwfs_fixture();
+    establish_shwfs_observations(&mut snapshot);
+    panel.update(&snapshot);
+    let WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) =
+        &mut panel.overlay_mut().unwrap().presentation
+    else {
+        unreachable!()
+    };
+    layers
+        .flux
+        .set_flux_normalization(FluxNormalization::RelativeToMedian);
+    let context = egui::Context::default();
+    context.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    let mut draw = |snapshot: &ClientSnapshot, events| {
+        context.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(520., 420.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| panel.show_wfs_product(ui, WfsDisplay::Flux, snapshot, PanelContent::Display),
+        )
+    };
+    let locate = |out: &egui::FullOutput, label| {
+        out.shapes
+            .iter()
+            .find_map(|s| shape_position(&s.shape, label))
+    };
+    let initial = draw(&snapshot, vec![]);
+    let selection = locate(&initial, "1 / 1").unwrap();
+    let inspect = |position| vec![egui::Event::PointerMoved(position)];
+    draw(&snapshot, inspect(selection));
+    let tooltip = draw(&snapshot, inspect(selection));
+    for text in [
+        "Selected subaperture 1",
+        " 2000.00000 ADU",
+        " 100.00000 % of median",
+    ] {
+        assert!(locate(&tooltip, text).is_some(), "missing {text}");
+    }
+
+    snapshot.ndarray_observation_groups.clear();
+    let geometry = draw(&snapshot, vec![egui::Event::PointerGone]);
+    let lenslet = geometry
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.color == egui::Color32::YELLOW => {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    draw(&snapshot, inspect(lenslet));
+    let empty = draw(&snapshot, inspect(lenslet));
+    for text in ["Subaperture 1", "Origin", "(0, 0)", "Flux", "—"] {
+        assert!(locate(&empty, text).is_some(), "missing {text}");
+    }
+    for stale in [" 2000.00000 ADU", "Relative flux", "Valid"] {
+        assert!(locate(&empty, stale).is_none());
+    }
+}
+
+#[test]
 fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
     use crate::workspace::{PanelTab, WfsDisplay, release_undisplayed_observations, view_tabs};
     let (mut panel, mut snapshot) = native_shwfs_fixture();
@@ -413,13 +483,36 @@ fn shwfs_maps_share_detector_selection_and_match_the_published_readout() {
             })
             .unwrap()
     };
+    context.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
     let initial = draw(&mut panel, 1, vec![]);
     assert!(contains(&initial, "1 / 2"));
     let first = outline(&initial);
-    draw(&mut panel, 1, primary_click(first.center() + first.size()));
-    let other = draw(&mut panel, 2, vec![]);
-    for text in ["2 / 2", "(2, 2)", "-0.75000", "3200.000", "Yes"] {
-        assert!(contains(&other, text), "{text}");
+    let lenslet = first.center() + first.size();
+    // Inspect a neighbour without moving the selection or implying a pixel sample.
+    let inspect = |panel: &mut ViewPanel| draw(panel, 1, vec![egui::Event::PointerMoved(lenslet)]);
+    inspect(&mut panel);
+    let hover = inspect(&mut panel);
+    for text in [
+        "Subaperture 2",
+        "(2, 2)",
+        "-0.75000 px",
+        " 3200.00000 ADU",
+        "Flux",
+        "Valid",
+        "1 / 2",
+    ] {
+        assert!(contains(&hover, text), "missing hover text {text}");
+    }
+    assert!(!contains(&hover, "Grid"));
+    assert_eq!(outline(&hover), first);
+    draw(&mut panel, 1, primary_click(lenslet));
+    let other = draw(&mut panel, 2, vec![egui::Event::PointerGone]);
+    assert!(contains(&other, "2 / 2"));
+    for label in ["Origin", "Slope X", "Slope Y", "Flux", "Validity"] {
+        assert!(
+            !contains(&other, label),
+            "unexpected persistent card {label}"
+        );
     }
     let detector_output = native_shwfs_output(&context, &mut panel, &snapshot);
     assert!(contains(&detector_output, "2 / 2"));
@@ -566,7 +659,7 @@ fn native_shwfs_draws_the_declared_detector_and_explicit_group() {
 }
 
 #[test]
-fn native_shwfs_summary_fits_below_the_image_at_both_widths() {
+fn native_shwfs_summary_fits_beside_or_below_the_image() {
     let (mut panel, snapshot) = native_shwfs_fixture();
     let context = egui::Context::default();
     panel.update(&snapshot);
@@ -584,7 +677,9 @@ fn native_shwfs_summary_fits_below_the_image_at_both_widths() {
                 .find_map(|shape| shape_position(&shape.shape, label))
                 .unwrap();
             assert!(
-                position.y > image.bottom() && position.y < size.y - 20.0,
+                (position.x > image.right() || position.y > image.bottom())
+                    && position.y < size.y - 20.0
+                    && position.x < size.x,
                 "native summary is clipped: {label} at {position:?}"
             );
         }
@@ -800,6 +895,7 @@ fn expanded_array_settings_leave_a_visible_image_in_short_panels() {
             video_panel_for("source")
         } else {
             ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+                detector_max_adu: None,
                 plane_name: None,
                 expected_schema: None,
                 overlay: None,
@@ -1105,6 +1201,7 @@ fn deformable_mirror_spec(id: &str) -> DeformableMirrorActuatorMapView {
 #[test]
 fn ndarray_panel_resolves_only_its_data_source_binding() {
     let mut panel = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         overlay: None,
@@ -1334,6 +1431,7 @@ fn pixel_empty_states_render_one_shared_awaiting_data_label() {
         ..Default::default()
     };
     let mut ndarray = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         id: "ndarray".into(),
@@ -2533,6 +2631,7 @@ fn port_observation_viewer_invalidates_replaced_port_without_rebinding() {
     };
     let port = PortObservation::resolve(&snapshot, identity, 20).unwrap();
     let mut view = ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         id: "port".into(),

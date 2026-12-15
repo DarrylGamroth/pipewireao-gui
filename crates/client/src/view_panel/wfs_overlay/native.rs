@@ -32,6 +32,32 @@ pub(super) struct ProductSample {
     values: ProductValues,
 }
 impl ProductSample {
+    pub(super) fn statistics(&self) -> Option<SensorStatistics> {
+        let ProductValues::Floats(values) = &self.values else {
+            return None;
+        };
+        let &[
+            total,
+            valid,
+            mean_flux,
+            slope_rms_x,
+            slope_rms_y,
+            slope_rms,
+            _,
+            _,
+        ] = values.as_slice()
+        else {
+            return None;
+        };
+        Some(SensorStatistics {
+            total: total as usize,
+            valid: valid as usize,
+            mean_flux,
+            slope_rms_x,
+            slope_rms_y,
+            slope_rms,
+        })
+    }
     pub(super) fn slope(&self, index: usize) -> Option<[f32; 2]> {
         let ProductValues::Floats(values) = &self.values else {
             return None;
@@ -498,17 +524,7 @@ pub(super) struct NativeInput<'a> {
 impl ShackHartmannData for NativeInput<'_> {
     fn statistics(&self) -> Option<SensorStatistics> {
         self.samples?;
-        let ProductValues::Floats(values) = &self.summary?.values else {
-            return None;
-        };
-        Some(SensorStatistics {
-            total: values[0] as usize,
-            valid: values[1] as usize,
-            mean_flux: values[2],
-            slope_rms_x: values[3],
-            slope_rms_y: values[4],
-            slope_rms: values[5],
-        })
+        self.summary?.statistics()
     }
     fn len(&self) -> usize {
         self.data.geometry.len()
@@ -803,7 +819,7 @@ mod tests {
         overlay.native = Some(native);
         let context = egui::Context::default();
         let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-            overlay.show_summary(ui, snapshot.ndarray_frame(source(1)).unwrap())
+            overlay.show_summary(ui, snapshot.ndarray_frame(source(1)).unwrap(), None)
         });
         let values: Vec<_> = output
             .shapes
@@ -1275,7 +1291,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        overlay.show_summary(ui, &frame);
+                        overlay.show_summary(ui, &frame, None);
                         height = ui.min_rect().height();
                     },
                 );
@@ -1289,8 +1305,9 @@ mod tests {
                     .collect();
                 for (measurement, label, _) in ShackHartmannMeasurement::OPTIONS {
                     assert_eq!(
-                        texts.contains(&label),
-                        measurements.contains(&measurement),
+                        texts.iter().filter(|&&text| text == label).count(),
+                        usize::from(measurements.contains(&measurement))
+                            + usize::from(sequence == 7 && label == "Valid"),
                         "{label}"
                     );
                 }
@@ -1302,7 +1319,7 @@ mod tests {
                 assert_eq!(
                     texts.iter().filter(|&&text| text == "2000.000").count(),
                     if sequence == 7 {
-                        1 + usize::from(measurements.contains(&ShackHartmannMeasurement::MeanFlux))
+                        usize::from(measurements.contains(&ShackHartmannMeasurement::MeanFlux))
                     } else {
                         0
                     }

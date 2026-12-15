@@ -107,6 +107,7 @@ fn video_panel(id: &str, node_name: &str, media_name: &str) -> ViewPanel {
 
 fn ndarray_panel(id: &str, node_name: &str, media_name: &str) -> ViewPanel {
     ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
+        detector_max_adu: None,
         plane_name: None,
         expected_schema: None,
         overlay: None,

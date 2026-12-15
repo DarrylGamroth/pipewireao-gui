@@ -63,6 +63,7 @@ fn read_only(label: &'static str, value: String) -> Row {
 pub struct MapSettings {
     pub presentation: DeformableMirrorPresentation,
     pub scale: MapScale,
+    pub meter: std::cell::RefCell<pipewireao_gui::view_panel::MirrorMeters>,
     custom_limit: Option<f32>,
 }
 
@@ -75,6 +76,7 @@ impl MapSettings {
                 ..Default::default()
             },
             scale: MapScale::default(),
+            meter: Default::default(),
             custom_limit: None,
         }
     }

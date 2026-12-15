@@ -1,6 +1,7 @@
 //! Shared placement for scalar canvases and their external color scale.
 
 use crate::operator_view::ScalarColormap;
+use crate::view_panel::meters::Strip;
 
 pub(crate) struct ScalarViewport {
     pub(crate) canvas: egui::Rect,
@@ -14,6 +15,7 @@ pub(crate) struct ScalarViewport {
 pub(crate) struct ReadoutLayout {
     canvas: egui::Rect,
     readouts: Option<egui::Rect>,
+    pub(crate) meters: Option<Strip>,
     pub(crate) overview: Option<egui::Rect>,
 }
 
@@ -25,13 +27,13 @@ impl ReadoutLayout {
         preserve_aspect: bool,
         overview: Option<egui::Vec2>,
         has_secondary_colorbar: bool,
-        readout_height: impl Fn(&egui::Ui, f32) -> f32,
+        readout_size: impl Fn(&egui::Ui, f32) -> (f32, usize),
     ) -> Self {
         let width = valid_extent(available.x, 640.0);
         let height = valid_extent(available.y, 480.0);
         let gap = ui.spacing().item_spacing;
         let side_width = crate::view_panel::layout::readout_width(ui);
-        let side_height = readout_height(ui, side_width);
+        let (side_height, channels) = readout_size(ui, side_width);
         let side_canvas_width = (valid_extent(native.x, 1.0) * height
             / valid_extent(native.y, 1.0)
             + colorbar_space(ui, width, has_secondary_colorbar))
@@ -44,15 +46,24 @@ impl ReadoutLayout {
             };
             size.x <= side_width && size.y + readout_space <= height
         });
+        let side_slack = width - side_canvas_width - gap.x - side_width;
+        let mut meters = Strip::fit(ui, channels, side_slack - gap.x, height);
         let beside = preserve_aspect
             && (overview.is_some() || (side_height > 0.0 && side_height <= height))
-            && side_canvas_width + gap.x + side_width <= width;
+            && side_slack >= 0.0
+            && (channels == 0 || meters.is_some());
 
         if beside {
             let (area, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-            let group_width = side_canvas_width + gap.x + side_width;
+            let meter_space = meters.map_or(0.0, |s| s.rect.width() + gap.x);
+            let group_width = side_canvas_width + meter_space + gap.x + side_width;
             let left = area.center().x - group_width * 0.5;
-            let side_left = left + side_canvas_width + gap.x;
+            if let Some(strip) = &mut meters {
+                strip.rect = strip
+                    .rect
+                    .translate(egui::vec2(left + side_canvas_width + gap.x, area.top()));
+            }
+            let side_left = left + side_canvas_width + meter_space + gap.x;
             let overview_space = overview.map_or(0.0, |size| {
                 size.y + if side_height > 0.0 { gap.y } else { 0.0 }
             });
@@ -62,6 +73,7 @@ impl ReadoutLayout {
                     egui::pos2(left, area.top()),
                     egui::vec2(side_canvas_width, height),
                 ),
+                meters,
                 readouts: (side_height > 0.0).then(|| {
                     egui::Rect::from_min_size(
                         egui::pos2(side_left, side_top + overview_space),
@@ -77,7 +89,7 @@ impl ReadoutLayout {
             };
         }
 
-        let footer_height = readout_height(ui, width);
+        let (footer_height, _) = readout_size(ui, width);
         let footer_space = if footer_height > 0.0 {
             footer_height + gap.y
         } else {
@@ -88,8 +100,27 @@ impl ReadoutLayout {
             egui::vec2(width, canvas_height + footer_space),
             egui::Sense::hover(),
         );
+        // The numbers can wrap below while full-height meters still fit
+        // beside the colour scale, without taking width from the fitted canvas.
+        let canvas_width = valid_extent(native.x, 1.0) * canvas_height
+            / valid_extent(native.y, 1.0)
+            + colorbar_space(ui, width, has_secondary_colorbar);
+        let mut canvas = egui::Rect::from_min_size(area.min, egui::vec2(width, canvas_height));
+        let mut meters = if preserve_aspect && canvas_height >= 100.0 {
+            Strip::fit(ui, channels, width - canvas_width - gap.x, canvas_height)
+        } else {
+            None
+        };
+        if let Some(strip) = &mut meters {
+            canvas.min.x += (width - canvas_width - gap.x - strip.rect.width()) * 0.5;
+            canvas.max.x = canvas.left() + canvas_width;
+            strip.rect = strip
+                .rect
+                .translate(canvas.right_top().to_vec2() + egui::vec2(gap.x, 0.0));
+        }
         Self {
-            canvas: egui::Rect::from_min_size(area.min, egui::vec2(width, canvas_height)),
+            canvas,
+            meters,
             overview: None,
             readouts: (footer_height > 0.0).then(|| {
                 egui::Rect::from_min_size(
@@ -335,6 +366,40 @@ mod tests {
     }
 
     #[test]
+    fn meters_follow_image_height_even_when_numbers_move_to_the_footer() {
+        let ctx = egui::Context::default();
+        for (width, vertical, beside) in [
+            (950., true, true),
+            (700., true, false),
+            (450., false, false),
+        ] {
+            ctx.run_test_ui(Default::default(), |ui| {
+                let available = egui::vec2(width, 450.0);
+                let layout = ReadoutLayout::allocate(
+                    ui,
+                    available,
+                    egui::Vec2::splat(64.0),
+                    true,
+                    None,
+                    false,
+                    |_, _| (65.0, 4),
+                );
+                let numbers = layout.readouts.unwrap();
+                assert_eq!(numbers.left() > layout.canvas.right(), beside);
+                assert_eq!(layout.meters.is_some(), vertical);
+                if let Some(strip) = layout.meters {
+                    let strip = strip.rect;
+                    assert_eq!(strip.y_range(), layout.canvas.y_range());
+                    assert!(strip.left() > layout.canvas.right());
+                    assert!(!strip.intersects(numbers));
+                    assert!(strip.right() <= ui.min_rect().right());
+                    assert!(strip.height() > 370.0);
+                }
+            });
+        }
+    }
+
+    #[test]
     fn measurements_use_spare_width_and_leave_narrow_canvases_a_compact_footer() {
         let ctx = egui::Context::default();
         let labels = ["Minimum", "Maximum", "RMS"];
@@ -349,7 +414,7 @@ mod tests {
                     true,
                     None,
                     false,
-                    |ui, width| readout_block_height(ui, width, labels),
+                    |ui, width| (readout_block_height(ui, width, labels), 0),
                 );
                 let readouts = layout.readouts.expect("selected measurements");
                 if beside {
@@ -372,7 +437,9 @@ mod tests {
                 });
                 assert!(readouts.expand(0.5).contains_rect(readout_rect.unwrap()));
                 let no_readouts =
-                    ReadoutLayout::allocate(ui, available, native, true, None, false, |_, _| 0.0);
+                    ReadoutLayout::allocate(ui, available, native, true, None, false, |_, _| {
+                        (0.0, 0)
+                    });
                 assert!(no_readouts.readouts.is_none());
                 assert_eq!(no_readouts.canvas.size(), available);
             });

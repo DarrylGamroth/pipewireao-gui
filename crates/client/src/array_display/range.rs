@@ -1,5 +1,6 @@
 //! Range selection is independent of the colour transform and the source units.
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
 
 use super::{DisplayLevels, Scale};
 
@@ -11,6 +12,7 @@ pub enum DisplayRange {
     Hold,
     Custom,
     Symmetric,
+    Detector(NonZeroU16),
 }
 
 impl DisplayRange {
@@ -26,6 +28,21 @@ impl DisplayRange {
             Self::Hold => "Hold",
             Self::Custom => "Custom",
             Self::Symmetric => "Symmetric",
+            Self::Detector(_) => "Detector limits",
+        }
+    }
+
+    pub fn description(self) -> String {
+        match self {
+            Self::Detector(max) => {
+                let codes = u32::from(max.get()) + 1;
+                if codes.is_power_of_two() {
+                    format!("Detector {}-bit (0–{max} ADU)", codes.ilog2())
+                } else {
+                    format!("Detector 0–{max} ADU")
+                }
+            }
+            _ => self.label().into(),
         }
     }
 
@@ -50,6 +67,10 @@ impl DisplayRange {
             })
             .filter(|v| v.validate(scale).is_ok());
         match self {
+            Self::Detector(max) => Some(DisplayLevels {
+                black: 0.,
+                white: f64::from(max.get()),
+            }),
             Self::Auto => None,
             Self::Hold => valid,
             Self::Custom => Some(valid.unwrap_or(DisplayLevels {
@@ -69,6 +90,124 @@ impl DisplayRange {
                 })
             }
         }
+    }
+}
+
+/// The digitizer ceiling belongs to the source. Undeclared raw detectors
+/// can use an explicit operator preset. Never infer it from the sample type.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DetectorScale {
+    #[default]
+    None,
+    Presets,
+    Declared(NonZeroU16),
+    Published(NonZeroU16),
+}
+
+impl DetectorScale {
+    pub fn from_view(view: &crate::operator_view::NdArrayView) -> Self {
+        if let Some(max) = view.detector_max_adu {
+            Self::Declared(max)
+        } else if view.overlay.is_some()
+            || view.expected_schema.as_deref() == Some(crate::schemas::RAW_DETECTOR_PIXELS_V1)
+        {
+            Self::Presets
+        } else {
+            Self::None
+        }
+    }
+
+    /// Live metadata takes precedence over older operator-view declarations.
+    pub fn with_source(self, maximum: Option<NonZeroU16>) -> Self {
+        maximum.map_or(self, Self::Published)
+    }
+
+    /// A vanished source must not silently turn into a manual bit-depth preset.
+    pub fn rebind(self, previous: Self, mode: DisplayRange, scale: Scale) -> DisplayRange {
+        if matches!(previous, Self::Published(_))
+            && matches!(self, Self::Presets | Self::None)
+            && matches!(mode, DisplayRange::Detector(_))
+        {
+            return DisplayRange::Hold;
+        }
+        self.resolve(mode, scale)
+    }
+
+    pub fn choices(self, scale: Scale) -> impl Iterator<Item = DisplayRange> {
+        let presets = [255, 1023, 4095, 16383, 65535]
+            .into_iter()
+            .filter(move |_| self == Self::Presets)
+            .filter_map(NonZeroU16::new);
+        let declared = self.limit(DisplayRange::Hold);
+        DisplayRange::choices(scale).chain(
+            declared
+                .into_iter()
+                .chain(presets)
+                .filter(move |_| scale != Scale::Log)
+                .map(DisplayRange::Detector),
+        )
+    }
+
+    pub fn resolve(self, mode: DisplayRange, scale: Scale) -> DisplayRange {
+        match mode {
+            DisplayRange::Detector(_) if scale == Scale::Log => DisplayRange::Hold,
+            DisplayRange::Detector(_) => match self {
+                Self::Declared(max) | Self::Published(max) => DisplayRange::Detector(max),
+                Self::Presets if self.choices(scale).any(|choice| choice == mode) => mode,
+                _ => DisplayRange::Hold,
+            },
+            _ => mode,
+        }
+    }
+
+    pub fn limit(self, mode: DisplayRange) -> Option<NonZeroU16> {
+        match (self, mode) {
+            (Self::Declared(max) | Self::Published(max), _)
+            | (Self::Presets, DisplayRange::Detector(max)) => Some(max),
+            _ => None,
+        }
+    }
+}
+
+/// Count digital saturation on the whole image, even with a zoomed viewport.
+/// Cache against the immutable sample without retaining the frame.
+#[derive(Clone, Debug, Default)]
+pub struct DetectorMonitor {
+    sample: std::sync::Weak<crate::client::SampleBytes>,
+    limit: Option<NonZeroU16>,
+    saturated: usize,
+}
+
+impl DetectorMonitor {
+    pub(crate) fn warning(
+        &mut self,
+        frame: &dyn super::ScalarFrame,
+        limit: Option<NonZeroU16>,
+    ) -> Option<String> {
+        let limit = limit?;
+        let (bytes, plane) = frame.shared_sample()?;
+        if plane.is_some() {
+            return None;
+        }
+        let key = std::sync::Arc::downgrade(bytes);
+        if !self.sample.ptr_eq(&key) || self.limit != Some(limit) {
+            use crate::client::NdArrayElementType::*;
+            frame.validate().ok()?;
+            let max = limit.get();
+            self.saturated = match frame.ndarray_element_type()? {
+                U16Le => bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .filter(|&&b| u16::from_le_bytes(b) >= max)
+                    .count(),
+                U8 => bytes.iter().filter(|&&v| u16::from(v) >= max).count(),
+                _ => return None,
+            };
+            self.sample = key;
+            self.limit = Some(limit);
+        }
+        (self.saturated > 0).then(|| format!("{} saturated ≥ {limit} ADU", self.saturated))
     }
 }
 
@@ -126,14 +265,15 @@ pub(crate) fn range_controls(
     scale: Scale,
     current: Option<DisplayLevels>,
     suffix: &str,
+    detector: DetectorScale,
 ) -> Option<(DisplayRange, Option<DisplayLevels>)> {
     let mut selected = mode;
     let label = ui.label("Range");
     egui::ComboBox::from_id_salt("colour-range")
-        .selected_text(mode.label())
+        .selected_text(mode.description())
         .show_ui(ui, |ui| {
-            for choice in DisplayRange::choices(scale) {
-                ui.selectable_value(&mut selected, choice, choice.label());
+            for choice in detector.choices(scale) {
+                ui.selectable_value(&mut selected, choice, choice.description());
             }
         })
         .response
@@ -141,6 +281,9 @@ pub(crate) fn range_controls(
     ui.end_row();
     if selected != mode {
         return Some((selected, selected.initial(current, scale)));
+    }
+    if matches!(mode, DisplayRange::Detector(_)) {
+        return None;
     }
     let mut bounds = current?;
     let span = bounds.white - bounds.black;

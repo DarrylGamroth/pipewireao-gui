@@ -282,6 +282,20 @@ fn clipping_animation_paints_both_mirror_sizes_and_resets_when_hidden() {
         mirrors.set_actuator(mirrors.selected(), actuator);
         publish(&mut mirrors, &mut model, 1, 0.0);
         assert!(!mirrors.update_clipping(0.0));
+        let sample = mirrors.sample(mirrors.selected()).unwrap();
+        let levels = |map_limit| {
+            sample
+                .meter_levels(
+                    &mut Default::default(),
+                    0.,
+                    &Default::default(),
+                    sample.measurements().unwrap(),
+                    map_limit,
+                )
+                .unwrap()
+        };
+        assert_eq!(levels(0.25), levels(1.0));
+        assert_eq!(levels(4.), levels(1.0));
         publish(&mut mirrors, &mut model, 2, 0.25);
         assert!(mirrors.update_clipping(0.04));
         assert!((level(&mirrors) - 0.5).abs() < 1e-5);
@@ -404,6 +418,44 @@ fn only_the_visible_product_observes_and_stale_values_are_cleared() {
 }
 
 #[test]
+fn small_mirror_places_both_bars_after_the_numbers() {
+    let mut mirrors = mirrors();
+    let (mut model, [demanded, _]) = model();
+    apply_intents(&mut mirrors, &mut model, true);
+    publish(
+        &mut model,
+        demanded,
+        DEMANDED_PDM_COMMAND_V1,
+        1,
+        [-2.0, 1.0, 0.0],
+    );
+    apply_intents(&mut mirrors, &mut model, true);
+    let mut terminal = Terminal::new(TestBackend::new(56, 23)).unwrap();
+    let result = terminal
+        .draw(|frame| {
+            crate::mirror_view::draw_panel(
+                frame,
+                frame.area(),
+                &mirrors,
+                mirrors.selected(),
+                Default::default(),
+            );
+        })
+        .unwrap();
+    let rows: Vec<String> = result
+        .buffer
+        .content
+        .chunks(56)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect();
+    let row = |label: &str| rows.iter().find(|line| line.contains(label)).unwrap();
+    assert!(row("RMS").contains("1.29099 █████████"));
+    assert!(row("Minimum").contains("-2.00000 ████│████"));
+    assert!(row("Maximum").contains("1.00000 ████│████"));
+    assert!(row("Actuator").contains("1 / 3"));
+}
+
+#[test]
 fn terminal_draws_command_order_units_and_measurements() {
     let mut mirrors = mirrors();
     mirrors.displays[0].scale = crate::view::MapScale::Compact;
@@ -461,6 +513,32 @@ fn terminal_draws_command_order_units_and_measurements() {
         rows.iter()
             .any(|row| row.contains("-2.000 █████████████████████████ +2.000"))
     );
+    let track = |label: &str| {
+        let row = rows.iter().position(|row| row.contains(label)).unwrap();
+        let cells = &frame.buffer.content[row * 110..][..110];
+        let start = cells.iter().position(|cell| cell.symbol() == "█").unwrap();
+        &cells[start..]
+    };
+    let rms = track("RMS");
+    assert_eq!(
+        rms[..32].iter().filter(|cell| cell.symbol() == "█").count(),
+        32
+    );
+    // The minimum is at the negative limit and the maximum is at half scale.
+    // Both rows must paint the same continuous interval.
+    let range = &track("Minimum")[..31];
+    assert_eq!(range, &track("Maximum")[..31]);
+    assert_eq!(range[15].symbol(), "│");
+    let components = |color| match color {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => panic!("expected an RGB meter"),
+    };
+    let low = components(range[0].fg);
+    let center = components(range[14].fg);
+    let high = components(range[30].fg);
+    assert!(low[0] > low[2] && center[2] > center[0]);
+    assert!(high[0] < low[0] / 2);
+    assert!(components(rms[0].fg)[2] > 190 && components(rms[31].fg)[0] < 80);
     let selected = frame
         .buffer
         .content

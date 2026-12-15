@@ -11,7 +11,8 @@ use pyramid::fixture::FourFacePyramidFixture;
 
 use super::{
     image_region::image_coordinate_at,
-    layout::{measurement_checkboxes, settings_checkbox, show_readouts, show_settings_grid},
+    layout::{measurement_checkboxes, settings_checkbox, show_settings_grid},
+    meters,
     shack_hartmann::{
         ShackHartmannFluxScale, ShackHartmannMeasurement, ShackHartmannPresentation,
         fixture::ShackHartmannFixture,
@@ -64,6 +65,7 @@ pub(super) struct WfsOverlay {
     preview: bool,
     native: Option<native::NativeShackHartmannData>,
     pub(super) flux_drag_start: std::cell::Cell<Option<(f64, f64)>>,
+    meters: std::cell::RefCell<meters::ShackHartmannMeters>,
     native_pyramid: Option<pyramid::native::NativePyramidData>,
 }
 
@@ -116,6 +118,7 @@ impl WfsOverlay {
             model,
             presentation,
             preview: false,
+            meters: Default::default(),
             flux_drag_start: std::cell::Cell::new(None),
         }
     }
@@ -133,6 +136,7 @@ impl WfsOverlay {
 
     pub(super) fn restore(&mut self, presentation: &WfsOverlayPresentation) {
         self.flux_drag_start.set(None);
+        *self.meters.get_mut() = Default::default();
         if let Some(layers) = self.normalized_layers(presentation) {
             self.presentation = layers;
         }
@@ -378,14 +382,14 @@ impl WfsOverlay {
                 && [frame.columns(), frame.rows()] == dimensions
                 && let Some(input) = native.input(frame)
             {
-                let hovered = paint_shack_hartmann(
-                    ui,
+                paint_overlays(ui.painter(), response.rect, viewport, &input, layers);
+                let hovered = hover_subaperture(
                     response,
                     viewport,
-                    frame,
                     &input,
                     layers,
-                    native.units(),
+                    self.readout.as_ref(),
+                    Some(frame),
                 );
                 if let Some(readout) = &self.readout {
                     products::select_and_outline(ui, response, viewport, &input, readout);
@@ -404,7 +408,10 @@ impl WfsOverlay {
             (
                 WfsFixture::ShackHartmann(fixture),
                 WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers),
-            ) => paint_shack_hartmann(ui, response, viewport, frame, fixture, layers, None),
+            ) => {
+                paint_overlays(ui.painter(), response.rect, viewport, fixture, layers);
+                hover_subaperture(response, viewport, fixture, layers, None, Some(frame))
+            }
             (
                 WfsFixture::Pyramid(fixture),
                 WfsOverlayPresentation::PyramidWavefrontSensor(layers),
@@ -443,6 +450,7 @@ impl WfsOverlay {
     }
     pub(super) fn hide(&mut self, view_id: &str, intents: &mut Vec<crate::client::ClientIntent>) {
         self.flux_drag_start.set(None);
+        *self.meters.get_mut() = Default::default();
         if let Some(native) = &mut self.native {
             native.hide(view_id, intents);
         }
@@ -471,27 +479,34 @@ impl WfsOverlay {
         }
     }
 
-    pub(super) fn summary_height(&self, ui: &egui::Ui, available_width: f32) -> f32 {
-        let value_lines = if matches!(
-            self.presentation,
-            WfsOverlayPresentation::PyramidWavefrontSensor(_)
-        ) {
-            2
-        } else {
-            1
-        };
-        super::layout::readout_block_height_with_lines(
-            ui,
-            available_width,
-            self.summary_labels(),
-            value_lines,
-        ) + self
-            .readout
-            .as_ref()
-            .map_or(0.0, |_| products::compact_height(ui, available_width))
+    pub(super) fn summary_size(&self, ui: &egui::Ui, width: f32) -> (f32, usize) {
+        let labels = self.summary_labels();
+        match &self.presentation {
+            WfsOverlayPresentation::PyramidWavefrontSensor(_) => (
+                super::layout::readout_block_height_with_lines(ui, width, labels, 2),
+                0,
+            ),
+            WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) => {
+                let selected = self
+                    .readout
+                    .as_ref()
+                    .map_or(0.0, |_| products::compact_height(ui));
+                let channels = layers
+                    .measurements
+                    .iter()
+                    .filter(|m| m.meter().is_some())
+                    .count();
+                (meters::height(ui, width, labels.len()) + selected, channels)
+            }
+        }
     }
 
-    pub(super) fn show_summary(&self, ui: &mut egui::Ui, frame: &dyn ScalarFrame) {
+    pub(super) fn show_summary(
+        &self,
+        ui: &mut egui::Ui,
+        frame: &dyn ScalarFrame,
+        strip: Option<meters::Strip>,
+    ) {
         if let (Some(native), WfsOverlayPresentation::PyramidWavefrontSensor(layers)) =
             (&self.native_pyramid, &self.presentation)
         {
@@ -506,18 +521,22 @@ impl WfsOverlay {
         }
         if let Some(native) = &self.native {
             if let Some(input) = native.input(frame) {
-                self.show_shack_hartmann_summary(ui, frame, &input);
-                if let Some(readout) = &self.readout {
-                    products::show_compact(ui, readout, &input);
+                self.show_shack_hartmann_summary(ui, frame, strip, input.statistics());
+                if let (
+                    Some(readout),
+                    WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers),
+                ) = (&self.readout, &self.presentation)
+                {
+                    products::show_compact(ui, readout, &input, layers);
                 }
             } else {
-                self.show_unavailable_summary(ui);
+                self.show_shack_hartmann_summary(ui, frame, strip, None);
             }
             return;
         }
         match self.fixture() {
             Some(WfsFixture::ShackHartmann(fixture)) => {
-                self.show_shack_hartmann_summary(ui, frame, fixture);
+                self.show_shack_hartmann_summary(ui, frame, strip, fixture.statistics());
             }
             Some(WfsFixture::Pyramid(fixture)) => {
                 if let WfsOverlayPresentation::PyramidWavefrontSensor(layers) = &self.presentation {
@@ -531,119 +550,123 @@ impl WfsOverlay {
     fn show_shack_hartmann_summary(
         &self,
         ui: &mut egui::Ui,
-        _frame: &dyn ScalarFrame,
-        input: &impl ShackHartmannData,
+        frame: &dyn ScalarFrame,
+        strip: Option<meters::Strip>,
+        statistics: Option<super::shack_hartmann::input::SensorStatistics>,
     ) {
-        let Some(statistics) = input.statistics() else {
-            self.show_unavailable_summary(ui);
-            return;
-        };
-        let numeric = |value: f32, precision: usize| {
-            if value.is_finite() {
-                format!("{value:.precision$}")
-            } else {
-                "—".into()
-            }
-        };
-        self.show_shack_hartmann_readouts(
-            ui,
-            [
-                statistics.total.to_string(),
-                statistics.valid.to_string(),
-                numeric(statistics.mean_flux, 3),
-                numeric(statistics.slope_rms_x, 4),
-                numeric(statistics.slope_rms_y, 4),
-                numeric(statistics.slope_rms, 4),
-            ],
-        )
-        .on_hover_text("Mean flux and RMS use valid subapertures.");
-    }
-
-    fn show_unavailable_summary(&self, ui: &mut egui::Ui) {
-        self.show_shack_hartmann_readouts(
-            ui,
-            [
-                "—".to_owned(),
-                "—".to_owned(),
-                "—".to_owned(),
-                "—".to_owned(),
-                "—".to_owned(),
-                "—".to_owned(),
-            ],
-        )
-        .on_hover_text("No matching measurements.");
-    }
-
-    fn show_shack_hartmann_readouts(
-        &self,
-        ui: &mut egui::Ui,
-        values: [String; 6],
-    ) -> egui::Response {
         let WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers) = &self.presentation
         else {
-            return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+            return;
         };
-        show_readouts(
-            ui,
-            ("wfs-overlay-summary", self.spec.id()),
-            ShackHartmannMeasurement::OPTIONS
-                .into_iter()
-                .zip(values)
-                .filter(|((measurement, _, _), _)| layers.measurements.contains(measurement))
-                .map(|((_, label, _), value)| (label, value)),
-        )
+        let mut meters = self.meters.borrow_mut();
+        let readings = meters.readings(ui.input(|i| i.time), frame, self.spec.id(), statistics);
+        if meters.is_settling() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        let reading = |i: usize| readings[i].clone();
+        let count = |n: Option<usize>| (n.map_or_else(|| "—".into(), |n| n.to_string()), None);
+        use ShackHartmannMeasurement::*;
+        let mut items = Vec::new();
+        for (measurement, label, _) in ShackHartmannMeasurement::OPTIONS {
+            if layers.measurements.contains(&measurement) {
+                let (value, level) = match measurement {
+                    Subapertures => count(statistics.map(|s| s.total)),
+                    Valid => count(statistics.map(|s| s.valid)),
+                    MeanFlux => reading(0),
+                    SlopeRmsX => reading(1),
+                    SlopeRmsY => reading(2),
+                    RmsMagnitude => reading(3),
+                };
+                items.push((label, value, measurement.meter(), level));
+            }
+        }
+        meters::show(ui, strip, items.into_iter());
     }
 }
 
-fn paint_shack_hartmann(
-    ui: &egui::Ui,
+/// Product maps use detector geometry, but have no detector pixel samples.
+fn hover_subaperture(
     response: &egui::Response,
     viewport: Viewport,
-    frame: &dyn ScalarFrame,
     data: &dyn ShackHartmannData,
     layers: &ShackHartmannPresentation,
-    units: Option<(&str, &str)>,
+    readout: Option<&readout::WfsReadout>,
+    frame: Option<&dyn ScalarFrame>,
 ) -> bool {
-    paint_overlays(ui.painter(), response.rect, viewport, data, layers);
     let Some(position) = response.hover_pos() else {
         return false;
     };
     let Some(index) = subaperture_at(data, response.rect, viewport, position) else {
         return false;
     };
-    let Some(canvas) = image_canvas(response.rect, viewport) else {
-        return false;
-    };
-    let Some([column, row]) = image_coordinate_at(
-        canvas,
-        position,
-        [frame.columns() as usize, frame.rows() as usize],
-    ) else {
-        return false;
-    };
-    let pixel = frame.value(row * frame.columns() as usize + column);
     response.clone().on_hover_ui_at_pointer(|ui| {
         super::hover::show_title(ui, &format!("Subaperture {}", index + 1));
-        super::hover::show_pixel(ui, column, row, pixel, frame.integer_values());
-        if let (Some(flux), Some(slope), Some(valid)) =
-            (data.flux(index), data.slope(index), data.validity(index))
+        if let Some(frame) = frame
+            && let Some(canvas) = image_canvas(response.rect, viewport)
+            && let Some([column, row]) = image_coordinate_at(
+                canvas,
+                position,
+                [frame.columns() as usize, frame.rows() as usize],
+            )
         {
-            super::hover::show_number(ui, "Slope X", slope[0].into(), "");
-            super::hover::show_number(ui, "Slope Y", slope[1].into(), "");
-            let flux_units = match units.map(|(_, flux_units)| flux_units) {
-                Some("calibrated ADU per exposure" | crate::units::ADU_PER_EXPOSURE) => "ADU",
-                Some(units) => units,
-                None => "",
-            };
-            super::hover::show_number(ui, "Flux", flux.into(), flux_units);
-            super::hover::show_row(ui, "Validity", if valid { "Valid" } else { "Invalid" });
-        } else {
-            for label in ["Slope X", "Slope Y", "Flux", "Validity"] {
-                super::hover::show_row(ui, label, "—");
-            }
+            let value = frame.value(row * frame.columns() as usize + column);
+            super::hover::show_pixel(ui, column, row, value, frame.integer_values());
         }
+        show_lenslet(ui, index, data, readout, layers);
     });
     true
+}
+
+fn show_lenslet(
+    ui: &mut egui::Ui,
+    index: usize,
+    data: &dyn ShackHartmannData,
+    readout: Option<&readout::WfsReadout>,
+    layers: &ShackHartmannPresentation,
+) {
+    use super::hover::{show_number, show_row};
+    if let Some([row, column]) = readout.and_then(|r| r.origins().get(index)) {
+        show_row(ui, "Origin", format!("({column}, {row})"));
+    }
+    let slope = data.slope(index);
+    for (axis, label) in ["Slope X", "Slope Y"].into_iter().enumerate() {
+        if let Some(value) = slope.map(|s| s[axis]).filter(|v| v.is_finite()) {
+            let units = match readout.and_then(readout::WfsReadout::slope_units) {
+                Some("detector pixel" | "pixel") => "px",
+                other => other.unwrap_or_default(),
+            };
+            show_number(ui, label, value.into(), units);
+        } else {
+            show_row(ui, label, "—");
+        }
+    }
+    let valid = data.validity(index);
+    if let Some(flux) = data.flux(index).filter(|v| v.is_finite()) {
+        let units = match readout.map(readout::WfsReadout::flux_units) {
+            Some("calibrated ADU per exposure" | crate::units::ADU_PER_EXPOSURE) => "ADU",
+            other => other.unwrap_or_default(),
+        };
+        show_number(ui, "Flux", flux.into(), units);
+        if valid == Some(true)
+            && layers.flux.flux_normalization
+                == crate::array_display::FluxNormalization::RelativeToMedian
+            && let Some(scale) = flux_scale(data, &layers.flux)
+        {
+            show_number(ui, "Relative flux", scale.display_flux(flux), "% of median");
+        }
+    } else {
+        show_row(ui, "Flux", "—");
+    }
+    show_row(
+        ui,
+        "Validity",
+        match valid {
+            Some(true) => "Valid",
+            Some(false) => "Invalid",
+            None => "—",
+        },
+    );
 }
 
 fn opacity_control(ui: &mut egui::Ui, opacity: &mut f32) {
@@ -805,8 +828,8 @@ mod tests {
             layers.measurements = measurements.clone();
             let mut reserved = 0.0;
             let output = context.run_test_ui(egui::RawInput::default(), |ui| {
-                reserved = overlay.summary_height(ui, ui.available_width());
-                overlay.show_summary(ui, overlay.frame(false).unwrap());
+                reserved = overlay.summary_size(ui, ui.available_width()).0;
+                overlay.show_summary(ui, overlay.frame(false).unwrap(), None);
             });
             assert_eq!(reserved == 0.0, measurements.is_empty());
             for (measurement, label, _) in ShackHartmannMeasurement::OPTIONS {

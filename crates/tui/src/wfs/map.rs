@@ -94,6 +94,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
         map.height = ideal_rows.min(map_area.height);
         map.y = map_area.y + (map_area.height - map.height) / 2;
     }
+    let readings = detector.as_ref().and_then(|d| d.readings.as_ref());
+    let names = ["⟨F⟩", "xᵣₘₛ", "yᵣₘₛ", "‖s‖ᵣₘₛ"];
+    let vertical = readings.is_some_and(|values| {
+        let bars: [_; 4] = std::array::from_fn(|i| (names[i], values[i].1));
+        crate::meters::beside(
+            frame,
+            map_area,
+            &mut map,
+            if labels.is_some() { colorbar } else { 0 },
+            &bars,
+        )
+    });
     let side_colorbar = labels.as_ref().is_some_and(|(low, high)| {
         crate::view::side_colorbar(frame, map_area, &mut map, low, high, |from_top| {
             gradient(1.0 - f64::from(from_top))
@@ -102,6 +114,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
     if !layout.subaperture_origins.is_empty() {
         let values = samples.and_then(|rows| rows.get(selected));
         let mut details_text = crate::view::readout_rows(readout.compact(values), 0);
+        let left_width = details_text
+            .iter()
+            .take(4)
+            .map(Line::width)
+            .max()
+            .unwrap_or(0) as u16;
+        let start = details.x + left_width + 2;
         if !side_colorbar && let Some((low, high)) = &labels {
             let mut spans = vec![Span::raw(format!("{} ", low.trim()))];
             spans.extend((0..8).map(|i| Span::raw("█").fg(gradient(f64::from(i) / 7.0))));
@@ -152,6 +171,24 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, display: Display<'_>) -> R
             Paragraph::new(details_text).wrap(Wrap { trim: true }),
             details,
         );
+        if let Some(values) = readings {
+            for (i, (number, level)) in values.iter().take(details.height as usize).enumerate() {
+                let text = Line::raw(format!("{:<6} {number:>8}", names[i]));
+                let y = details.y + i as u16;
+                let width = text.width() as u16;
+                if details.right().saturating_sub(start) >= width {
+                    frame.render_widget(text, Rect::new(start, y, width, 1));
+                    if !vertical && let Some(level) = level {
+                        let x = start + width + 1;
+                        crate::meters::horizontal(
+                            frame,
+                            Rect::new(x, y, details.right().saturating_sub(x), 1),
+                            *level,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     if !map.is_empty() {

@@ -761,7 +761,10 @@ impl App {
             }
             changed = true;
         }
-        changed | self.mirrors.update_clipping(now)
+        changed
+            | self.mirrors.update_clipping(now)
+            | self.wfs.meters_settling()
+            | self.mirrors.meters_settling()
     }
 
     fn submit_mirror_edit(&mut self, now: f64) -> bool {
