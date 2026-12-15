@@ -1025,7 +1025,7 @@ impl PipeWireAoApp {
                                     RtcCommand::Status if !closing => {
                                         if let Some(action) = self.rtc_after_status.take() {
                                             self.dispatch_rtc_update(action);
-                                        } else {
+                                        } else if snapshot.graph_refresh_allowed() {
                                             self.queue_rtc_properties();
                                         }
                                     }

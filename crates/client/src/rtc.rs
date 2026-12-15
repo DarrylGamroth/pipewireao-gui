@@ -555,6 +555,12 @@ pub struct RtcSnapshot {
 }
 
 impl RtcSnapshot {
+    /// Graph reads are rejected in Fault. Polling them would invalidate
+    /// the owner status needed to display the fault.
+    pub fn graph_refresh_allowed(&self) -> bool {
+        self.connected && self.fresh_status && self.state != Some(RtcState::Fault)
+    }
+
     /// Find the outcome of this exact request, including the latest read when omitted from history.
     pub fn request_outcome(&self, request: &RtcRequest) -> Option<&RtcLastOutcome> {
         self.last

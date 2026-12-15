@@ -1604,6 +1604,19 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
             .collect();
         (text, mouse)
     };
+    // A click on a visible Session tile should focus it and submit exactly
+    // once, even if keyboard focus was on a different panel.
+    app.workspace.toggle_pin(Panel::Session);
+    app.show_page(Page::EventLog);
+    let mut grid = Terminal::new(TestBackend::new(200, 36)).unwrap();
+    grid.draw(|frame| targets = crate::view::draw(frame, &mut app))
+        .unwrap();
+    let close = targets
+        .buttons
+        .iter()
+        .find(|(_, button)| matches!(button, Button::Loop(0, LoopIntent::Set(true))))
+        .expect("Close should work on a visible, unfocused Session tile")
+        .0;
     assert!(targets.handle(
         &mut app,
         MouseEvent {
@@ -1613,6 +1626,9 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
             modifiers: KeyModifiers::empty(),
         }
     ));
+    assert!(app.page == Page::Sessions);
+    app.workspace.toggle_pin(Panel::Session);
+    app.workspace.clear_retained_tiles();
     let request = peer.take_request().unwrap();
     assert_eq!(
         request.command,

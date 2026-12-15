@@ -1177,7 +1177,7 @@ fn draw_loops(
         }) {
             frame.render_widget(Line::from(Span::raw(message).dim()), detail);
         }
-        let enabled = app.loop_controls_available();
+        let enabled = app.session_loop_buttons_enabled();
         draw_buttons(
             frame,
             buttons,

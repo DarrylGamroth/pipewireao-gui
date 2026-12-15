@@ -108,11 +108,11 @@ impl PipeWireAoApp {
             self.submit_rtc_command(command);
         }
         let snapshot = self.rtc_model.snapshot();
-        if !snapshot.connected {
+        if !snapshot.connected || snapshot.state == Some(pipewireao_gui::rtc::RtcState::Fault) {
             self.rtc_queries.clear();
         } else if self.update_batch.is_none()
             && !self.rtc_graph_controls_panel.has_completed_scalar_edit()
-            && snapshot.fresh_status
+            && snapshot.graph_refresh_allowed()
             && snapshot.pending.is_none()
             && let Some(command) = self.rtc_queries.pop_front()
         {

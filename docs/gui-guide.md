@@ -17,9 +17,12 @@ Press `r` to discover sessions again, `f` to refresh RTC status, and `d` to
 disconnect. The **Graph** page shows PipeWire nodes and ports for troubleshooting.
 
 With a view configuration that declares correction loops, **Session** shows
-the loop state and offers **Open** or **Close** once the RTC has been verified.
-Use the left and right arrows to select a loop, then press `o` to open it or
+the loop state once the attached RTC is verified and running. Click **Open**
+or **Close** in any visible Session tile. For keyboard control, focus Session,
+select a loop with the left and right arrows, then press `o` to open it or
 `l` to close it. The state updates after readback from the RTC.
+In **Fault**, graph polling pauses and loop controls are unavailable.
+Press `f` to refresh the owner status after recovery.
 
 When **Reconcile** is available, press `v` to check the held reference.
 When **Release hold** is available, press `u` to select it and then Enter

@@ -24,7 +24,7 @@ impl RtcRefresh {
         previous: Option<&RtcLastOutcome>,
         snapshot: &RtcSnapshot,
     ) -> Vec<RtcCommand> {
-        if !snapshot.connected || !snapshot.fresh_status || snapshot.last.as_ref() == previous {
+        if !snapshot.graph_refresh_allowed() || snapshot.last.as_ref() == previous {
             return Vec::new();
         }
         let Some(RtcLastOutcome::Accepted { request, .. }) = &snapshot.last else {
@@ -120,7 +120,7 @@ impl RtcRefresh {
             }
             return None;
         }
-        if graphs.is_empty() {
+        if !snapshot.graph_refresh_allowed() || graphs.is_empty() {
             return None;
         }
         // Marker names are discovery hints from the owner-published FilterGraphPipeWire graph-node Props.
@@ -199,6 +199,24 @@ mod tests {
             fresh_status: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn fault_keeps_owner_status_until_recovery_without_polling_the_graph() {
+        let mut refresh = RtcRefresh::default();
+        let mut state = snapshot();
+        let graphs = ["classic".to_owned()];
+        state.state = Some(crate::rtc::RtcState::Fault);
+        for now in [0.0, 1.0, 20.0] {
+            assert_eq!(refresh.next_command(&state, &graphs, now, true), None);
+        }
+        state.state = Some(crate::rtc::RtcState::Running);
+        assert_eq!(
+            refresh.next_command(&state, &graphs, 21.0, true),
+            Some(RtcCommand::Properties {
+                graph: graphs[0].clone()
+            })
+        );
     }
 
     #[test]

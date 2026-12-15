@@ -612,7 +612,7 @@ impl App {
             changed = true;
         }
         if verified
-            && self.rtc.snapshot_ref().fresh_status
+            && self.rtc.snapshot_ref().graph_refresh_allowed()
             && let Some(target) = &self.target
             && let Err(error) = self.submit(RtcCommand::Properties {
                 graph: target.graph.clone(),
@@ -1037,9 +1037,15 @@ impl App {
     }
 
     pub fn loop_controls_available(&self) -> bool {
-        self.page == Page::Sessions
-            && self.session_controls_available(self.page)
+        self.page == Page::Sessions && self.session_loop_buttons_enabled()
+    }
+
+    // A click focuses the Session tile before dispatch. Register the button
+    // on every visible Session tile, but keep keyboard actions scoped to it.
+    pub fn session_loop_buttons_enabled(&self) -> bool {
+        self.session_controls_available(Page::Sessions)
             && self.rtc.snapshot_ref().state == Some(RtcState::Running)
+            && self.graph_matches()
     }
 
     pub fn loop_actions(&self, row: usize) -> impl Iterator<Item = LoopAction> {
@@ -1072,7 +1078,6 @@ impl App {
 
     fn loop_action_available(&self, row: usize, intent: &LoopIntent) -> bool {
         self.loop_controls_available()
-            && self.graph_matches()
             && self
                 .loop_actions(row)
                 .any(|action| action.intent.as_ref() == Ok(intent))
