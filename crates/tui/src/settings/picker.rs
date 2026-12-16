@@ -24,7 +24,7 @@ pub(crate) const SHORTCUTS: &[(&str, &str)] = &[
 /// different source under a pending click or an Enter key.
 pub(crate) struct Picker<V> {
     title: String,
-    entries: Vec<(V, String)>,
+    entries: Vec<(V, String, Option<String>)>,
     current: Option<usize>,
     filter: TextInput,
     visible: Vec<usize>,
@@ -36,15 +36,28 @@ pub(crate) struct Picker<V> {
 
 impl<V> Picker<V> {
     pub fn new(title: String, choices: impl IntoIterator<Item = (V, String, bool)>) -> Self {
+        Self::with_details(
+            title,
+            choices
+                .into_iter()
+                .map(|(v, label, current)| (v, label, current, None)),
+        )
+    }
+
+    /// Search full bindings while only showing details for the highlighted row.
+    pub fn with_details(
+        title: String,
+        choices: impl IntoIterator<Item = (V, String, bool, Option<String>)>,
+    ) -> Self {
         let mut current = None;
         let entries: Vec<_> = choices
             .into_iter()
             .enumerate()
-            .map(|(i, (value, label, selected))| {
+            .map(|(i, (value, label, selected, detail))| {
                 if selected {
                     current = Some(i);
                 }
-                (value, label)
+                (value, label, detail)
             })
             .collect();
         Self {
@@ -62,6 +75,12 @@ impl<V> Picker<V> {
 
     pub fn empty(&self) -> bool {
         self.visible.is_empty()
+    }
+
+    pub fn selected(&self) -> Option<&V> {
+        self.visible
+            .get(self.row)
+            .map(|&index| &self.entries[index].0)
     }
 
     pub fn finish(mut self) -> Option<V> {
@@ -84,7 +103,9 @@ impl<V> Picker<V> {
                     .entries
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, label))| matches(&query, label))
+                    .filter(|(_, (_, label, detail))| {
+                        matches(&query, detail.as_ref().unwrap_or(label))
+                    })
                     .map(|(i, _)| i)
                     .collect();
                 self.hits.clear();
@@ -134,6 +155,16 @@ impl<V> Picker<V> {
         if self.empty() {
             frame.render_widget(Line::raw("No matching choices").dim(), list);
             return inner;
+        }
+        let mut list = list;
+        if list.height > 1
+            && let Some(detail) = &self.entries[self.visible[self.row]].2
+        {
+            list.height -= 1;
+            frame.render_widget(
+                Line::raw(detail.as_str()).dim(),
+                Rect::new(list.x, list.bottom(), list.width, 1),
+            );
         }
         let width = usize::from(list.width.saturating_sub(2)).max(1);
         let lines = |row: usize| wrapped_lines(self.entries[self.visible[row]].1.clone(), width);

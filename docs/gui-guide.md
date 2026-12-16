@@ -128,9 +128,12 @@ Press `s` to open **Settings** for the selected chart. Use `/` to search,
 then Enter to edit or apply a setting.
 
 To plot another measurement, connect to PipeWire and choose **Add** (`+`)
-in Workspace. In the TUI, press `F2` and then `+`. Both clients list
-**Time series**, **X–Y** and **Analysis** choices for each compatible live source.
-Type part of the node or media name to filter the list.
+in Workspace. In the TUI, press `F2` and then `+`. Choose **Time series**,
+**X–Y** or **Analysis**, then select a source. Type part of the media or node
+name to filter the list. The full binding appears on hover in the GUI and
+below the highlighted row in the TUI. Use **Back** in the GUI or `Esc` in
+the TUI to choose another chart type. Shortcuts for the selected panel
+appear first in **Add** and open directly.
 
 Select an actuator or a subaperture before opening **Add** to see
 shortcuts for its available measurements. A mirror offers demanded and
@@ -194,7 +197,7 @@ inputs in the desktop GUI, browser and TUI. The table uses Float64
 accumulation. This processing runs locally and has no control path to the
 RTC. For full-rate spectra use the separately published analysis products.
 
-Open **Inspect** above the GUI plot or table, or in the TUI settings.
+Open **Inspect** at the upper right of a GUI plot or table, or in the TUI settings.
 Set **Seconds before latest** to inspect the nearest sample. Enable **Link
 cursor by source timestamp** on the charts you want to compare. Choose
 sources that use the same clock. The GUI also shares the time under the
@@ -229,7 +232,15 @@ the trace and resets moving operations. A source clock regression or
 new acquisition epoch starts a new history.
 
 The history readout shows the observed span, requested span and number of
-gaps. The span includes gaps. With the usual 2,048-frame setting the chart
+gaps. The span includes gaps. Hover over the readout or check **History**
+in Settings for the number of samples observed, the number of missing source
+sequence numbers and the longest consecutive skip in that window. For example,
+sequences 10, 14 and 16 have two gaps and four missing numbers. The longest
+skip is three. A pause or a source flag can break the trace even when no
+numbers are missing. These counts describe the data available to the chart.
+They cannot establish whether the RTC missed a frame.
+
+With the usual 2,048-frame setting the chart
 sizes its buffer to the window and model period, up to 65,536 frames, or
 uses 8,192 frames when the period is unknown. Other configured limits are
 preserved. For example, a ten-second window at 500 Hz needs 5,001 samples

@@ -326,11 +326,12 @@ impl App {
                 .find(|(_, p, _)| *p == panel)
                 .map(|(_, _, title)| title)
         });
-        let choices = pipewireao_gui::workspace_navigation::add_choices(snapshot, copy, presets);
-        self.measurements.picker = Some(crate::settings::Picker::new(
-            "Add · another view or a new chart".into(),
+        let choices = pipewireao_gui::workspace_navigation::add_choices(copy, presets);
+        let list = crate::settings::Picker::new(
+            "Add".into(),
             choices.map(|(value, label)| (value, label, false)),
-        ));
+        );
+        self.measurements.picker = Some(crate::measurements::AddPicker { list, parent: None });
     }
 
     pub fn add_view(&mut self) {
@@ -1593,14 +1594,29 @@ impl App {
             return false;
         }
         if let Some(mut picker) = self.measurements.picker.take() {
+            use pipewireao_gui::workspace_navigation::{AddChoice, AddEntry};
             match key {
-                KeyCode::Esc => {}
-                KeyCode::Enter if plain_press && !picker.empty() => {
-                    use pipewireao_gui::workspace_navigation::AddChoice;
-                    match picker.finish() {
-                        Some(AddChoice::AnotherView) => self.add_view(),
-                        None => {}
-                        Some(AddChoice::Chart(kind, source)) => {
+                KeyCode::Esc => {
+                    if let Some(parent) = picker.parent.take() {
+                        picker.list = parent;
+                        self.measurements.picker = Some(picker);
+                    }
+                }
+                KeyCode::Enter if plain_press && !picker.list.empty() => {
+                    if let Some(AddEntry::Browse(kind)) = picker.list.selected() {
+                        self.measurements.picker = Some(crate::measurements::AddPicker::sources(
+                            *kind,
+                            self.graph.snapshot(),
+                            picker.list,
+                        ));
+                        return false;
+                    }
+                    let Some(AddEntry::Direct(choice)) = picker.list.finish() else {
+                        return false;
+                    };
+                    match choice {
+                        AddChoice::AnotherView => self.add_view(),
+                        AddChoice::Chart(kind, source) => {
                             match self.measurements.create_chart(
                                 kind,
                                 *source,
@@ -1634,7 +1650,7 @@ impl App {
                     }
                 }
                 _ => {
-                    picker.key(key);
+                    picker.list.key(key);
                     self.measurements.picker = Some(picker);
                 }
             }

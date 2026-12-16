@@ -870,22 +870,32 @@ fn new_chart_header_and_keyboard_open_the_same_searchable_picker() {
             modifiers: KeyModifiers::empty()
         }
     ));
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|line| line.contains("Time series…")));
+    assert!(!rows.iter().any(|line| line.contains("signal")));
+    app.key(KeyCode::Down);
+    app.key(KeyCode::Enter);
+    let (rows, _) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|line| line.contains("signal · first")));
+    assert!(rows.iter().any(|line| line.contains("signal · second")));
+    app.key(KeyCode::Esc);
     assert!(
         draw(&mut app, &mut terminal)
             .0
             .iter()
-            .any(|line| line.contains("Time series · first"))
+            .any(|line| line.contains("X–Y…"))
     );
     app.key(KeyCode::Esc);
     assert_eq!(app.measurements.panel_count(), before);
     app.key(KeyCode::Char('N'));
+    app.key(KeyCode::Down);
+    app.key(KeyCode::Enter);
     for key in "second".chars() {
         app.key(KeyCode::Char(key));
     }
     let (rows, _) = draw(&mut app, &mut terminal);
-    assert!(rows.iter().any(|line| line.contains("X–Y · second")));
-    assert!(!rows.iter().any(|line| line.contains("Time series · first")));
-    app.key(KeyCode::Down);
+    assert!(rows.iter().any(|line| line.contains("signal · second")));
+    assert!(!rows.iter().any(|line| line.contains("signal · first")));
     app.key(KeyCode::Enter);
     assert_eq!(app.measurements.panel_count(), before + 1);
     let (rows, _) = draw(&mut app, &mut terminal);

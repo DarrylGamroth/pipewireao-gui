@@ -103,3 +103,70 @@ mapped by LCOV, 97 ran. The live release check also exercised the history
 message path. LLVM repeated the single profile mismatch warning described
 above. The private fixture tests used `TMPDIR=/tmp` to keep the owner
 socket names within the Unix socket path limit.
+
+## Workspace and observed history follow-up
+
+This check began on clean `main` at `aefc2c1` in the existing
+`pipewire/pipewireao-gui-public` checkout. The Classic CPU simulator and
+both read-only bridges on port 8081 stayed running.
+
+- The egui regression test changed the requested history window with the
+  panel width held at 280 points. Inspect moved 14.7 points before the
+  change. Its rectangle stayed fixed after the change.
+- The rolling-window test distinguished a jump of three sequence numbers
+  from a flagged break with consecutive numbers. The break leading into
+  the first visible sample is excluded.
+- In a private TUI, **+ → Time series** showed two `wavefront-rms` sources.
+  Filtering by `wavefront-rms-queue` selected only the queue output. Esc
+  returned to the chart types. The user's saved layouts were unchanged.
+
+### Classic telemetry on 2026-12-15
+
+For each bridge, decode retained Wavefront RMS history before the first
+live sample and compare missing sequence numbers over the intersection of
+the two windows. In the first comparison, 90 skips occurred in both
+recordings and two additional skips occurred on the LAN bridge. In the
+repeat, sequences 107488 through 112382 had the same 44 single-sample
+skips in both recordings.
+
+Two PipeWire registry snapshots within the repeat window showed the
+following changes in queue counters.
+
+| Queue | Publications | Deliveries | Replacements |
+| --- | ---: | ---: | ---: |
+| Detector | 2068 | 2068 | 0 |
+| Slopes | 2068 | 2068 | 0 |
+| Wavefront RMS | 2041 | 2041 | 0 |
+| Residual wavefront | 2041 | 2041 | 0 |
+| Focal image | 2041 | 1925 | 115 |
+
+Both Wavefront RMS histories lacked the same 27 sequence numbers between
+detector publication counts 110191 and 112259. The RMS queue reported no
+new dropped arrivals. The publication deficit matches the number of missing
+RMS samples. The measurements do not identify the cause of the skips
+or establish missed RTC frames. An acknowledgement timeout in the LAN
+bridge log coincided with a WebSocket closure and does not explain the
+shared omissions. No queue policy, simulator settings or acquisition
+controls changed.
+
+### Software and live checks
+
+- Formatting, native Clippy with warnings denied, the WebAssembly check,
+  both optimized browser builds and the release TUI build passed. The
+  browser review cases `chart-analysis` and `arrange-layout` passed.
+  `scripts/test-native-coverage.sh` reported 89,418 of 97,120 lines
+  covered (92.07%). Of 287 changed Rust lines mapped by LCOV, 268 ran.
+  The existing Smithay warnings and one LLVM profile mismatch recurred.
+- All eight production assets matched the served files over LAN and
+  loopback. The simulator and both bridges kept their original process IDs.
+  The TUI launcher used the release binary.
+- Chromium with software rendering lost its events connection during
+  coverage. On retry after coverage, selecting X–Y, filtering the source
+  list, returning to Add and opening the linked analysis worked. Two CSV
+  exports held 4,906 and 4,905 rows with increasing final timestamps.
+  Four sample acknowledgement timeouts still occurred during this retry.
+  The cause remains unresolved.
+- In a separate steady run the bridge delivered 622 more sample messages
+  between the first and last checks with no new timeouts. Inspect stayed
+  at the same position in all 12 checks. The replayed window already
+  contained 93 gaps. This check cannot establish lossless observation.

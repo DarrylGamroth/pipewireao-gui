@@ -131,7 +131,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         if app.shortcut_help.is_some() {
             draw_shortcut_help(frame, choices, app);
         } else {
-            picker.draw(frame, choices);
+            picker.list.draw(frame, choices);
         }
         draw_footer(frame, footer, app);
         return mouse;
@@ -399,8 +399,14 @@ fn shortcut_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
 }
 
 fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
-    if app.measurements.picker.is_some() {
-        return crate::settings::PICKER_SHORTCUTS.to_vec();
+    if let Some(picker) = &app.measurements.picker {
+        let mut shortcuts = crate::settings::PICKER_SHORTCUTS.to_vec();
+        if picker.parent.is_some()
+            && let Some(esc) = shortcuts.iter_mut().find(|s| s.0 == "Esc")
+        {
+            esc.1 = "Back";
+        }
+        return shortcuts;
     }
     if app.workspace.arrangement.editing() {
         return app.workspace.arrangement.shortcuts();

@@ -141,6 +141,7 @@ pub(super) fn binary_indicator_value(
 }
 
 struct Measurement {
+    sequence: u64,
     gap: bool,
     timestamp_ns: i64,
     elapsed_seconds: f64,
@@ -882,6 +883,7 @@ impl TimeSeriesPanel {
             self.history.pop_front();
         }
         self.history.push_back(Measurement {
+            sequence: header.sequence,
             gap,
             timestamp_ns: timestamp,
             elapsed_seconds,

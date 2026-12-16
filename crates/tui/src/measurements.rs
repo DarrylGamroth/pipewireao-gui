@@ -24,6 +24,35 @@ use crate::view::pad_sign;
 
 mod settings;
 
+use crate::settings::Picker;
+use pipewireao_gui::workspace_navigation::{AddChoice, AddEntry, chart_sources};
+
+pub struct AddPicker {
+    pub list: Picker<AddEntry>,
+    pub parent: Option<Picker<AddEntry>>,
+}
+
+impl AddPicker {
+    pub fn sources(kind: ChartKind, snapshot: &ClientSnapshot, parent: Picker<AddEntry>) -> Self {
+        let rows = chart_sources(snapshot);
+        let list = Picker::with_details(
+            format!("{} · Choose source", kind.label()),
+            rows.into_iter().map(|row| {
+                (
+                    AddEntry::Direct(AddChoice::Chart(kind, Box::new(row.source))),
+                    row.label,
+                    false,
+                    Some(row.binding),
+                )
+            }),
+        );
+        Self {
+            list,
+            parent: Some(parent),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Measurements {
     // The TUI splits configured views across panel types, but saved layouts
@@ -34,7 +63,7 @@ pub struct Measurements {
     open: Vec<bool>,
     observing: Vec<usize>,
     retired: Vec<ClientIntent>,
-    pub picker: Option<crate::settings::Picker<pipewireao_gui::workspace_navigation::AddChoice>>,
+    pub picker: Option<AddPicker>,
     pub settings: Option<settings::Settings>,
     pub selected: usize,
 }

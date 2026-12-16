@@ -11,8 +11,65 @@ use pipewireao_gui::{
     client::ConnectionStatus,
     panel_actions::{self, Icon},
     view_panel::{ChartKind, ChartSource, DeformableMirrorValues},
-    workspace_navigation::{Action, AddChoice, Group, ViewGroups, add_choices},
+    workspace_navigation::{
+        Action, AddChoice, AddEntry, ChartSourceRow, Group, ViewGroups, add_choices, chart_sources,
+    },
 };
+
+#[derive(Clone, Default)]
+struct SourceMenu {
+    kind: ChartKind,
+    rows: std::sync::Arc<[ChartSourceRow]>,
+    filter: String,
+    focus: bool,
+}
+
+impl SourceMenu {
+    fn show(&mut self, ui: &mut egui::Ui) -> Option<AddChoice> {
+        let edit = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Search sources"),
+            )
+            .accessible_name("Search sources");
+        if std::mem::take(&mut self.focus) {
+            edit.request_focus();
+        }
+        let accept = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let query = self.filter.trim().to_lowercase();
+        let mut selected = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("sources", &query))
+            .max_height(300.)
+            .show(ui, |ui| {
+                let mut found = false;
+                for row in self
+                    .rows
+                    .iter()
+                    .filter(|r| pipewireao_gui::settings_search::matches(&query, &r.binding))
+                {
+                    let clicked = ui
+                        .add(egui::Button::new(&row.label).truncate())
+                        .on_hover_text(&row.binding)
+                        .clicked();
+                    if clicked || (accept && !found) {
+                        selected = Some(AddChoice::Chart(self.kind, Box::new(row.source.clone())));
+                        ui.close();
+                    }
+                    found = true;
+                }
+                if !found {
+                    ui.weak(if self.rows.is_empty() {
+                        "Connect to a live chart source."
+                    } else {
+                        "No matching sources"
+                    });
+                }
+            });
+        selected
+    }
+}
 
 fn add_menu(
     ui: &mut egui::Ui,
@@ -24,18 +81,28 @@ fn add_menu(
     let mut selected = None;
     let button = panel_actions::workspace_button(ui, Icon::Add, "Add")
         .on_hover_text("Add another view or a new chart");
-    egui::Popup::menu(&button)
+    let key = button.id.with("chart-source");
+    let mut picker = ui.data_mut(|d| d.remove_temp::<SourceMenu>(key));
+    let popup = egui::Popup::menu(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(340.);
-            let key = button.id.with("filter");
-            let mut search = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
-            ui.add(
-                egui::TextEdit::singleline(&mut search)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Filter views and charts"),
-            );
-            let filter = search.trim().to_lowercase();
+            ui.set_width(300.);
+            if let Some(menu) = &mut picker {
+                let back = ui
+                    .horizontal(|ui| {
+                        let back = ui.button("← Back").clicked();
+                        ui.strong(menu.kind.label());
+                        back
+                    })
+                    .inner;
+                if back {
+                    picker = None;
+                    ui.ctx().request_repaint();
+                } else {
+                    selected = menu.show(ui);
+                }
+                return;
+            }
             let copy_title = tab
                 .filter(|_| target.is_some_and(|(v, role)| v.can_add_view(role)))
                 .map(|t| t.title(views));
@@ -54,31 +121,44 @@ fn add_menu(
                     )
                 })
                 .unwrap_or_default();
-            egui::ScrollArea::vertical()
-                .max_height(300.)
-                .show(ui, |ui| {
-                    let mut found = false;
-                    for (choice, label) in add_choices(snapshot, copy_title, presets) {
-                        if !pipewireao_gui::settings_search::matches(&filter, &label) {
-                            continue;
-                        }
-                        found = true;
-                        if ui.button(label).clicked() {
+            let shortcuts = copy_title.is_some() || !presets.is_empty();
+            if shortcuts {
+                ui.weak("From selection");
+            }
+            let mut first_kind = true;
+            for (entry, label) in add_choices(copy_title, presets) {
+                if first_kind && matches!(entry, AddEntry::Browse(_)) {
+                    first_kind = false;
+                    if shortcuts {
+                        ui.separator();
+                    }
+                    ui.weak("New chart");
+                }
+                if ui.add(egui::Button::new(&label).truncate()).clicked() {
+                    match entry {
+                        AddEntry::Direct(choice) => {
                             selected = Some(choice);
-                            search.clear();
                             ui.close();
                         }
+                        AddEntry::Browse(kind) => {
+                            picker = Some(SourceMenu {
+                                kind,
+                                rows: chart_sources(snapshot).into(),
+                                filter: String::new(),
+                                focus: true,
+                            });
+                            ui.ctx().request_repaint();
+                        }
                     }
-                    if !found {
-                        ui.weak(if filter.is_empty() {
-                            "Select a panel to copy or connect to a chart source."
-                        } else {
-                            "No matching views or charts"
-                        });
-                    }
-                });
-            ui.data_mut(|d| d.insert_temp(key, search));
+                }
+            }
         });
+    if popup.is_some()
+        && selected.is_none()
+        && let Some(picker) = picker
+    {
+        ui.data_mut(|d| d.insert_temp(key, picker));
+    }
     selected
 }
 

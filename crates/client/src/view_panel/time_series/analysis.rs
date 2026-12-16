@@ -35,63 +35,75 @@ impl TimeSeriesPanel {
         )
     }
     pub(super) fn inspection_toolbar(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
-        ui.horizontal_wrapped(|ui| {
-            if self.presentation.graph != AnalysisGraph::default() {
-                ui.label(self.presentation.graph.description());
-            }
-            ui.weak(self.coverage());
-            ui.menu_button("Inspect", |ui| {
-                let mut chart = ChartSettings { panel: self, spec };
-                let mut changed = ui
-                    .checkbox(
-                        &mut chart.panel.presentation.link_cursor,
-                        "Link cursor by source timestamp",
-                    )
-                    .changed();
-                let mut age = chart.cursor_age().unwrap_or_default();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Seconds before latest");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut age)
-                                .speed(0.001)
-                                .range(0.0..=chart.presentation().time_window_seconds),
-                        )
-                        .accessible_name("Seconds before latest")
-                        .changed()
-                    {
-                        match chart.set_cursor(Some(age)) {
-                            Ok(()) => changed = true,
-                            Err(error) => {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                        }
-                    }
-                    if ui.button("Clear cursor").clicked() {
-                        changed = chart.set_cursor(None).is_ok();
-                    }
-                });
-                if changed && chart.presentation().link_cursor {
-                    ui.data_mut(|d| {
-                        d.insert_temp(cursor_id(chart.panel.source), chart.cursor_timestamp())
-                    });
-                }
-
-                if ui
-                    .add_enabled(
-                        crate::export::available(ui.ctx())
-                            && chart.panel.measurement_plot(spec).is_some()
-                            && !chart.columns().is_empty(),
-                        egui::Button::new("Export window CSV…"),
-                    )
-                    .clicked()
-                    && let Some(csv) = chart.history_csv()
-                {
-                    crate::export::queue_history(ui.ctx(), csv);
-                }
-                crate::export::show_status(ui);
-            });
+        let mut summary = self.coverage(false);
+        if self.presentation.graph != AnalysisGraph::default() {
+            summary.push_str(" · ");
+            summary.push_str(&self.presentation.graph.description());
+        }
+        let (readout, _) = egui::Sides::new().shrink_left().truncate().show(
+            ui,
+            |ui| ui.weak(summary),
+            |ui| {
+                egui::containers::menu::MenuButton::from_button(
+                    egui::Button::new("Inspect").frame(false),
+                )
+                .ui(ui, |ui| self.inspect_menu(ui, spec));
+            },
+        );
+        readout.on_hover_ui(|ui| {
+            ui.label(self.coverage(true));
+            ui.weak("Missing samples are skipped source sequence numbers. A pause or discontinuity flag can also break the trace.");
         });
+    }
+
+    fn inspect_menu(&mut self, ui: &mut egui::Ui, spec: &TimeSeriesView) {
+        let mut chart = ChartSettings { panel: self, spec };
+        let mut changed = ui
+            .checkbox(
+                &mut chart.panel.presentation.link_cursor,
+                "Link cursor by source timestamp",
+            )
+            .changed();
+        let mut age = chart.cursor_age().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Seconds before latest");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut age)
+                        .speed(0.001)
+                        .range(0.0..=chart.presentation().time_window_seconds),
+                )
+                .accessible_name("Seconds before latest")
+                .changed()
+            {
+                match chart.set_cursor(Some(age)) {
+                    Ok(()) => changed = true,
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                }
+            }
+            if ui.button("Clear cursor").clicked() {
+                changed = chart.set_cursor(None).is_ok();
+            }
+        });
+        if changed && chart.presentation().link_cursor {
+            ui.data_mut(|d| d.insert_temp(cursor_id(chart.panel.source), chart.cursor_timestamp()));
+        }
+
+        if ui
+            .add_enabled(
+                crate::export::available(ui.ctx())
+                    && chart.panel.measurement_plot(spec).is_some()
+                    && !chart.columns().is_empty(),
+                egui::Button::new("Export window CSV…"),
+            )
+            .clicked()
+            && let Some(csv) = chart.history_csv()
+        {
+            crate::export::queue_history(ui.ctx(), csv);
+        }
+        crate::export::show_status(ui);
     }
 }
 
@@ -171,7 +183,7 @@ impl ChartSettings<'_> {
     }
 
     pub fn coverage(&self) -> String {
-        self.panel.coverage()
+        self.panel.coverage(true)
     }
 
     pub fn history_csv(&self) -> Option<String> {
@@ -236,7 +248,7 @@ impl super::super::ViewPanel {
         let super::super::ViewState::TimeSeries { panel, .. } = &self.state else {
             return None;
         };
-        (!panel.history.is_empty()).then(|| panel.coverage())
+        (!panel.history.is_empty()).then(|| panel.coverage(false))
     }
 
     /// A statistics panel shares the chart source and processing path.
@@ -249,19 +261,43 @@ impl super::super::ViewPanel {
     }
 }
 impl TimeSeriesPanel {
-    fn coverage(&self) -> String {
+    fn coverage(&self, details: bool) -> String {
         let [start, _] = self.time_bounds();
         let mut p = self.visible_history(start);
         let Some(first) = p.next() else {
             return "No samples".into();
         };
         let span = self.history.back().unwrap().elapsed_seconds - first.elapsed_seconds;
-        let gaps = p.filter(|p| p.gap).count();
-        format!(
+        // Ignore the break leading into the window. A flagged break can
+        // have consecutive sequence numbers, while one skip can span many.
+        let observed = p.len() + 1;
+        let mut gaps = 0;
+        let mut missing = 0_u64;
+        let mut longest = 0;
+        let mut previous = first.sequence;
+        for point in p {
+            if point.gap {
+                gaps += 1;
+                if details {
+                    let skipped = point.sequence.saturating_sub(previous).saturating_sub(1);
+                    missing += skipped;
+                    longest = longest.max(skipped);
+                }
+            }
+            previous = point.sequence;
+        }
+        let mut label = format!(
             "{span:.3} / {} s · {gaps} gap{}",
             self.presentation.time_window_seconds,
             if gaps == 1 { "" } else { "s" }
-        )
+        );
+        if details && gaps > 0 {
+            let _ = write!(label, " · {observed} observed · {missing} missing");
+            if longest > 0 {
+                let _ = write!(label, " · longest skip {longest}");
+            }
+        }
+        label
     }
 
     pub(super) fn statistics(&self, spec: &TimeSeriesView) -> Vec<Statistics> {

@@ -47,6 +47,15 @@ pub struct ChartSource {
 }
 
 impl ChartSource {
+    /// Short display name for a chart source. The full binding is still used for matching.
+    pub(crate) fn display_name(&self) -> &str {
+        source_label(&self.source)
+    }
+
+    pub(crate) fn node_name(&self) -> &str {
+        &self.source.name
+    }
+
     /// Current observable sources in stable label order.
     pub fn choices(snapshot: &ClientSnapshot) -> Vec<(Self, String)> {
         if snapshot.connection_status != ConnectionStatus::Connected {
@@ -381,12 +390,15 @@ fn chart_id(number: usize) -> String {
 
 pub(super) fn chart_title(id: &str, kind: ChartKind, source: &SourceMatchCriteria) -> String {
     let number = id.trim_start_matches("runtime-chart-");
-    let label = if source.media_name.is_empty() {
+    format!("{} {number} · {}", kind.label(), source_label(source))
+}
+
+fn source_label(source: &SourceMatchCriteria) -> &str {
+    if source.media_name.is_empty() {
         &source.name
     } else {
         &source.media_name
-    };
-    format!("{} {number} · {label}", kind.label())
+    }
 }
 
 fn chart(number: usize, kind: ChartKind, source: &SourceMatchCriteria) -> ViewPanel {

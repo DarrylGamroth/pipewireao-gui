@@ -19,29 +19,59 @@ pub enum AddChoice {
     Chart(ChartKind, Box<ChartSource>),
 }
 
-/// Keep the selected panel first, then its presets, then all live sources.
+/// Only the three chart types need a second step. Presets already bind a source.
+pub enum AddEntry {
+    Direct(AddChoice),
+    Browse(ChartKind),
+}
+
 pub fn add_choices(
-    snapshot: &crate::client::ClientSnapshot,
     copy_title: Option<String>,
     presets: Vec<(ChartKind, ChartSource, String)>,
-) -> impl Iterator<Item = (AddChoice, String)> {
-    let copy = copy_title.map(|title| (AddChoice::AnotherView, format!("Another view · {title}")));
-    let sources = ChartSource::choices(snapshot)
-        .into_iter()
-        .flat_map(|(source, label)| {
-            ChartKind::ALL.map(|kind| (kind, source.clone(), label.clone()))
-        });
-    copy.into_iter().chain(
-        presets
-            .into_iter()
-            .chain(sources)
-            .map(|(kind, source, label)| {
-                (
-                    AddChoice::Chart(kind, Box::new(source)),
-                    format!("{} · {label}", kind.label()),
-                )
-            }),
-    )
+) -> impl Iterator<Item = (AddEntry, String)> {
+    let copy = copy_title.map(|title| {
+        (
+            AddEntry::Direct(AddChoice::AnotherView),
+            format!("Another view · {title}"),
+        )
+    });
+    let shortcuts = presets.into_iter().map(|(kind, source, label)| {
+        (
+            AddEntry::Direct(AddChoice::Chart(kind, Box::new(source))),
+            format!("{} · {label}", kind.label()),
+        )
+    });
+    let kinds = ChartKind::ALL.map(|kind| (AddEntry::Browse(kind), format!("{}…", kind.label())));
+    copy.into_iter().chain(shortcuts).chain(kinds)
+}
+
+/// Keep the admitted identity and full searchable binding together while the picker is open.
+pub struct ChartSourceRow {
+    pub source: ChartSource,
+    pub label: String,
+    pub binding: String,
+}
+
+pub fn chart_sources(snapshot: &crate::client::ClientSnapshot) -> Vec<ChartSourceRow> {
+    let mut choices = ChartSource::choices(snapshot);
+    choices.sort_by(|a, b| a.0.display_name().cmp(b.0.display_name()));
+    let mut rows = Vec::with_capacity(choices.len());
+    for group in choices.chunk_by(|a, b| a.0.display_name() == b.0.display_name()) {
+        for (source, binding) in group {
+            let name = source.display_name();
+            let label = if group.len() > 1 && source.node_name() != name {
+                format!("{name} · {}", source.node_name())
+            } else {
+                name.to_owned()
+            };
+            rows.push(ChartSourceRow {
+                source: source.clone(),
+                label,
+                binding: binding.clone(),
+            });
+        }
+    }
+    rows
 }
 
 /// An existing panel identity and its current presentation metadata.

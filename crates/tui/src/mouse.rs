@@ -132,7 +132,7 @@ impl MouseTargets {
             return false;
         }
         if let Some(picker) = &mut app.measurements.picker {
-            if let Some(key) = picker.mouse(position, step) {
+            if let Some(key) = picker.list.mouse(position, step) {
                 app.key(key);
             }
             return true;

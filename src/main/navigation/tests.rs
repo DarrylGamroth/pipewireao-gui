@@ -540,7 +540,18 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
             })
             .unwrap_or_else(|| panic!("picker did not show {name}"))
     };
-    let signal = label(draw(Default::default()).1, "X–Y · test-source · signal");
+    let root = draw(Default::default()).1;
+    assert!(!root.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text().contains("test-source"))));
+    let xy = label(root, "X–Y…");
+    draw(pointer_click(xy));
+    draw(Default::default());
+    let back = label(draw(Default::default()).1, "← Back");
+    draw(pointer_click(back));
+    let xy = label(draw(Default::default()).1, "X–Y…");
+    draw(pointer_click(xy));
+    draw(Default::default());
+    let signal = label(draw(Default::default()).1, "signal");
     draw(pointer_click(signal));
     let (kind, source) = selected.unwrap();
     assert_eq!(kind, ChartKind::Xy);

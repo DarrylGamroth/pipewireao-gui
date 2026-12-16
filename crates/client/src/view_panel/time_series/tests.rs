@@ -181,6 +181,51 @@ fn analysis_uses_only_visible_samples_and_snaps_to_real_source_timestamps() {
 }
 
 #[test]
+fn history_details_distinguish_breaks_from_missing_sequence_numbers() {
+    let spec = spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    for (revision, sequence) in [(1, 10), (2, 14), (3, 16)] {
+        panel.update(&snapshot(frame(revision, sequence, revision as i64)), &spec);
+    }
+    let chart = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    assert!(
+        chart
+            .coverage()
+            .ends_with("2 gaps · 3 observed · 4 missing · longest skip 3")
+    );
+    // The oldest gap has left the three-sample window. A flag alone skips no numbers.
+    let mut next = frame(4, 17, 4);
+    next.header.as_mut().unwrap().discontinuity = true;
+    chart.panel.update(&snapshot(next), &spec);
+    assert!(
+        chart
+            .coverage()
+            .ends_with("2 gaps · 3 observed · 1 missing · longest skip 1")
+    );
+    chart.panel.update(&snapshot(frame(5, 18, 5)), &spec);
+    assert!(chart.coverage().ends_with("1 gap · 3 observed · 0 missing"));
+}
+
+#[test]
+fn inspect_action_stays_put_when_the_history_readout_changes() {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    let spec = xy_spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&snapshot(frame(1, 1, 200)), &spec);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(280., 100.))
+        .build_ui_state(|ui, panel| panel.inspection_toolbar(ui, &spec), panel);
+    let initial = harness.get_by_label("Inspect").rect();
+    harness.state_mut().presentation.time_window_seconds = 1234.;
+    harness.run();
+    assert_eq!(initial, harness.get_by_label("Inspect").rect());
+    assert!(initial.center().x > 210.);
+}
+
+#[test]
 fn analysis_controls_link_clear_and_export_the_xy_window() {
     use egui_kittest::{Harness, kittest::Queryable as _};
     let spec = xy_spec();
@@ -981,6 +1026,7 @@ fn interaction_fixture() -> (TimeSeriesView, TimeSeriesPanel, PanelDetails) {
     let mut panel = TimeSeriesPanel::new(&spec);
     for (index, values) in [[2., 8.], [4., 6.], [7., 3.]].into_iter().enumerate() {
         panel.history.push_back(Measurement {
+            sequence: index as u64,
             gap: false,
             timestamp_ns: index as i64 * 1_000_000_000,
             elapsed_seconds: index as f64,
@@ -1720,7 +1766,9 @@ fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
     let history = |times: &[f64]| {
         times
             .iter()
-            .map(|&elapsed_seconds| Measurement {
+            .enumerate()
+            .map(|(index, &elapsed_seconds)| Measurement {
+                sequence: index as u64,
                 gap: false,
                 timestamp_ns: 0,
                 elapsed_seconds,
@@ -1863,6 +1911,7 @@ fn xy_lock_uses_the_selected_sources_visible_samples_and_survives_restore() {
     // Keep an older, larger sample outside the visible time window.
     panel.history.back_mut().unwrap().values = vec![100., 200.];
     panel.history.push_back(Measurement {
+        sequence: 0,
         gap: false,
         timestamp_ns: 0,
         elapsed_seconds: 30.,
@@ -2171,6 +2220,7 @@ fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label(
     panel.presentation.selected_channels = vec![true, false];
     for (time, values) in [(0.0, [9000.0, 9000.0]), (0.01, [0.012, 9000.0])] {
         panel.history.push_back(Measurement {
+            sequence: panel.history.len() as u64,
             gap: false,
             timestamp_ns: 0,
             elapsed_seconds: time,
@@ -2231,6 +2281,7 @@ fn xy_prefix_uses_fixed_override_then_autoscaled_samples() {
     axes.y_range = Some([-1.0, 1.0]);
     let mut panel = TimeSeriesPanel::new(&spec);
     panel.history.push_back(Measurement {
+        sequence: 0,
         gap: false,
         timestamp_ns: 0,
         elapsed_seconds: 0.0,
@@ -2298,6 +2349,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
         let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
         let mut panel = TimeSeriesPanel::new(&spec);
         panel.history.push_back(Measurement {
+            sequence: 0,
             gap: false,
             timestamp_ns: 0,
             elapsed_seconds: 0.,
@@ -2319,6 +2371,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
             }
         }
         panel.history.push_back(Measurement {
+            sequence: 1,
             gap: false,
             timestamp_ns: 0,
             elapsed_seconds: 1.,
