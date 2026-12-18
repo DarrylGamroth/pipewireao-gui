@@ -10,6 +10,12 @@ use egui::{Align2, Pos2, Rect, Stroke, vec2};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+pub(super) enum Action {
+    Controller(NodeIdentity),
+    Ports(NodeIdentity, usize),
+    Inspect(NodeIdentity, usize),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Flow {
     headers: Vec<(NodeIdentity, String, bool)>,
@@ -394,7 +400,8 @@ impl Flow {
         ui: &egui::Ui,
         rect: Rect,
         ty: &Typography,
-    ) -> Option<(NodeIdentity, Option<usize>)> {
+        selected: Option<(NodeIdentity, usize)>,
+    ) -> Option<Action> {
         let mut toggle = None;
         let origin = rect.min.to_vec2();
         let row = ty.port_row_height();
@@ -412,7 +419,7 @@ impl Flow {
                 *open,
                 title,
             ) {
-                toggle = Some((*id, None));
+                toggle = Some(Action::Controller(*id));
             }
         }
         if let Some(message) = &self.error {
@@ -506,8 +513,13 @@ impl Flow {
         for (stage, title) in self.stages.iter().zip(&self.titles) {
             let bounds = stage.translate(origin);
             let id = ui.scope_id().with(("flow-stage", title.owner, title.index));
-            let response = ui.interact(bounds, id, egui::Sense::hover());
-            let stroke = if response.hovered() {
+            let response = ui.interact(bounds, id, egui::Sense::click());
+            if response.clicked() {
+                toggle = Some(Action::Inspect(title.owner, title.index));
+            }
+            let stroke = if selected == Some((title.owner, title.index)) {
+                Stroke::new(2., v.selection.stroke.color)
+            } else if response.hovered() {
                 Stroke::new(1.5, v.hyperlink_color)
             } else {
                 v.widgets.noninteractive.bg_stroke
@@ -531,7 +543,7 @@ impl Flow {
                     title.open,
                     &format!("{} ports", title.name),
                 ) {
-                    toggle = Some((title.owner, Some(title.index)));
+                    toggle = Some(Action::Ports(title.owner, title.index));
                 }
                 header.min.x += row;
             }
@@ -544,12 +556,12 @@ impl Flow {
             );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
-                    egui::Role::Label,
+                    egui::Role::Button,
                     true,
                     format!("{} · {}", title.name, title.label),
                 )
             });
-            response.on_hover_text(&title.label);
+            response.on_hover_text(format!("{} · Click to inspect in Settings", title.label));
         }
         for (point, input, label) in &self.stage_ports {
             let position = *point + origin;
@@ -719,7 +731,7 @@ mod tests {
                 assert_eq!(back.points.last().unwrap().x, flow.stages[0].left());
                 assert!(back.points[0].x > back.points.last().unwrap().x);
                 assert_eq!(flow.wires.len(), if all { 4 } else { 2 });
-                flow.show(ui, node.rect, &ty);
+                flow.show(ui, node.rect, &ty, None);
             }
         });
     }

@@ -210,6 +210,7 @@ pub(super) fn show(
                         let node = selected_node.and_then(Selection::node).filter(|node| block.contains(*node))
                             .or(block.header_node().identity);
                         *selected_node = node.map(Selection::Node);
+                        graphs.selected_stage = None;
                     }
                     if geometry.flow.stages.is_empty() { node_response.on_hover_text(match block {
                         Block::Node(node) => format!("{} · {} · {}", super::blocks::node_name(node), super::blocks::node_class(node), node.state),
@@ -280,7 +281,7 @@ pub(super) fn show(
                         ui.visuals().weak_text_color(),
                     );
 
-                    if let Some(id) = geometry.flow.show(ui, rect, &typography) {
+                    if let Some(id) = geometry.flow.show(ui, rect, &typography, graphs.selected_stage) {
                         toggle = Some(id);
                     }
                     paint_ports(
@@ -334,11 +335,23 @@ pub(super) fn show(
                 }
             });
     });
-    if let Some((id, stage)) = toggle {
-        if let Some(index) = stage {
-            graphs.toggle_stage(id, index);
-        } else {
-            graphs.toggle(id);
+    if !matches!(selected_node, Some(Selection::Node(_))) {
+        graphs.selected_stage = None;
+    }
+    if let Some(action) = toggle {
+        match action {
+            flow::Action::Controller(id) => {
+                graphs.toggle(id);
+                graphs.selected_stage = None;
+                *selected_node = Some(Selection::Node(id));
+            }
+            flow::Action::Inspect(id, index) | flow::Action::Ports(id, index) => {
+                if matches!(action, flow::Action::Ports(..)) {
+                    graphs.toggle_stage(id, index);
+                }
+                graphs.selected_stage = Some((id, index));
+                *selected_node = Some(Selection::Node(id));
+            }
         }
         ui.ctx().request_repaint();
     }
@@ -492,6 +505,8 @@ mod tests {
         graphs.sync(&snapshot, &rtc, true);
         let context = egui::Context::default();
         let mut cache = Cache::default();
+        let mut selection = None;
+        let selected = std::cell::Cell::new(None);
         let mut frame = |events| {
             context.run_test_ui(
                 egui::RawInput {
@@ -507,13 +522,14 @@ mod tests {
                         ui,
                         &snapshot,
                         &blocks(&snapshot),
-                        &mut None,
+                        &mut selection,
                         &mut None,
                         egui::Id::unique("graph"),
                         true,
                         &mut cache,
                         &mut graphs,
                     );
+                    selected.set(graphs.selected_stage);
                 },
             )
         };
@@ -525,14 +541,18 @@ mod tests {
                 _ => None,
             })
         };
-        let mut click = |title: &str| {
+        let mut click = |title: &str, icon: bool| {
             let before = frame(vec![]);
             let pos = before
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Text(text) if text.galley.text() == title => Some(egui::pos2(
-                        text.pos.x - 13.,
+                        if icon {
+                            text.pos.x - 13.
+                        } else {
+                            text.pos.x + text.galley.size().x * 0.5
+                        },
                         text.pos.y + text.galley.size().y * 0.5,
                     )),
                     _ => None,
@@ -549,7 +569,7 @@ mod tests {
             }
             frame(vec![])
         };
-        let expanded = click("compute");
+        let expanded = click("compute", true);
         let a = find(&expanded, "a").expect("source stage");
         let b = find(&expanded, "b").expect("sink stage");
         assert!(a.x < b.x);
@@ -563,13 +583,24 @@ mod tests {
             if t.galley.text().contains("Collapse") || t.galley.text().contains('→')))
         );
         assert!(find(&expanded, "x").is_none());
-        let ports = click("a");
+        let inspected = click("b", false);
+        assert_eq!(
+            selected.get(),
+            Some((snapshot.nodes[1].identity.unwrap(), 1))
+        );
+        assert!(find(&inspected, "y").is_none());
+        let ports = click("a", true);
+        assert_eq!(
+            selected.get(),
+            Some((snapshot.nodes[1].identity.unwrap(), 0))
+        );
         assert!(find(&ports, "x").is_some());
         assert!(find(&ports, "y").is_none());
-        let both = click("b");
+        let both = click("b", true);
         assert!(find(&both, "x").unwrap().x < find(&both, "y").unwrap().x);
         assert!(find(&both, "out").is_some());
-        let collapsed = click("compute");
+        let collapsed = click("compute", true);
+        assert_eq!(selected.get(), None);
         assert!(find(&collapsed, "a").is_none());
         assert!(find(&collapsed, "compute").is_some());
         assert!(find(&collapsed, "Expand compute · Julia · 2 stages").is_none());

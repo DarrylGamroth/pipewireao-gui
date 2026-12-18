@@ -135,3 +135,133 @@ pub(super) fn show(
         _ => {}
     }
 }
+
+// Graph properties use the exact stage:property key. Prefer the current
+// PipeWire observation over a potentially older RTC transaction readback.
+fn observed_stage(
+    node: &crate::client::NodeSnapshot,
+    stage: &str,
+    rtc: &crate::rtc::RtcSnapshot,
+) -> std::collections::BTreeMap<String, String> {
+    use crate::client::ObservedPropertyValue;
+    let prefix = format!("{stage}:");
+    let mut values = std::collections::BTreeMap::new();
+    if let Some(properties) = rtc.properties.get(&node.name) {
+        for (key, value) in properties {
+            if let Some(name) = key.strip_prefix(&prefix) {
+                values.insert(name.to_owned(), value.value_text());
+            }
+        }
+    }
+    if let Some(params) = &node.props_params {
+        for (key, value) in params.iter() {
+            if let Some(name) = key.strip_prefix(&prefix) {
+                let text = match value {
+                    ObservedPropertyValue::Value(value) => crate::view_panel::scalar_text(value),
+                    _ => None,
+                };
+                values.insert(name.to_owned(), text.unwrap_or_else(|| "—".into()));
+            }
+        }
+    }
+    values
+}
+
+pub(super) fn show_stage(
+    ui: &mut egui::Ui,
+    node: &crate::client::NodeSnapshot,
+    details: &crate::filter_graph::Details,
+    index: usize,
+    rtc: &crate::rtc::RtcSnapshot,
+) {
+    let graph = &details.graph;
+    let Some(stage) = graph.nodes.get(index) else {
+        return;
+    };
+    let observed = observed_stage(node, &stage.name, rtc);
+    let startup = details.parameters.get(&stage.name);
+    let prefix = format!("{}:", stage.name);
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for (i, link) in graph.links.iter().enumerate() {
+        let delay = if Some(i) == details.delayed_link {
+            " · z⁻¹"
+        } else {
+            ""
+        };
+        if let Some(port) = link.input.strip_prefix(&prefix) {
+            inputs.push((port, format!("{}{delay}", link.output)));
+        }
+        if let Some(port) = link.output.strip_prefix(&prefix) {
+            outputs.push((port, format!("{}{delay}", link.input)));
+        }
+    }
+    for (ports, rows) in [(&graph.inputs, &mut inputs), (&graph.outputs, &mut outputs)] {
+        for boundary in ports {
+            if let Some(port) = boundary.endpoint.strip_prefix(&prefix) {
+                rows.push((port, format!("{} · boundary", boundary.name)));
+            }
+        }
+    }
+    let matches = crate::settings_search::matches_any(
+        ui,
+        [stage.name.as_str(), stage.label.as_str()]
+            .into_iter()
+            .chain(observed.keys().map(String::as_str))
+            .chain(
+                startup
+                    .into_iter()
+                    .flat_map(|p| p.configuration.keys().chain(p.properties.keys()))
+                    .map(String::as_str),
+            )
+            .chain(inputs.iter().chain(&outputs).map(|(name, _)| *name)),
+    );
+    Section::new("Filter stage")
+        .keywords(
+            "Name Algorithm Parameters Startup Configuration Observed properties Inputs Outputs",
+        )
+        .matching_child(matches)
+        .id_salt(("filter-stage", node.identity, index))
+        .default_open(true)
+        .show(ui, |ui| {
+            show_settings_grid(ui, "stage-identity", |ui| {
+                row(ui, "Name", &stage.name);
+                row(ui, "Algorithm", &stage.label);
+            });
+            if !observed.is_empty() {
+                ui.strong("Observed properties");
+                show_settings_grid(ui, "stage-observed", |ui| {
+                    for (name, value) in &observed {
+                        row(ui, name, value);
+                    }
+                });
+            }
+            if let Some(startup) = startup {
+                for (title, values) in [
+                    ("Startup properties", &startup.properties),
+                    ("Configuration", &startup.configuration),
+                ] {
+                    if !values.is_empty() {
+                        ui.strong(title);
+                        show_settings_grid(ui, title, |ui| {
+                            for (name, value) in values {
+                                row(ui, name, value);
+                            }
+                        });
+                    }
+                }
+            } else if observed.is_empty() {
+                ui.weak("No parameters published for this stage.");
+            }
+            for (title, ports) in [("Inputs", inputs), ("Outputs", outputs)] {
+                if !ports.is_empty() {
+                    ui.strong(title);
+                    show_settings_grid(ui, title, |ui| {
+                        for (port, peer) in ports {
+                            row(ui, port, peer);
+                        }
+                    });
+                }
+            }
+        });
+}

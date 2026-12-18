@@ -40,6 +40,19 @@ Expand any stage with the same icon to see its published inputs on the
 left and outputs on the right. Multiple stages can stay open. Click
 Restore to collapse a stage or the controller.
 
+Click the body of a stage to select it without changing its expansion.
+**Settings → Filter stage** shows the stage name, algorithm, input sources
+and output destinations. The icon beside the name toggles port labels and
+also selects the stage. Click the controller background to clear selection.
+
+**Observed properties** uses the selected node’s named PipeWire values
+and the latest RTC readback for keys absent from that observation. An
+unavailable observation displays a dash. **Startup properties** and
+**Configuration** show the RTC’s published initial values. They stay
+separate so that an initial open loop cannot be mistaken for its current
+state. All stage rows are read-only. Use the existing controller controls
+for edits. Missing or mismatched parameter data leaves the wiring visible.
+
 Inside the controller, blue lines connect stages and gray lines connect
 stages to the controller boundary. These colors describe wiring. Outside
 the controller, PipeWire link colors describe the observed state. Blue

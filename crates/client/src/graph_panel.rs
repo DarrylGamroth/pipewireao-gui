@@ -269,6 +269,15 @@ impl GraphPanel {
                             settings_checkbox(ui, &mut self.connected_ports_only, "Connected ports only");
                         });
                     });
+                if let Some(Selection::Node(id)) = self.selection
+                    && let Some((owner, index)) = self.filter_graphs.selected_stage
+                    && id == owner
+                    && let Some(node) = snapshot.nodes.iter().find(|n| n.identity == Some(id))
+                    && let Some(info) = self.filter_graphs.view(node).filter(|d| d.expanded)
+                    && let Some(context) = rtc.as_ref()
+                {
+                    details::show_stage(ui, node, info, index, context.snapshot);
+                }
                 let selected_node = match self.selection {
                     Some(Selection::Node(identity)) => snapshot.nodes.iter().find(|node| node.identity == Some(identity) && node.has_controls),
                     _ => None,
@@ -370,6 +379,7 @@ impl GraphPanel {
             ui.end_row();
         });
         if selected != self.selected_node() {
+            self.filter_graphs.selected_stage = None;
             self.selection = selected.map(Selection::Node);
             self.property_editor.clear();
             self.update(snapshot);
@@ -950,6 +960,110 @@ mod tests {
         let output = render(&mut panel, &snapshot, vec![]);
         assert!(position(&output, "Enable direct PipeWire controls").is_none());
         assert_eq!(panel.take_engineering_access_request(), None);
+    }
+
+    #[test]
+    fn stage_settings_separate_startup_values_from_readbacks() {
+        use crate::client::{ObservedPropertyValue, PropertyValue};
+        use crate::filter_graph::tests::{SAMPLE, fixture};
+        use crate::rtc::RtcScalar;
+        use sha2::{Digest, Sha256};
+        use std::{collections::BTreeMap, sync::Arc};
+        let (mut snapshot, mut rtc) = fixture(SAMPLE, "compute");
+        let props = Arc::make_mut(&mut snapshot.nodes[0].info_properties);
+        let key = "pipewireao.rtc.session.graphs.parameters";
+        let data = serde_json::json!({
+            "schema_version":1,
+            "topology_sha256":props["pipewireao.rtc.session.graphs.sha256"],
+            "graphs":{"compute":{"a":{"configuration":{"image_size":[32,64]},"properties":{"gain":0.25}}}}
+        }).to_string();
+        props.insert(key.into(), data.clone());
+        props.insert(
+            format!("{key}.sha256"),
+            format!("{:x}", Sha256::digest(data.as_bytes())),
+        );
+        rtc.properties.insert(
+            "compute".into(),
+            BTreeMap::from([
+                ("a:gain".into(), RtcScalar::Float(0.5)),
+                ("aa:gain".into(), RtcScalar::Float(0.9)),
+            ]),
+        );
+        let mut panel = GraphPanel::default();
+        let owner = snapshot.nodes[1].identity.unwrap();
+        panel.selection = Some(Selection::Node(owner));
+        panel.filter_graphs.sync(&snapshot, &rtc, true);
+        panel.filter_graphs.toggle(owner);
+        panel.filter_graphs.selected_stage = Some((owner, 0));
+        let context = egui::Context::default();
+        let mut controls = RtcGraphControlsPanel::default();
+        let mut render = |snapshot: &ClientSnapshot, rtc: &RtcSnapshot| {
+            let mut intents = Vec::new();
+            let mut actions = Vec::new();
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel.show_content_with_rtc(
+                        ui,
+                        snapshot,
+                        ViewPanelOptions {
+                            show_tooltips: false,
+                            direct_engineering_access: false,
+                            content: PanelContent::Settings,
+                        },
+                        &mut intents,
+                        Some(GraphRtcControls {
+                            snapshot: rtc,
+                            graphs: &["compute".into()],
+                            session_matches: true,
+                            actions: &mut actions,
+                            panel: &mut controls,
+                        }),
+                    );
+                },
+            );
+            assert!(intents.is_empty() && actions.is_empty());
+            move |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| text_position(&shape.shape, label).is_some())
+            }
+        };
+        render(&snapshot, &rtc)("Filter stage");
+        let shown = render(&snapshot, &rtc);
+        for label in [
+            "Filter stage",
+            "Gain",
+            "Observed properties",
+            "0.5",
+            "Startup properties",
+            "0.25",
+            "[32,64]",
+            "raw · boundary",
+            "b:y",
+        ] {
+            assert!(shown(label), "{label}");
+        }
+        assert!(!shown("0.9"));
+        snapshot.nodes[1].props_params = Some(Arc::new(BTreeMap::from([(
+            "a:gain".into(),
+            ObservedPropertyValue::Value(PropertyValue::Float(0.75)),
+        )])));
+        let shown = render(&snapshot, &rtc);
+        assert!(shown("0.75") && !shown("0.5"));
+        Arc::make_mut(&mut snapshot.nodes[0].info_properties).remove(&format!("{key}.sha256"));
+        snapshot.graph_revision += 1;
+        let shown = render(&snapshot, &rtc);
+        assert!(shown("0.75") && !shown("0.25"));
+        rtc.fresh_status = false;
+        assert!(!render(&snapshot, &rtc)("Filter stage"));
     }
 
     #[test]

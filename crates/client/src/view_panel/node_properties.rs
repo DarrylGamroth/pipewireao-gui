@@ -292,7 +292,7 @@ fn property_value(snapshot: &ClientSnapshot, node: &NodeSnapshot, name: &str) ->
     (!text.chars().any(char::is_control)).then_some(text)
 }
 
-fn scalar_text(value: &PropertyValue) -> Option<String> {
+pub(crate) fn scalar_text(value: &PropertyValue) -> Option<String> {
     let text = match value {
         PropertyValue::Boolean(value) => value.to_string(),
         PropertyValue::Integer(value) => value.to_string(),

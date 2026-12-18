@@ -122,3 +122,25 @@ The flow test retained the delay under connected
 port filtering with unrelated stage names. The installed session and browser
 were left unchanged. Older readers reject version 2 and need updating with
 the publisher to retain graph expansion.
+
+## Inner stage Settings
+
+The paired `codex/inline-flow` worktrees started clean at GUI `b34116b`
+and RTC `81158b7f`. RTC `c7e77a07` passed 219 session configuration checks
+on Julia 1.13.5, including 29 publication assertions for Julia and FGN.
+The offline publisher used the installed Classic CPU graph and owner
+arguments. All 11 stages had startup parameters. The parameter document
+was 1,490 bytes alongside 3,696 bytes of topology. A read-only live dump
+showed a closed correction loop while its configured initial value was
+false. The inspector keeps startup values and observed values separate.
+
+The GUI library passed 1,252 tests with two external fixture tests ignored.
+The click test retains the selected PipeWire node across egui frames,
+selects a stage without expanding it and checks disclosure and collapse.
+The Settings test checks exact stage keys, startup values, readback updates,
+a missing parameter digest and loss of session freshness. The browser
+passed the locked wasm32 check. The running session and browser were
+left unchanged. No interactive test of the new build on port 8081 was run.
+
+The 57 instrumented graph tests passed. LLVM measured 94.30% line coverage
+across the five graph reader, inspector and topology files.

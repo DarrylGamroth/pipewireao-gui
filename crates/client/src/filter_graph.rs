@@ -58,12 +58,64 @@ fn valid(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
 }
 
+const PARAMETERS: &str = "pipewireao.rtc.session.graphs.parameters";
+const PARAMETERS_DIGEST: &str = "pipewireao.rtc.session.graphs.parameters.sha256";
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StageParameters {
+    pub configuration: BTreeMap<String, serde_json::Value>,
+    pub properties: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parameters {
+    schema_version: u32,
+    topology_sha256: String,
+    graphs: BTreeMap<String, BTreeMap<String, StageParameters>>,
+}
+
+impl Parameters {
+    fn read(endpoint: &NodeSnapshot, hash: &str, remaining: usize) -> Option<Self> {
+        let props = &endpoint.info_properties;
+        let data = props.get(PARAMETERS)?;
+        if data.len() > remaining
+            || props.get(PARAMETERS_DIGEST)? != &format!("{:x}", Sha256::digest(data.as_bytes()))
+        {
+            return None;
+        }
+        let parameters = serde_json::from_str::<Self>(data).ok()?;
+        let scalar = |v: &serde_json::Value| v.is_number() || v.is_boolean();
+        if parameters.schema_version != 1
+            || parameters.topology_sha256 != hash
+            || !parameters
+                .graphs
+                .values()
+                .flat_map(|g| g.values())
+                .all(|stage| {
+                    stage.properties.iter().all(|(k, v)| valid(k) && scalar(v))
+                        && stage.configuration.iter().all(|(k, v)| {
+                            valid(k)
+                                && (scalar(v)
+                                    || v.as_array()
+                                        .is_some_and(|a| a.len() == 2 && a.iter().all(scalar)))
+                        })
+                })
+        {
+            return None;
+        }
+        Some(parameters)
+    }
+}
+
 pub struct Details {
     pub(crate) graph: std::sync::Arc<Graph>,
     pub title: String,
     pub rows: Vec<String>,
     pub expanded: bool,
     pub(crate) delayed_link: Option<usize>,
+    pub(crate) parameters: BTreeMap<String, StageParameters>,
     pub(crate) open_stages: BTreeSet<usize>,
 }
 
@@ -155,12 +207,14 @@ impl Graph {
             rows,
             expanded: false,
             open_stages: BTreeSet::new(),
+            parameters: BTreeMap::new(),
         })
     }
 }
 
 #[derive(Default)]
 pub struct GraphExpansion {
+    pub(crate) selected_stage: Option<(NodeIdentity, usize)>,
     revision: Option<(ConnectionGeneration, u64, u64, String)>,
     publication: Option<(NodeIdentity, String)>,
     details: BTreeMap<NodeIdentity, Details>,
@@ -212,6 +266,7 @@ impl GraphExpansion {
             rtc.generation,
             session.into(),
         ));
+        let selected = self.selected_stage.take();
         let mut old = std::mem::take(&mut self.details);
         let previous = self.publication.take();
         let mut endpoints = snapshot.nodes.iter().filter(|node| {
@@ -252,6 +307,7 @@ impl GraphExpansion {
         ) {
             return;
         }
+        let mut parameters = Parameters::read(endpoint, hash, 65536 - json.len());
         let key = (owner, hash.clone());
         let retain = same_session && previous.as_ref() == Some(&key);
         let mut details = BTreeMap::new();
@@ -270,12 +326,20 @@ impl GraphExpansion {
             let Some(mut info) = graph.into_details() else {
                 return;
             };
+            if let Some(values) = parameters
+                .as_mut()
+                .and_then(|p| p.graphs.remove(&info.graph.name))
+            {
+                info.parameters = values;
+            }
             if retain && let Some(previous) = old.remove(&id) {
                 info.expanded = previous.expanded;
                 info.open_stages = previous.open_stages;
             }
             details.insert(id, info);
         }
+        self.selected_stage =
+            selected.filter(|(id, _)| details.get(id).is_some_and(|d| d.expanded));
         self.publication = Some(key);
         self.details = details;
     }
