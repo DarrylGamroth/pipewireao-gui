@@ -394,3 +394,50 @@ the GUI repository. The RTC command path and HIL code were unchanged.
   The checks did not exercise physical devices, measure long-run loss
   rates or determine the origin of observed gaps. Classic and the
   deployed browser bridge remained stopped.
+
+## Classic CPU release check (2026-12-17)
+
+Both optical-history branches fast-forwarded into local main. The release
+clients and bridge used the clean GUI tree at `0d87a3b`, excluding unrelated
+satellite spot edits in the main checkout. HIL `e96f69e` ran as a local
+`0.6.1+1` package with Git tree `097829e049f0831af91041999f1ade78ea1dcbdd`.
+The shared site used Julia 1.13.5, PipeWireAORTC 0.9.1 and PipeWireAO_jll
+4.0.13+0. Classic used the simulator profile from adaptive-optics-simulations
+at `63de441` with existing project compatibility edits. The launcher reads
+the session, view file, state directory and listeners from JSON. Both
+port 8081 listeners served identical WebAssembly matching the release.
+
+The first admission failed with the parameter publisher restricted to
+CPU 3 while its data thread requested CPU 2. The site host YAML now allows
+CPUs 2 and 3 for parameters with leader CPU 3. The WFS analysis unit was
+started explicitly and reported four links. The TUI attached to the running
+session and all four chart counts advanced without a displayed gap.
+
+Classic ran at 10 wall-clock frames/s with a 2 ms model step. After the
+bridge recorder had more than 5,100 WFS summaries, a fresh Chromium client
+on the same host connected through the LAN listener and changed chart tabs.
+Decode the history records and live samples on the sample WebSockets in
+arrival order, then compare sequence, acquisition sequence, discontinuity
+flags and PTS. The counts below include replay and ongoing updates.
+
+| Chart source | Sequence range | Samples | Internal gaps |
+| --- | --- | ---: | ---: |
+| Wavefront RMS | 493–5737 | 5,245 | 0 |
+| DM command | 429–5738 | 5,310 | 0 |
+| WFS slopes | 430–5488 | 5,059 | 0 |
+| WFS summary | 429–5487 | 5,059 | 0 |
+
+Each stream covered a full ten seconds of model time. All acquisition
+sequences matched and all 4,995 common sequences had identical PTS.
+No acknowledgement timeout appeared in the browser captures or bridge
+logs. The longest observed browser interval from the first message of a
+delivery to sending its acknowledgement was 843 ms rounded up. This
+excludes transit to the bridge.
+
+Across two private PipeWire dumps spanning the test, RMS had 4,959
+publications and deliveries. Command, slopes, flux and WFS summary each
+had 4,958 publications. These five queues had zero replacements, dropped
+arrivals or protocol errors. Image queues continued replacing older
+previews when unobserved. This run checks bounded replay on a paced CPU
+simulation. It does not establish lossless operation under overload,
+hardware behavior or performance on a remote network.
