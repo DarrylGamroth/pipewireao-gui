@@ -7,19 +7,24 @@ const LABEL_WIDTH: f32 = 112.0;
 
 /// Establish the same compact content width for every engineering tooltip.
 pub(crate) fn show_title(ui: &mut egui::Ui, title: &str) {
+    let font = egui::FontId::monospace(12.0);
+    let height = ui.fonts_mut(|fonts| fonts.row_height(&font)).ceil();
+    ui.style_mut().override_font_id = Some(font);
+    ui.spacing_mut().interact_size.y = height;
+    ui.spacing_mut().item_spacing.y = 1.0;
     ui.set_width(TOOLTIP_WIDTH);
     ui.add(
         egui::Label::new(egui::RichText::new(title).strong()).wrap_mode(egui::TextWrapMode::Extend),
     );
 }
 
-/// Show a body-text label and a fixed-column, single-line value.
+/// Show a readout label and a fixed-column, single-line value.
 pub(crate) fn show_row(ui: &mut egui::Ui, label: &str, value: impl Into<WidgetText>) {
     ui.set_width(TOOLTIP_WIDTH);
     let spacing = ui.spacing().item_spacing.x;
     let value_width = TOOLTIP_WIDTH - LABEL_WIDTH - spacing;
     ui.horizontal(|ui| {
-        let height = ui.text_style_height(&egui::TextStyle::Body);
+        let height = ui.spacing().interact_size.y;
         ui.allocate_ui_with_layout(
             egui::vec2(LABEL_WIDTH, height),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -42,25 +47,18 @@ pub(crate) fn show_row(ui: &mut egui::Ui, label: &str, value: impl Into<WidgetTe
 /// Numeric rows reserve one monospace character for the sign.
 pub(crate) fn show_number(ui: &mut egui::Ui, label: &str, value: f64, units: &str) {
     let number = number(value, false);
+    let units = crate::units::compact_units(units);
     let text = if units.is_empty() {
         number
     } else {
         format!("{number} {units}")
     };
-    show_row(ui, label, egui::RichText::new(text).monospace());
+    show_row(ui, label, text);
 }
 
 pub(crate) fn show_pixel(ui: &mut egui::Ui, column: usize, row: usize, value: f64, integer: bool) {
-    show_row(
-        ui,
-        "Grid",
-        egui::RichText::new(format!("({column}, {row})")).monospace(),
-    );
-    show_row(
-        ui,
-        "Value",
-        egui::RichText::new(number(value, integer)).monospace(),
-    );
+    show_row(ui, "Grid", format!("({column}, {row})"));
+    show_row(ui, "Value", number(value, integer));
 }
 
 fn number(value: f64, integer: bool) -> String {
@@ -117,6 +115,14 @@ mod tests {
                     size = ui.min_rect().size();
                 });
             });
+            assert!(size.y < 80.0, "{size:?}");
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    for section in &text.galley.job.sections {
+                        assert_eq!(section.format.font_id, egui::FontId::monospace(12.0));
+                    }
+                }
+            }
             let expected = format!("{} µm OPD", number(value, false));
             let text = output
                 .shapes

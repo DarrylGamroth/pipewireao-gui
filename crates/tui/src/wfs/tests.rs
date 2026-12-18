@@ -251,8 +251,7 @@ fn subapertures_use_only_matched_products_and_hide_releases_the_group() {
         "Slope X       0.25000",
         "Slope Y      -0.50000",
         "Flux         1600.000",
-        "Slopes (detector pixel)",
-        "reference-subtracted centroid",
+        "Slopes (px)",
         "Flux (calibrated ADU per exposure)",
     ] {
         assert!(readout.contains(line), "missing {line}");

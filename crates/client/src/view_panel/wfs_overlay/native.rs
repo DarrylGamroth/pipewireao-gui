@@ -509,8 +509,8 @@ impl NativeShackHartmannData {
     pub(super) fn units(&self) -> Option<(&str, &str)> {
         self.products.as_ref().map(|products| {
             (
-                products.slope_units.as_str(),
-                crate::units::display_units(&products.flux_units),
+                crate::units::compact_units(&products.slope_units),
+                crate::units::compact_units(crate::units::display_units(&products.flux_units)),
             )
         })
     }
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(input.validity(0), Some(true));
         assert_eq!(input.slope_display(0), Some([2.0 / 352.0, -3.0 / 352.0]));
         assert_eq!(input.statistics().unwrap().mean_flux, 2000.0);
-        assert_eq!(data.units(), Some(("detector pixel", "ADU per exposure")));
+        assert_eq!(data.units(), Some(("px", "ADU per exposure")));
     }
     #[test]
     fn mismatched_or_missing_products_never_supply_dynamic_layers() {

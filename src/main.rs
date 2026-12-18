@@ -93,6 +93,7 @@ fn main() -> eframe::Result {
         APP_NAME,
         eframe::NativeOptions::default(),
         Box::new(move |context| {
+            pipewireao_gui::appearance::Fonts::current(&context.egui_ctx).apply(&context.egui_ctx);
             let mut app = PipeWireAoApp::new((*config).clone(), context.storage, false);
             if let Some(directory) = eframe::storage_dir(APP_NAME) {
                 app.restore_layouts(directory.join("layouts.json"), context.storage);

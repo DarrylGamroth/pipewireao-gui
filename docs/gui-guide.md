@@ -231,8 +231,8 @@ the display. A pause, flagged discontinuity or missing sequence breaks
 the trace and resets moving operations. A source clock regression or
 new acquisition epoch starts a new history.
 
-The history readout shows the observed span, requested span and number of
-gaps. The span includes gaps. Hover over the readout or check **History**
+The fixed-width history readout shows the observed span to the nearest
+millisecond, the requested span and the number of gaps. The span includes gaps. Hover over the readout or check **History**
 in Settings for the number of samples observed, the number of missing source
 sequence numbers and the longest consecutive skip in that window. For example,
 sequences 10, 14 and 16 have two gaps and four missing numbers. The longest
@@ -911,6 +911,12 @@ Open **Diagnostics → Event log** in the workspace to see connection changes, R
 state transitions, and errors with UTC timestamps. Each GUI keeps its latest
 256 events in memory for the current app instance, including across reconnects.
 Choose **Export log…** to save the retained events as a UTF-8 text file.
+
+Under **Preferences → Appearance → Fonts**, choose **Proportional** (Ubuntu
+Light or B612) and **Monospace** (Hack or B612 Mono) independently. Ubuntu
+Light and Hack are the defaults. All four fonts work offline. The
+desktop and browser remember their choices separately. The terminal emulator
+controls the TUI font.
 
 Use **File → Open FITS…** for local inspection. **Preferences → Display rate** controls
 the display rate. Changes pace GUI observation and repainting. The acquisition

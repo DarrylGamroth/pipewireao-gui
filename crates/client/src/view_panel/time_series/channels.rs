@@ -276,6 +276,7 @@ impl TimeSeriesPanel {
                                 .find(|channel| channel.name == *name)
                                 .and_then(|channel| channel.units.as_deref())
                                 .map(crate::units::display_units)
+                                .map(crate::units::compact_units)
                                 .unwrap_or("Not published"),
                         );
                         ui.end_row();
@@ -322,6 +323,7 @@ impl TimeSeriesPanel {
                         .find(|channel| channel.name == *name)
                         .and_then(|channel| channel.units.as_deref())
                         .map(crate::units::display_units)
+                        .map(crate::units::compact_units)
                         .unwrap_or("Not published"),
                 );
                 ui.end_row();

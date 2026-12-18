@@ -279,7 +279,16 @@ fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
     choose_setting(&mut measurements, model.snapshot(), "X label");
     type_setting(&mut measurements, model.snapshot(), "Cross-axis slope");
     choose_setting(&mut measurements, model.snapshot(), "X units");
-    type_setting(&mut measurements, model.snapshot(), "detector pixel");
+    type_setting(&mut measurements, model.snapshot(), "px");
+    assert_eq!(
+        measurements.views[1]
+            .chart_settings()
+            .unwrap()
+            .axes()
+            .unwrap()
+            .x_units,
+        "detector pixel"
+    );
     choose_setting(&mut measurements, model.snapshot(), "Time window");
     type_setting(&mut measurements, model.snapshot(), "3");
     let settings = measurements.views[1].chart_settings().unwrap();

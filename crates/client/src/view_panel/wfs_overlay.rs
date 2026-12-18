@@ -632,10 +632,9 @@ fn show_lenslet(
     let slope = data.slope(index);
     for (axis, label) in ["Slope X", "Slope Y"].into_iter().enumerate() {
         if let Some(value) = slope.map(|s| s[axis]).filter(|v| v.is_finite()) {
-            let units = match readout.and_then(readout::WfsReadout::slope_units) {
-                Some("detector pixel" | "pixel") => "px",
-                other => other.unwrap_or_default(),
-            };
+            let units = readout
+                .and_then(readout::WfsReadout::slope_units)
+                .unwrap_or_default();
             show_number(ui, label, value.into(), units);
         } else {
             show_row(ui, label, "—");

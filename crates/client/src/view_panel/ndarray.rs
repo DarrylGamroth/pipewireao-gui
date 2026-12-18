@@ -685,6 +685,7 @@ impl Panel for NdArrayPanel {
                                                     selected_plane
                                                         .and_then(|plane| plane.units.as_deref())
                                                         .map(crate::units::display_units)
+                                                        .map(crate::units::compact_units)
                                                         .unwrap_or("Unknown"),
                                                 );
                                                 ui.end_row();

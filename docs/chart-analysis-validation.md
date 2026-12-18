@@ -441,3 +441,48 @@ arrivals or protocol errors. Image queues continued replacing older
 previews when unobserved. This run checks bounded replay on a paced CPU
 simulation. It does not establish lossless operation under overload,
 hardware behavior or performance on a remote network.
+
+## Readout typography and font selection (2026-12-17)
+
+The clean `codex/gui-type` checkout at `d80c893` under
+`~/.codex/worktrees/gui-type/pipewireao-gui-public` isolated this change
+from the pending satellite spot edits on main.
+
+- Native workspace tests verified the same monospace font and size across
+  tooltip cells, stable positions through 9.999 and 10.000 seconds, compact
+  slope units and complete source units in the CSV. A fractional row height
+  initially moved the value by 0.03125 points relative to its label.
+  Rounding up to a whole point passed the existing alignment check.
+- Formatting, native and WebAssembly Clippy, the three WASM checks and the
+  browser dependency check passed. The vendored Smithay toolkit emitted
+  its existing warnings.
+- The native coverage script passed its private registry, engineering,
+  browser and module tests. Local cargo-llvm-cov 0.8.5 rejected the report
+  command. Running the report steps against the same profiles with CI's
+  0.9.1 passed the gate with 89,969 of 97,686 lines (92.10%) and 97 of 106
+  changed instrumented lines (91.51%).
+- Chromium saved both B612 choices and restored them on reload. A temporary
+  read-only loopback bridge served the final review build with Classic CPU
+  data. Subaperture 16 showed both slopes in px and flux in ADU. Wavefront
+  RMS showed the fixed-width span and gap count. The deployed 8081 assets
+  stayed unchanged. This check exercised presentation only.
+
+### Font menu and pixel units follow-up
+
+The same checkout contained the uncommitted readout and B612 work above.
+The follow-up audited instrument view units and changed the display labels
+for pixel measurements, including image sizes and compound units. The
+configuration and CSV tests keep the original source strings.
+
+A standalone combo box passed headless tests but dismissed Preferences in
+Chromium. A submenu under a collapsible header then hid the second choice.
+The final menu test opens Preferences for each selection, changes both
+families and restores both defaults. Chromium restored both B612 choices
+on reload. With the Classic CPU session, both slope axes and hover values
+showed px and the flux hover showed ADU.
+
+Formatting, native and WASM Clippy, the three WASM checks and the browser
+dependency check passed. The private registry, engineering, browser and
+module coverage suite passed with cargo-llvm-cov 0.9.1. Native line coverage
+was 90,046 of 97,765 (92.10%). The diff against `d80c893` covered 204 of
+219 instrumented lines (93.15%). These are software checks.

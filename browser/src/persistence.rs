@@ -6,7 +6,7 @@
 //! is saved.
 
 use eframe::{Storage, egui};
-use pipewireao_gui::view_panel::ShelfLayout;
+use pipewireao_gui::{appearance::Fonts, view_panel::ShelfLayout};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
@@ -25,6 +25,8 @@ const MAX_STORED_BYTES: usize = 4 * 1024 * 1024;
 struct Appearance {
     theme: egui::ThemePreference,
     zoom_factor: f32,
+    #[serde(default)]
+    fonts: Fonts,
 }
 
 /// Keep startup restoration until asynchronous operator-view admission finishes.
@@ -40,6 +42,7 @@ pub(super) struct PendingWorkspace {
 pub(super) fn read(storage: Option<&dyn Storage>, context: &egui::Context) -> PendingWorkspace {
     if let Some(appearance) = read_value::<Appearance>(storage, APPEARANCE_STORAGE_KEY) {
         context.set_theme(appearance.theme);
+        appearance.fonts.apply(context);
         // These are egui's own global zoom shortcut bounds (gui_zoom.rs).
         if appearance.zoom_factor.is_finite() && (0.2..=5.0).contains(&appearance.zoom_factor) {
             context.set_zoom_factor(appearance.zoom_factor);
@@ -116,6 +119,7 @@ pub(super) fn save(
         &Appearance {
             theme: context.options(|options| options.theme_preference),
             zoom_factor: context.zoom_factor(),
+            fonts: Fonts::current(context),
         },
     )?;
     // Startup must preserve stored preferences. After admission, presentation

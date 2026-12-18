@@ -369,7 +369,13 @@ impl TimeSeriesPanel {
                         ui.add(egui::TextEdit::singleline(title).char_limit(160));
                         ui.end_row();
                         ui.label(format!("{label} units"));
-                        ui.add(egui::TextEdit::singleline(units).char_limit(160));
+                        let mut text = crate::units::compact_units(units).to_owned();
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut text).char_limit(160))
+                            .changed()
+                        {
+                            *units = text;
+                        }
                         ui.end_row();
                     }
                 });
@@ -671,7 +677,7 @@ impl TimeSeriesPanel {
                 );
             }
         }
-        let mut units = self.units(spec).to_owned();
+        let mut units = crate::units::compact_units(self.units(spec)).to_owned();
         show_settings_grid(ui, ("series-units", &spec.id), |ui| {
             ui.label("Units");
             if ui

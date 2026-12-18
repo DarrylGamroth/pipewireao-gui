@@ -263,7 +263,7 @@ impl ViewPanel {
                 }
                 ViewState::TimeSeries { spec: view, .. } => vec![
                     ("Expected schema", view.expected_schema.clone()),
-                    ("Units", view.units.clone()),
+                    ("Units", crate::units::compact_units(&view.units).to_owned()),
                     (
                         "Time basis",
                         view.sample_period_seconds.map_or_else(
@@ -451,7 +451,7 @@ impl PanelDetails {
                                 show_source_fields(ui, &binding.source); self.show_device(ui,*role);
                                 for (label, value) in [
                                     ("Expected schema", binding.expected_schema.as_str()),
-                                    ("Units", binding.units.as_str()),
+                                    ("Units", crate::units::compact_units(&binding.units)),
                                     ("Layout", binding.layout.name()),
                                     (if *role == ViewBinding::Residual { "Source order" } else { "Command order" }, binding.layout.command_order()),
                                 ] {
@@ -518,14 +518,14 @@ impl PanelDetails {
                             (
                                 "Detector dimensions",
                                 format!(
-                                    "{} × {} pixels",
+                                    "{} × {} px",
                                     layout.detector_shape[1], layout.detector_shape[0]
                                 ),
                             ),
                             (
                                 "Subaperture dimensions",
                                 format!(
-                                    "{} × {} pixels",
+                                    "{} × {} px",
                                     layout.subaperture_shape[1], layout.subaperture_shape[0]
                                 ),
                             ),
@@ -570,7 +570,7 @@ impl PanelDetails {
                                 ui.end_row();
                                 if let Some(units) = units {
                                     ui.label("Units");
-                                    settings_value(ui, units);
+                                    settings_value(ui, crate::units::compact_units(units));
                                     ui.end_row();
                                 }
                             },
@@ -706,9 +706,9 @@ mod tests {
             "Subapertures",
             "2",
             "Detector dimensions",
-            "352 × 352 pixels",
+            "352 × 352 px",
             "Subaperture dimensions",
-            "22 × 22 pixels",
+            "22 × 22 px",
             "Expected schema",
             "pixels/1",
             "Slopes",

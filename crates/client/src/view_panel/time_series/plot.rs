@@ -160,7 +160,12 @@ impl TimeSeriesPanel {
                 for (index, channel) in channels.iter().enumerate() {
                     if visible_channels[index] {
                         let (value, units) = if y_unit.label() == "mixed units" {
-                            (point.values[index], self.channel_units(channel.index, spec))
+                            (
+                                point.values[index],
+                                crate::units::compact_units(
+                                    self.channel_units(channel.index, spec),
+                                ),
+                            )
                         } else {
                             (y_unit.to_display(point.values[index]), y_unit.label())
                         };

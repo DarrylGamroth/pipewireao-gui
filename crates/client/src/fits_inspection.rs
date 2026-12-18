@@ -329,6 +329,7 @@ impl FitsInspectionPanel {
                                     .units
                                     .as_deref()
                                     .map(crate::units::display_units)
+                                    .map(crate::units::compact_units)
                                     .unwrap_or("—")
                                     .to_owned(),
                             ),

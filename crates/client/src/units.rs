@@ -9,6 +9,24 @@ pub(crate) fn display_units(units: &str) -> &str {
     }
 }
 
+/// Abbreviate pixel measurements at the display boundary. Preserve the
+/// original source units for configuration, channel matching and export.
+pub fn compact_units(units: &str) -> &str {
+    match units.trim() {
+        "pixel"
+        | "pixels"
+        | "detector pixel"
+        | "detector pixels"
+        | "detector pixel; reference-subtracted centroid" => "px",
+        "ADU/pixel" => "ADU/px",
+        "electrons/pixel" => "electrons/px",
+        "pixel/s" | "pixels/s" => "px/s",
+        "pixel per actuator pitch" => "px per actuator pitch",
+        "pixel RMS per component across exposures" => "px RMS per component across exposures",
+        _ => units,
+    }
+}
+
 /// Conversion used at the presentation boundary. Observations and stored limits
 /// stay in their declared units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,7 +93,7 @@ impl<'a> DisplayUnit<'a> {
     pub fn for_range(units: &'a str, magnitude: f64) -> Self {
         let Some((family, exponent)) = metric(units) else {
             return Self {
-                label: display_units(units),
+                label: compact_units(display_units(units)),
                 factor: 1.0,
             };
         };
@@ -169,7 +187,25 @@ mod tests {
             ("cm", 0.25, "mm", 2.5),
             ("ms", 0.002, "µs", 2.0),
             ("Hz", 1200.0, "kHz", 1.2),
-            ("ADU/pixel", 0.0003, "ADU/pixel", 0.0003),
+            ("ADU/pixel", 0.0003, "ADU/px", 0.0003),
+            ("electrons/pixel", 1.0, "electrons/px", 1.0),
+            ("pixel", 0.002, "px", 0.002),
+            ("pixels", 1000.0, "px", 1000.0),
+            ("detector pixels", 11.0, "px", 11.0),
+            ("pixels/s", 2.0, "px/s", 2.0),
+            (
+                "pixel per actuator pitch",
+                0.4,
+                "px per actuator pitch",
+                0.4,
+            ),
+            (
+                "pixel RMS per component across exposures",
+                0.5,
+                "px RMS per component across exposures",
+                0.5,
+            ),
+            ("subpixel", 1.0, "subpixel", 1.0),
         ] {
             let unit = DisplayUnit::for_range(source, value);
             assert_eq!(unit.label(), expected);

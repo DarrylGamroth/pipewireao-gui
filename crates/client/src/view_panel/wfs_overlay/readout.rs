@@ -166,7 +166,9 @@ impl WfsReadout {
 
     pub fn slope_units(&self) -> Option<&str> {
         match &self.products {
-            Products::ShackHartmann(_, products) => Some(&products.slope_units),
+            Products::ShackHartmann(_, products) => {
+                Some(crate::units::compact_units(&products.slope_units))
+            }
             Products::Pyramid(..) => None,
         }
     }
@@ -174,7 +176,7 @@ impl WfsReadout {
     pub fn flux_units(&self) -> &str {
         match &self.products {
             Products::ShackHartmann(_, products) => {
-                crate::units::display_units(&products.flux_units)
+                crate::units::compact_units(crate::units::display_units(&products.flux_units))
             }
             Products::Pyramid(..) => crate::units::ADU_PER_EXPOSURE,
         }

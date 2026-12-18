@@ -181,6 +181,43 @@ fn analysis_uses_only_visible_samples_and_snaps_to_real_source_timestamps() {
 }
 
 #[test]
+fn chart_readout_keeps_columns_and_abbreviates_only_the_display_units() {
+    let mut spec = spec();
+    spec.units = "detector pixel; reference-subtracted centroid".into();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.presentation.time_window_seconds = 10.;
+    let ctx = egui::Context::default();
+    let mut origin = None;
+    for (rev, seq, pts, expected) in [
+        (1, 1, 0, " 0.000 / 10 s · gaps     0"),
+        (2, 2, 9_999_000_000, " 9.999 / 10 s · gaps     0"),
+        (3, 4, 10_000_000_000, "10.000 / 10 s · gaps     1"),
+    ] {
+        panel.update(&snapshot(frame(rev, seq, pts)), &spec);
+        let output = ctx.run_test_ui(Default::default(), |ui| {
+            panel.inspection_toolbar(ui, &spec);
+        });
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("gaps") => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text.galley.text(), expected);
+        let position = text.pos + text.galley.rows[0].glyphs[3].pos.to_vec2();
+        assert_eq!(*origin.get_or_insert(position), position);
+    }
+    assert_eq!(panel.statistics(&spec)[0].channel, "Input (px)");
+    let chart = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    assert!(chart.history_csv().unwrap().contains(&spec.units));
+}
+
+#[test]
 fn history_details_distinguish_breaks_from_missing_sequence_numbers() {
     let spec = spec();
     let mut panel = TimeSeriesPanel::new(&spec);

@@ -2,6 +2,7 @@ use crossterm::event::KeyCode;
 use pipewireao_gui::{
     client::{ClientSnapshot, NodeIdentity, SourceMatchCriteria},
     operator_view::TimeSeriesChannel,
+    units::compact_units,
     view_panel::{AnalysisGraph, ChartSetting, ChartSettings, Operation, SpectrumSettings},
 };
 use ratatui::{
@@ -162,12 +163,16 @@ fn sections(settings: &ChartSettings<'_>, view_id: &str) -> Sections {
                 if published {
                     axes_rows.push(read_only(
                         if axis == 0 { "X units" } else { "Y units" },
-                        units,
+                        compact_units(units),
                     ));
                 } else {
                     axes_rows.extend([
                         Row::new(Field::AxisLabel(axis), format!("{label} label"), title),
-                        Row::new(Field::AxisUnits(axis), format!("{label} units"), units),
+                        Row::new(
+                            Field::AxisUnits(axis),
+                            format!("{label} units"),
+                            compact_units(units),
+                        ),
                     ]);
                 }
             }
@@ -358,9 +363,9 @@ fn channel_rows(settings: &ChartSettings<'_>) -> Vec<Row> {
         rows.push(Row::new(Field::AddChannel, "Add channel", ""));
     }
     rows.push(if named {
-        read_only("Units", settings.units())
+        read_only("Units", compact_units(settings.units()))
     } else {
-        Row::new(Field::Units, "Units", settings.units())
+        Row::new(Field::Units, "Units", compact_units(settings.units()))
     });
     rows
 }
@@ -755,7 +760,11 @@ fn apply(
             range[axis][usize::from(upper)] = number()? / factor;
             settings.set_range(range)?;
         }
-        Field::Units => settings.set_units(value)?,
+        Field::Units => {
+            if value != compact_units(settings.units()) {
+                settings.set_units(value)?;
+            }
+        }
         Field::AxisIndex(axis) | Field::AxisLabel(axis) | Field::AxisUnits(axis) => {
             let mut axes = settings.axes().cloned().ok_or("X/Y axes unavailable")?;
             match field {
@@ -763,7 +772,13 @@ fn apply(
                 Field::AxisLabel(_) => {
                     *[&mut axes.x_axis_title, &mut axes.y_axis_title][axis] = value.into()
                 }
-                Field::AxisUnits(_) => *[&mut axes.x_units, &mut axes.y_units][axis] = value.into(),
+                Field::AxisUnits(_) => {
+                    let units = [&axes.x_units, &axes.y_units][axis];
+                    if value == compact_units(units) {
+                        return Ok(());
+                    }
+                    *[&mut axes.x_units, &mut axes.y_units][axis] = value.into();
+                }
                 _ => unreachable!(),
             }
             settings.set_axes(axes)?;

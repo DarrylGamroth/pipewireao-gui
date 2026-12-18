@@ -109,8 +109,8 @@ clipping feedback. Role, health and clipping details remain in actuator hovers;
 labels and categorical values use sentence case. The complete symbol key and
 gesture help belong under **?**, with one help renderer per panel.
 
-Scientific readout hovers share one fixed-width formatter: a strong title,
-body-text labels and monospace values in fixed columns. Pixel hover is titled
+Scientific readout hovers use one 12-point monospace font for the title,
+labels and values. The title uses a stronger color. The rows use fixed columns. Pixel hover is titled
 **Pixel**, with separate **Grid** `(column, row)` and **Value** rows. Numeric
 values reserve a leading blank or minus-sign slot so following digits stay
 aligned. Floating values use five decimal places, switching to scientific
@@ -118,7 +118,9 @@ notation at magnitudes ≥ 1,000,000 or nonzero magnitudes below 0.00001; raw
 integer pixels use integer formatting without fractional digits. Non-finite
 values remain visible. The popup width and value column do not depend on signs,
 lengths or exponents. Missing measurements retain their rows with **—**. SHWFS subaperture
-hover adds slope X, slope Y, flux and validity rows. Its summary hover states
-that mean flux and RMS use valid subapertures; configured units and geometry
-remain under Details / Configured sources. DM actuator hovers use the
+hover adds slope X, slope Y, flux and validity rows. Use `px` for pixel measurements across instruments, including image dimensions,
+centroid displacement and compound units such as `electrons/px`. Use `ADU` for
+the signal in detector counts. Its summary hover states
+that mean flux and RMS use valid subapertures. Keep original units in source
+configuration and exports. DM actuator hovers use the
 same numeric rows, while clipping warnings retain their colour and values.

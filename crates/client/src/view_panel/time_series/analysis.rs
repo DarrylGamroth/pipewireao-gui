@@ -42,7 +42,7 @@ impl TimeSeriesPanel {
         }
         let (readout, _) = egui::Sides::new().shrink_left().truncate().show(
             ui,
-            |ui| ui.weak(summary),
+            |ui| ui.label(egui::RichText::new(summary).monospace().weak()),
             |ui| {
                 egui::containers::menu::MenuButton::from_button(
                     egui::Button::new("Inspect").frame(false),
@@ -330,24 +330,31 @@ impl TimeSeriesPanel {
             }
             previous = point;
         }
+        if !details {
+            // Size the field from the configured window, including rounding.
+            // At most 65,536 retained samples can contribute gaps.
+            let window = self.presentation.time_window_seconds;
+            let width = format!("{window:.3}").len();
+            return format!("{span:width$.3} / {window} s · gaps {gaps:5}");
+        }
         let mut label = format!(
             "{span:.3} / {} s · {gaps} gap{}",
             self.presentation.time_window_seconds,
             if gaps == 1 { "" } else { "s" }
         );
-        if details && pauses > 0 {
+        if pauses > 0 {
             let _ = write!(label, " · pauses {pauses}");
         }
-        if details && flags > 0 {
+        if flags > 0 {
             let _ = write!(label, " · flags {flags}");
         }
-        if details && acquisition_pairs > 0 {
+        if acquisition_pairs > 0 {
             let _ = write!(label, " · acquisition skips {acquisition_skips}");
             if acquisition_repeats > 0 {
                 let _ = write!(label, " · repeated or reversed {acquisition_repeats}");
             }
         }
-        if details && gaps > 0 {
+        if gaps > 0 {
             let _ = write!(label, " · {observed} observed · {missing} missing");
             if longest > 0 {
                 let _ = write!(label, " · longest skip {longest}");
@@ -384,7 +391,7 @@ impl TimeSeriesPanel {
                     channel: format!(
                         "{} ({})",
                         channel.title,
-                        self.channel_units(channel.index, spec)
+                        crate::units::compact_units(self.channel_units(channel.index, spec))
                     ),
                     count,
                     cursor: cursor.map(|p| p.values[i]),
