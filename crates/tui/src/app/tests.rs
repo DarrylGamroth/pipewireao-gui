@@ -349,6 +349,33 @@ fn compact_session_tiles_keep_the_session_and_loop_state_visible() {
 }
 
 #[test]
+fn graph_properties_show_differences_and_hide_diagnostics_by_default() {
+    use pipewireao_gui::filter_graph::{StageProperty, StageSettings};
+    let settings = || {
+        let mut values = StageSettings::default();
+        values.properties.insert(
+            "closed".into(),
+            StageProperty {
+                current: "true".into(),
+                startup: Some("false".into()),
+            },
+        );
+        values.configuration.insert("size".into(), "2".into());
+        values
+            .diagnostics
+            .insert("active-generation".into(), "1".into());
+        values
+    };
+    let mut rows = Vec::new();
+    super::append_graph_settings(&mut rows, settings(), false);
+    let text = rows.join("\n");
+    assert!(text.contains("closed  true  (startup false)") && text.contains("size  2"));
+    assert!(!text.contains("active-generation"));
+    super::append_graph_settings(&mut rows, settings(), true);
+    assert!(rows.join("\n").contains("active-generation"));
+}
+
+#[test]
 fn graph_keyboard_expansion_shows_filter_stages_and_boundary() {
     let (mut app, _peer) = app();
     let generation = ConnectionGeneration(1);
@@ -363,6 +390,17 @@ fn graph_keyboard_expansion_shows_filter_stages_and_boundary() {
             ("pipewireao.rtc.session.graphs.sha256".into(),"186dce7cd2fbf9754f21d657a767252af1f5e54e30a587501b57ac26d3e98085".into()),
         ])),..Default::default()
     };
+    use pipewireao_gui::client::{ObservedPropertyValue, PropertyValue};
+    nodes[0].props_params = Some(std::sync::Arc::new(std::collections::BTreeMap::from([
+        (
+            "mixer:level".into(),
+            ObservedPropertyValue::Value(PropertyValue::Integer(42)),
+        ),
+        (
+            "mixer:active-generation".into(),
+            ObservedPropertyValue::Value(PropertyValue::Integer(1)),
+        ),
+    ])));
     nodes.push(owner);
     app.graph.reduce_event(AdapterEvent::Graph {
         generation,
@@ -395,6 +433,14 @@ fn graph_keyboard_expansion_shows_filter_stages_and_boundary() {
     let text = screen(&mut app);
     assert!(text.contains("mixer · Gain"), "{text}");
     assert!(text.contains("raw → mixer:x"));
+    app.key(KeyCode::Char('p'));
+    let properties = screen(&mut app);
+    assert!(properties.contains("level  42"), "{properties}");
+    assert!(!properties.contains("active-generation"));
+    app.key(KeyCode::Char('D'));
+    assert!(screen(&mut app).contains("active-generation  1"));
+    app.key(KeyCode::Char('p'));
+    assert!(screen(&mut app).contains("raw → mixer:x"));
     app.key(KeyCode::PageDown);
     app.key(KeyCode::PageUp);
     app.key(KeyCode::Enter);

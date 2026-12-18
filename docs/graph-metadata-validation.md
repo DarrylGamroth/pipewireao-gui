@@ -144,3 +144,23 @@ left unchanged. No interactive test of the new build on port 8081 was run.
 
 The 57 instrumented graph tests passed. LLVM measured 94.30% line coverage
 across the five graph reader, inspector and topology files.
+
+## Shared stage settings and port labels
+
+The stage precision branch started at f96d7c4 in the isolated
+`/var/tmp/ao-precision-f96d7c4/pipewireao-gui-public` checkout. Main had 14
+unrelated modified or untracked paths, including three TUI files.
+The first change (fe1b434) reproduced widened Float text and verified that
+switching sources preserves Float precision, real changes and Double values.
+The subsequent change shares stage properties, startup differences,
+configuration and diagnostics between the graphical and terminal clients.
+The graphical test now checks that controller expansion reveals port names
+and selecting a stage leaves them visible. This supersedes the earlier
+per-stage expansion behavior.
+
+The SDK-backed workspace coverage run passed 1,964 tests with 27 ignored.
+Line coverage was 88.88% overall, 96.62% for filter_graph/settings.rs and
+94.34% for graph_panel/topology/flow.rs. The initial bridge failures cleared
+after setting the native SDK paths in the GUI guide. Formatting, workspace
+Clippy, the shared WASM check and release builds of the browser and TUI
+passed. These checks cover software behavior only.

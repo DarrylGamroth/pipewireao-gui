@@ -5,7 +5,7 @@ pub(super) mod simulator;
 use crate::{
     client::{
         ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot,
-        ObservedPropertyValue, PropertyValue,
+        ObservedPropertyValue,
     },
     operator_view::{NodePropertiesView, NodePropertySpec, SourceBinding},
 };
@@ -16,7 +16,7 @@ use super::{
     layout::{PanelArea, PanelContent, settings_value, show_panel_content, show_settings_grid},
 };
 
-const MAX_VALUE_BYTES: usize = 4096;
+use crate::property_display::{MAX_VALUE_BYTES, scalar_text};
 const SNAPSHOT_PREFIX: &str = "pipewireao.source-snapshot.";
 
 /// Connection-local binding, deliberately never restored from workspace state.
@@ -288,18 +288,6 @@ fn property_value(snapshot: &ClientSnapshot, node: &NodeSnapshot, name: &str) ->
             return None;
         };
         return scalar_text(value);
-    };
-    (!text.chars().any(char::is_control)).then_some(text)
-}
-
-pub(crate) fn scalar_text(value: &PropertyValue) -> Option<String> {
-    let text = match value {
-        PropertyValue::Boolean(value) => value.to_string(),
-        PropertyValue::Integer(value) => value.to_string(),
-        PropertyValue::Enumeration(value) => value.to_string(),
-        PropertyValue::Float(value) if value.is_finite() => value.to_string(),
-        PropertyValue::String(value) if value.len() <= MAX_VALUE_BYTES => value.clone(),
-        PropertyValue::Float(_) | PropertyValue::String(_) => return None,
     };
     (!text.chars().any(char::is_control)).then_some(text)
 }

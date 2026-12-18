@@ -36,22 +36,24 @@ right inside the controller. Scroll the PipeWire canvas to follow a long
 chain. Stages use the same curved links and port markers as the outer graph.
 Hover over a stage for its implementation label or a wire for its
 endpoints. Only observed PipeWire ports have selectable sockets.
-Expand any stage with the same icon to see its published inputs on the
-left and outputs on the right. Multiple stages can stay open. Click
-Restore to collapse a stage or the controller.
+Each stage shows its published inputs on the left and outputs on the
+right. Click a stage to inspect its settings. Click the controller
+background to clear selection or Restore to collapse the controller.
 
-Click the body of a stage to select it without changing its expansion.
 **Settings → Filter stage** shows the stage name, algorithm, input sources
-and output destinations. The icon beside the name toggles port labels and
-also selects the stage. Click the controller background to clear selection.
+and output destinations.
 
-**Observed properties** uses the selected node’s named PipeWire values
-and the latest RTC readback for keys absent from that observation. An
-unavailable observation displays a dash. **Startup properties** and
-**Configuration** show the RTC’s published initial values. They stay
-separate so that an initial open loop cannot be mistaken for its current
-state. All stage rows are read-only. Use the existing controller controls
-for edits. Missing or mismatched parameter data leaves the wiring visible.
+**Properties** shows the latest named PipeWire value, falling back to RTC
+readback for absent keys. A dash means unavailable. Hover over a changed or
+unavailable value to see its published startup setting. **Configuration**
+shows structural settings. **Diagnostics** is collapsed by default and
+contains property generations, parameter sequences and priming state.
+Requested is the latest accepted revision. Active is the revision in use.
+These values are read-only. Use the existing controller controls for edits.
+
+In the TUI expand the node with Enter, then press `p` to switch between
+wiring and properties. Startup differences appear inline. Press `D` in
+properties to toggle diagnostics and use Page Up or Page Down to scroll.
 
 Inside the controller, blue lines connect stages and gray lines connect
 stages to the controller boundary. These colors describe wiring. Outside

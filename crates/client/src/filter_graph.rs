@@ -1,9 +1,11 @@
 //! Read-only expansion of RTC-owned filter graphs embedded in PipeWire nodes.
+mod settings;
 use crate::{
     client::{ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot},
     rtc::RtcSnapshot,
 };
 use serde::Deserialize;
+pub use settings::{StageProperty, StageSettings};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +118,6 @@ pub struct Details {
     pub expanded: bool,
     pub(crate) delayed_link: Option<usize>,
     pub(crate) parameters: BTreeMap<String, StageParameters>,
-    pub(crate) open_stages: BTreeSet<usize>,
 }
 
 impl Graph {
@@ -206,7 +207,6 @@ impl Graph {
             graph: std::sync::Arc::new(self),
             rows,
             expanded: false,
-            open_stages: BTreeSet::new(),
             parameters: BTreeMap::new(),
         })
     }
@@ -226,15 +226,6 @@ impl GraphExpansion {
     pub fn toggle(&mut self, id: NodeIdentity) {
         if let Some(info) = self.details.get_mut(&id) {
             info.expanded = !info.expanded;
-        }
-    }
-    pub(crate) fn toggle_stage(&mut self, id: NodeIdentity, index: usize) {
-        if let Some(info) = self.details.get_mut(&id)
-            && info.expanded
-            && index < info.graph.nodes.len()
-            && !info.open_stages.remove(&index)
-        {
-            info.open_stages.insert(index);
         }
     }
     pub fn sync(&mut self, snapshot: &ClientSnapshot, rtc: &RtcSnapshot, session_matches: bool) {
@@ -334,7 +325,6 @@ impl GraphExpansion {
             }
             if retain && let Some(previous) = old.remove(&id) {
                 info.expanded = previous.expanded;
-                info.open_stages = previous.open_stages;
             }
             details.insert(id, info);
         }
@@ -397,15 +387,10 @@ pub(crate) mod tests {
         let mut graphs = GraphExpansion::default();
         graphs.sync(&snapshot, &rtc, true);
         graphs.toggle(snapshot.nodes[1].identity.unwrap());
-        graphs.toggle_stage(snapshot.nodes[1].identity.unwrap(), 1);
         snapshot.graph_revision += 1;
         graphs.sync(&snapshot, &rtc, true);
         let info = graphs.view(&snapshot.nodes[1]).unwrap();
         assert!(info.expanded);
-        assert!(info.open_stages.contains(&1));
-        graphs.toggle_stage(snapshot.nodes[1].identity.unwrap(), 1);
-        let info = graphs.view(&snapshot.nodes[1]).unwrap();
-        assert!(info.open_stages.is_empty());
         assert_eq!(
             info.rows,
             [

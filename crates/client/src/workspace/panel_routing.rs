@@ -296,7 +296,7 @@ impl PanelRenderer<'_> {
             }
             PanelRoute::Graph => {
                 ui.label("Select a node to inspect its properties in Settings. Right-click a port for its available actions.");
-                ui.label("Expand a controller to see its stages. Click a stage to inspect its parameters and connections in Settings. Startup values come from the graph configuration. Observed values come from the latest readback. Expand a stage to see its input ports on the left and output ports on the right. Hover over a link to see its endpoints.");
+                ui.label("Expand a controller to see its stages. Click a stage to inspect its parameters and connections in Settings. Properties show the latest readback. Hover over a changed or unavailable value to see its startup setting. Expand Diagnostics to inspect revision counters and priming state. Each stage shows inputs on the left and outputs on the right. Hover over a link to see its endpoints.");
                 ui.label("Generation tracks property changes such as closing the loop. Parameter sequence tracks separate replacements such as calibration updates. Requested shows the latest accepted revision and active shows the revision in use. A difference means the latest request has yet to be confirmed as active.");
                 ui.label("Inside a controller, blue lines connect stages. Gray lines connect stages to the controller’s inputs and outputs. These colors show wiring only. A z⁻¹ marker returns feedback from the previous successful frame.");
                 ui.label("Outside the controller, PipeWire reports link state. Blue means active, amber means paused, and red indicates an error.");

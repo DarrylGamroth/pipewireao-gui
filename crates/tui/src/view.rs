@@ -608,6 +608,8 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         ],
         (_, Page::Graph) => &[
             ("Enter", "Expand/collapse"),
+            ("p", "Properties/wiring"),
+            ("D", "Diagnostics"),
             ("PgUp/PgDn", "Scroll graph"),
             ("↑↓", "Node"),
             ("c", "Session"),
@@ -1316,27 +1318,16 @@ fn draw_graph(
     frame.render_widget(block, area);
     let area = inner;
     let graph = app.graph.snapshot();
-    let area = if let Some(info) = graph
-        .nodes
-        .get(app.node_row)
-        .and_then(|node| app.filter_graphs.view(node))
-        .filter(|info| info.expanded)
-    {
+    let area = if let Some((title, rows)) = app.expanded_graph() {
         let [top, detail] =
             Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(area);
         let offset = app.graph_scroll.min(
-            info.rows
-                .len()
+            rows.len()
                 .saturating_sub(detail.height.saturating_sub(2) as usize),
         );
         frame.render_widget(
-            List::new(
-                info.rows
-                    .iter()
-                    .skip(offset)
-                    .map(|s| ListItem::new(s.as_str())),
-            )
-            .block(Block::bordered().title(info.title.as_str())),
+            List::new(rows.iter().skip(offset).map(|s| ListItem::new(s.as_str())))
+                .block(Block::bordered().title(title)),
             detail,
         );
         top

@@ -14,7 +14,6 @@ pub(crate) mod metadata;
 pub(crate) mod meters;
 mod ndarray;
 mod node_properties;
-pub(crate) use node_properties::scalar_text;
 pub use node_properties::simulator::SimulatorSummary;
 mod readout_envelope;
 mod rtc;

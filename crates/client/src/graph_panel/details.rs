@@ -136,50 +136,6 @@ pub(super) fn show(
     }
 }
 
-// Graph properties use the exact stage:property key. Prefer the current
-// PipeWire observation over a potentially older RTC transaction readback.
-fn observed_stage(
-    node: &crate::client::NodeSnapshot,
-    stage: &str,
-    rtc: &crate::rtc::RtcSnapshot,
-) -> std::collections::BTreeMap<String, String> {
-    use crate::client::{ObservedPropertyValue, PropertyValue};
-    use crate::rtc::RtcScalar;
-    let prefix = format!("{stage}:");
-    let mut values = std::collections::BTreeMap::new();
-    let readback = rtc.properties.get(&node.name);
-    if let Some(properties) = readback {
-        for (key, value) in properties {
-            if let Some(name) = key.strip_prefix(&prefix) {
-                values.insert(name.to_owned(), value.value_text());
-            }
-        }
-    }
-    if let Some(params) = &node.props_params {
-        for (key, value) in params.iter() {
-            if let Some(name) = key.strip_prefix(&prefix) {
-                let text = match value {
-                    // Props widens both SPA Float and Double to f64. Use the RTC
-                    // type for formatting only, keeping the latest PipeWire value.
-                    ObservedPropertyValue::Value(PropertyValue::Float(v))
-                        if matches!(
-                            readback.and_then(|p| p.get(key)),
-                            Some(RtcScalar::Float(_))
-                        ) && v.is_finite()
-                            && f64::from(*v as f32) == *v =>
-                    {
-                        Some((*v as f32).to_string())
-                    }
-                    ObservedPropertyValue::Value(value) => crate::view_panel::scalar_text(value),
-                    _ => None,
-                };
-                values.insert(name.to_owned(), text.unwrap_or_else(|| "—".into()));
-            }
-        }
-    }
-    values
-}
-
 pub(super) fn show_stage(
     ui: &mut egui::Ui,
     node: &crate::client::NodeSnapshot,
@@ -191,8 +147,7 @@ pub(super) fn show_stage(
     let Some(stage) = graph.nodes.get(index) else {
         return;
     };
-    let observed = observed_stage(node, &stage.name, rtc);
-    let startup = details.parameters.get(&stage.name);
+    let settings = details.settings(node, &stage.name, rtc);
     let prefix = format!("{}:", stage.name);
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
@@ -220,19 +175,18 @@ pub(super) fn show_stage(
         ui,
         [stage.name.as_str(), stage.label.as_str()]
             .into_iter()
-            .chain(observed.keys().map(String::as_str))
             .chain(
-                startup
-                    .into_iter()
-                    .flat_map(|p| p.configuration.keys().chain(p.properties.keys()))
+                settings
+                    .properties
+                    .keys()
+                    .chain(settings.diagnostics.keys())
+                    .chain(settings.configuration.keys())
                     .map(String::as_str),
             )
             .chain(inputs.iter().chain(&outputs).map(|(name, _)| *name)),
     );
     Section::new("Filter stage")
-        .keywords(
-            "Name Algorithm Parameters Startup Configuration Observed properties Inputs Outputs",
-        )
+        .keywords("Name Algorithm Parameters Configuration Properties Diagnostics Inputs Outputs")
         .matching_child(matches)
         .id_salt(("filter-stage", node.identity, index))
         .default_open(true)
@@ -241,30 +195,44 @@ pub(super) fn show_stage(
                 row(ui, "Name", &stage.name);
                 row(ui, "Algorithm", &stage.label);
             });
-            if !observed.is_empty() {
-                ui.strong("Observed properties");
-                show_settings_grid(ui, "stage-observed", |ui| {
-                    for (name, value) in &observed {
-                        row(ui, name, value);
+            if !settings.properties.is_empty() {
+                ui.strong("Properties");
+                show_settings_grid(ui, "stage-properties", |ui| {
+                    for (name, property) in &settings.properties {
+                        settings_value(ui, name);
+                        let response = settings_value(ui, &property.current);
+                        if let Some(startup) = &property.startup {
+                            response.on_hover_text(format!("At startup  {startup}"));
+                        }
+                        ui.end_row();
                     }
                 });
             }
-            if let Some(startup) = startup {
-                for (title, values) in [
-                    ("Startup properties", &startup.properties),
-                    ("Configuration", &startup.configuration),
-                ] {
-                    if !values.is_empty() {
-                        ui.strong(title);
-                        show_settings_grid(ui, title, |ui| {
-                            for (name, value) in values {
+            if !settings.configuration.is_empty() {
+                ui.strong("Configuration");
+                show_settings_grid(ui, "stage-config", |ui| {
+                    for (name, value) in &settings.configuration {
+                        row(ui, name, value);
+                    }
+                });
+            } else if settings.properties.is_empty() && settings.diagnostics.is_empty() {
+                ui.weak("No parameters published for this stage.");
+            }
+            if !settings.diagnostics.is_empty() {
+                Section::new("Diagnostics")
+                    .id_salt(("stage-diagnostics", node.identity, index))
+                    .matching_child(crate::settings_search::matches_any(
+                        ui,
+                        settings.diagnostics.keys(),
+                    ))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        show_settings_grid(ui, "stage-diagnostics-grid", |ui| {
+                            for (name, value) in &settings.diagnostics {
                                 row(ui, name, value);
                             }
                         });
-                    }
-                }
-            } else if observed.is_empty() {
-                ui.weak("No parameters published for this stage.");
+                    });
             }
             for (title, ports) in [("Inputs", inputs), ("Outputs", outputs)] {
                 if !ports.is_empty() {
@@ -277,38 +245,4 @@ pub(super) fn show_stage(
                 }
             }
         });
-}
-
-#[test]
-fn stage_settings_preserve_float_precision_across_readback_sources() {
-    use crate::client::{ObservedPropertyValue, PropertyValue};
-    use crate::filter_graph::tests::{SAMPLE, fixture};
-    use crate::rtc::RtcScalar;
-    use std::{collections::BTreeMap, sync::Arc};
-
-    let (mut snapshot, mut rtc) = fixture(SAMPLE, "compute");
-    let node = &mut snapshot.nodes[1];
-    let double = f64::from(0.99_f32);
-    let values = BTreeMap::from([
-        ("a:gain".into(), RtcScalar::Float(-0.3)),
-        ("a:pole".into(), RtcScalar::Float(0.99)),
-        ("a:anti-windup-gain".into(), RtcScalar::Float(0.99)),
-        ("a:precise".into(), RtcScalar::Double(double)),
-    ]);
-    rtc.properties.insert(node.name.clone(), values);
-    let expected = observed_stage(node, "a", &rtc);
-    assert_eq!(expected["gain"], "-0.3");
-    assert_eq!(expected["pole"], "0.99");
-    assert_eq!(expected["precise"], double.to_string());
-    let observed = |v| ObservedPropertyValue::Value(PropertyValue::Float(v));
-    node.props_params = Some(Arc::new(BTreeMap::from([
-        ("a:gain".into(), observed(f64::from(-0.3_f32))),
-        ("a:pole".into(), observed(double)),
-        ("a:anti-windup-gain".into(), observed(double)),
-        ("a:precise".into(), observed(double)),
-    ])));
-    assert_eq!(observed_stage(node, "a", &rtc), expected);
-    let params = Arc::make_mut(node.props_params.as_mut().unwrap());
-    params.insert("a:gain".into(), observed(f64::from(-0.31_f32)));
-    assert_eq!(observed_stage(node, "a", &rtc)["gain"], "-0.31");
 }

@@ -986,6 +986,7 @@ mod tests {
             "compute".into(),
             BTreeMap::from([
                 ("a:gain".into(), RtcScalar::Float(0.5)),
+                ("a:active-generation".into(), RtcScalar::Long(3)),
                 ("aa:gain".into(), RtcScalar::Float(0.9)),
             ]),
         );
@@ -1041,10 +1042,9 @@ mod tests {
         for label in [
             "Filter stage",
             "Gain",
-            "Observed properties",
+            "Properties",
             "0.5",
-            "Startup properties",
-            "0.25",
+            "Diagnostics",
             "[32,64]",
             "raw · boundary",
             "b:y",
@@ -1052,6 +1052,8 @@ mod tests {
             assert!(shown(label), "{label}");
         }
         assert!(!shown("0.9"));
+        assert!(!shown("active-generation"));
+        assert!(!shown("0.25") && !shown("Startup properties"));
         snapshot.nodes[1].props_params = Some(Arc::new(BTreeMap::from([(
             "a:gain".into(),
             ObservedPropertyValue::Value(PropertyValue::Float(0.75)),

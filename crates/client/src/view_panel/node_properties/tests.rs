@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::PropertyValue;
 use crate::test_ui::HeadlessContext as _;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 

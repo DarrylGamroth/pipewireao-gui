@@ -12,7 +12,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) enum Action {
     Controller(NodeIdentity),
-    Ports(NodeIdentity, usize),
     Inspect(NodeIdentity, usize),
 }
 
@@ -22,7 +21,7 @@ pub(super) struct Flow {
     pub(super) stages: Vec<Rect>,
     titles: Vec<StageTitle>,
     wires: Vec<Wire>,
-    stage_ports: Vec<(Pos2, bool, Option<String>)>,
+    stage_ports: Vec<(Pos2, bool, String)>,
     pub(super) port_y: BTreeMap<u64, f32>,
     pub(super) width: f32,
     pub(super) bottom: f32,
@@ -36,8 +35,6 @@ struct StageTitle {
     index: usize,
     name: String,
     label: String,
-    open: bool,
-    has_ports: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +50,6 @@ struct Wire {
 struct Controller {
     delayed_link: Option<usize>,
     owner: NodeIdentity,
-    open: std::collections::BTreeSet<usize>,
     graph: Arc<Graph>,
     widths: Vec<f32>,
     pins: Vec<Pin>,
@@ -139,7 +135,6 @@ impl Cache {
             controllers.push(Controller {
                 delayed_link: info.delayed_link,
                 owner: id,
-                open: info.open_stages.clone(),
                 graph: graph.clone(),
                 widths: graph
                     .nodes
@@ -255,27 +250,18 @@ impl Controller {
         let mut children = Vec::new();
         for (i, mut ports) in ports.into_iter().enumerate() {
             let rows = counts[i][0].max(counts[i][1]) as f32;
-            let mut width = self.widths[i];
-            let mut height = (row * 1.8).max((rows + 1.) * 12.);
-            let mut constraint = "FIXED_SIDE";
-            if !ports.is_empty() {
-                width += row;
-            }
-            if self.open.contains(&i) {
-                constraint = "FIXED_POS";
-                width = width.max(widths[i][0] + widths[i][1] + 32.);
-                height = (rows + 1.75) * row;
-                for port in &mut ports {
-                    port["x"] = json!(if port["layoutOptions"]["elk.port.side"] == "WEST" {
-                        0.
-                    } else {
-                        width
-                    });
-                }
+            let width = self.widths[i].max(widths[i][0] + widths[i][1] + 32.);
+            let height = (rows + 1.75) * row;
+            for port in &mut ports {
+                port["x"] = json!(if port["layoutOptions"]["elk.port.side"] == "WEST" {
+                    0.
+                } else {
+                    width
+                });
             }
             children.push(json!({
                 "id":format!("n{i}"), "width":width, "height":height, "ports":ports,
-                "layoutOptions":{"elk.portConstraints":constraint}
+                "layoutOptions":{"elk.portConstraints":"FIXED_POS"}
             }));
         }
         let mut options = engine::layered(json!({
@@ -316,7 +302,6 @@ impl Flow {
             let stage = graph.nodes.get(i).ok_or("Unknown stage")?;
             let size = vec2(number(child, "width")?, number(child, "height")?);
             let rect = Rect::from_min_size(point(child)? + offset, size);
-            let open = controller.open.contains(&i);
             let ports = child["ports"].as_array().map_or(&[][..], Vec::as_slice);
             for port in ports {
                 let id = port["id"].as_str().ok_or("Missing stage port")?;
@@ -324,8 +309,7 @@ impl Flow {
                 let mut position = point(port)? + rect.min.to_vec2();
                 position.x = if input { rect.left() } else { rect.right() };
                 sockets.insert(id, position);
-                self.stage_ports
-                    .push((position, input, open.then_some(name)));
+                self.stage_ports.push((position, input, name));
             }
             self.stages.push(rect);
             self.titles.push(StageTitle {
@@ -333,8 +317,6 @@ impl Flow {
                 index: i,
                 name: stage.name.clone(),
                 label: stage.label.clone(),
-                open,
-                has_ports: !ports.is_empty(),
             });
         }
         for edge in edges {
@@ -526,27 +508,11 @@ impl Flow {
             };
             super::paint_node(&painter, bounds, v.widgets.noninteractive.bg_fill, stroke);
             let mut header = bounds;
-            if title.open {
-                header.max.y = bounds.top() + row * 1.4;
-                painter.line_segment(
-                    [header.left_bottom(), header.right_bottom()],
-                    v.widgets.noninteractive.bg_stroke,
-                );
-            }
-            if title.has_ports {
-                let center = header.left_center() + vec2(row * 0.65, 0.);
-                if disclosure(
-                    ui,
-                    id.with("ports"),
-                    center,
-                    row,
-                    title.open,
-                    &format!("{} ports", title.name),
-                ) {
-                    toggle = Some(Action::Ports(title.owner, title.index));
-                }
-                header.min.x += row;
-            }
+            header.max.y = bounds.top() + row * 1.4;
+            painter.line_segment(
+                [header.left_bottom(), header.right_bottom()],
+                v.widgets.noninteractive.bg_stroke,
+            );
             painter.text(
                 header.center(),
                 Align2::CENTER_CENTER,
@@ -566,20 +532,18 @@ impl Flow {
         for (point, input, label) in &self.stage_ports {
             let position = *point + origin;
             super::paint_socket(&painter, position, true, v);
-            if let Some(label) = label {
-                let (x, align) = if *input {
-                    (8., Align2::LEFT_CENTER)
-                } else {
-                    (-8., Align2::RIGHT_CENTER)
-                };
-                painter.text(
-                    position + vec2(x, 0.),
-                    align,
-                    label,
-                    ty.body.clone(),
-                    v.text_color(),
-                );
-            }
+            let (x, align) = if *input {
+                (8., Align2::LEFT_CENTER)
+            } else {
+                (-8., Align2::RIGHT_CENTER)
+            };
+            painter.text(
+                position + vec2(x, 0.),
+                align,
+                label,
+                ty.body.clone(),
+                v.text_color(),
+            );
         }
         toggle
     }

@@ -345,10 +345,7 @@ pub(super) fn show(
                 graphs.selected_stage = None;
                 *selected_node = Some(Selection::Node(id));
             }
-            flow::Action::Inspect(id, index) | flow::Action::Ports(id, index) => {
-                if matches!(action, flow::Action::Ports(..)) {
-                    graphs.toggle_stage(id, index);
-                }
+            flow::Action::Inspect(id, index) => {
                 graphs.selected_stage = Some((id, index));
                 *selected_node = Some(Selection::Node(id));
             }
@@ -582,23 +579,18 @@ mod tests {
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t)
             if t.galley.text().contains("Collapse") || t.galley.text().contains('→')))
         );
-        assert!(find(&expanded, "x").is_none());
-        let inspected = click("b", false);
-        assert_eq!(
-            selected.get(),
-            Some((snapshot.nodes[1].identity.unwrap(), 1))
-        );
-        assert!(find(&inspected, "y").is_none());
-        let ports = click("a", true);
-        assert_eq!(
-            selected.get(),
-            Some((snapshot.nodes[1].identity.unwrap(), 0))
-        );
-        assert!(find(&ports, "x").is_some());
-        assert!(find(&ports, "y").is_none());
-        let both = click("b", true);
-        assert!(find(&both, "x").unwrap().x < find(&both, "y").unwrap().x);
-        assert!(find(&both, "out").is_some());
+        assert!(find(&expanded, "x").unwrap().x < find(&expanded, "y").unwrap().x);
+        assert!(find(&expanded, "out").is_some());
+        for (index, name) in [(1, "b"), (0, "a")] {
+            let inspected = click(name, false);
+            assert_eq!(
+                selected.get(),
+                Some((snapshot.nodes[1].identity.unwrap(), index))
+            );
+            for port in ["x", "y", "out"] {
+                assert_eq!(find(&inspected, port), find(&expanded, port));
+            }
+        }
         let collapsed = click("compute", true);
         assert_eq!(selected.get(), None);
         assert!(find(&collapsed, "a").is_none());

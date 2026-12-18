@@ -1,6 +1,21 @@
 //! Operator-facing text only. Source properties also serve as protocol values.
+use crate::client::PropertyValue;
 use crate::operator_view::NodePropertySpec;
 use std::borrow::Cow;
+
+pub(crate) const MAX_VALUE_BYTES: usize = 4096;
+
+pub(crate) fn scalar_text(value: &PropertyValue) -> Option<String> {
+    let text = match value {
+        PropertyValue::Boolean(value) => value.to_string(),
+        PropertyValue::Integer(value) => value.to_string(),
+        PropertyValue::Enumeration(value) => value.to_string(),
+        PropertyValue::Float(value) if value.is_finite() => value.to_string(),
+        PropertyValue::String(value) if value.len() <= MAX_VALUE_BYTES => value.clone(),
+        PropertyValue::Float(_) | PropertyValue::String(_) => return None,
+    };
+    (!text.chars().any(char::is_control)).then_some(text)
+}
 
 pub(crate) fn title(field: &NodePropertySpec) -> &str {
     match (field.name.as_str(), field.title.as_str()) {

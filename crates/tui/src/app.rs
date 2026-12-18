@@ -146,6 +146,8 @@ pub struct App {
     pub node_row: usize,
     pub filter_graphs: pipewireao_gui::filter_graph::GraphExpansion,
     pub graph_scroll: usize,
+    pub graph_properties: bool,
+    pub graph_diagnostics: bool,
     pub loop_row: usize,
     pub page: Page,
     pub workspace: crate::workspace::Workspace,
@@ -202,6 +204,8 @@ impl App {
             node_row: 0,
             filter_graphs: Default::default(),
             graph_scroll: 0,
+            graph_properties: false,
+            graph_diagnostics: false,
             loop_row: 0,
             page: Page::default(),
             workspace: crate::workspace::Workspace::default(),
@@ -1091,6 +1095,21 @@ impl App {
         let (settings, view, display) = self.mirrors.settings_parts().expect("Settings are open");
         settings.key(key, view, self.rtc.snapshot_ref(), session_matches, display);
         true
+    }
+
+    pub fn expanded_graph(&self) -> Option<(&str, std::borrow::Cow<'_, [String]>)> {
+        let node = self.graph.snapshot().nodes.get(self.node_row)?;
+        let info = self.filter_graphs.view(node).filter(|i| i.expanded)?;
+        if !self.graph_properties {
+            return Some((&info.title, std::borrow::Cow::Borrowed(&info.rows)));
+        }
+        let mut rows = Vec::new();
+        for stage in info.stages() {
+            let settings = info.settings(node, stage, self.rtc.snapshot_ref());
+            rows.push(stage.to_owned());
+            append_graph_settings(&mut rows, settings, self.graph_diagnostics);
+        }
+        Some((&info.title, std::borrow::Cow::Owned(rows)))
     }
 
     pub fn toggle_graph(&mut self) {
@@ -2114,19 +2133,21 @@ impl App {
                 }
             }
             KeyCode::Enter if self.page == Page::Graph && plain_press => self.toggle_graph(),
+            KeyCode::Char('p') if self.page == Page::Graph && plain_press => {
+                self.graph_properties = !self.graph_properties;
+                self.graph_diagnostics = false;
+                self.graph_scroll = 0;
+            }
+            KeyCode::Char('D') if self.page == Page::Graph && self.graph_properties && press => {
+                self.graph_diagnostics = !self.graph_diagnostics;
+                self.graph_scroll = 0;
+            }
             KeyCode::PageDown | KeyCode::PageUp if self.page == Page::Graph => {
-                if let Some(info) = self
-                    .graph
-                    .snapshot()
-                    .nodes
-                    .get(self.node_row)
-                    .and_then(|n| self.filter_graphs.view(n))
-                    .filter(|i| i.expanded)
-                {
+                if let Some((_, rows)) = self.expanded_graph() {
                     self.graph_scroll = if key == KeyCode::PageUp {
                         self.graph_scroll.saturating_sub(5)
                     } else {
-                        (self.graph_scroll + 5).min(info.rows.len().saturating_sub(1))
+                        (self.graph_scroll + 5).min(rows.len().saturating_sub(1))
                     };
                 }
             }
@@ -2220,6 +2241,33 @@ fn submit_observations(
                 model.adapter_submission_failed(&request, error);
             }
         }
+    }
+}
+
+fn append_graph_settings(
+    rows: &mut Vec<String>,
+    settings: pipewireao_gui::filter_graph::StageSettings,
+    diagnostics: bool,
+) {
+    if !settings.properties.is_empty() {
+        rows.push("  Properties".into());
+        for (name, value) in settings.properties {
+            let startup = value
+                .startup
+                .map(|v| format!("  (startup {v})"))
+                .unwrap_or_default();
+            rows.push(format!("    {name}  {}{startup}", value.current));
+        }
+    }
+    for (title, entries, visible) in [
+        ("Configuration", settings.configuration, true),
+        ("Diagnostics", settings.diagnostics, diagnostics),
+    ] {
+        if !visible || entries.is_empty() {
+            continue;
+        }
+        rows.push(format!("  {title}"));
+        rows.extend(entries.into_iter().map(|(k, v)| format!("    {k}  {v}")));
     }
 }
 
