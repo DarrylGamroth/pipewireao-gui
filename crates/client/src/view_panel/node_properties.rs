@@ -213,7 +213,9 @@ fn show_properties(
             ui.label(title).on_hover_text(&field.name);
             let value = node.and_then(|node| property_value(snapshot, node, &field.name));
             let text = match (&value, &field.units) {
-                (Some(value), Some(units)) => format!("{value} {units}"),
+                (Some(value), Some(units)) => {
+                    format!("{value} {}", crate::units::compact_units(units))
+                }
                 (Some(value), None) => value.clone(),
                 (None, _) => "Unavailable".into(),
             };

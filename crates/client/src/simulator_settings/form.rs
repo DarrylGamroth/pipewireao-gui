@@ -121,7 +121,7 @@ pub(super) fn matches_field(key: &str, schema: &Value, query: &str) -> bool {
 fn help(schema: &Value) -> String {
     let mut text = schema["description"].as_str().unwrap_or("").to_owned();
     if let Some(units) = schema["units"].as_str() {
-        text.push_str(&format!("\nUnits: {units}"));
+        text.push_str(&format!("\nUnits: {}", crate::units::compact_units(units)));
     }
     text
 }
@@ -304,7 +304,7 @@ fn scalar(ui: &mut egui::Ui, schema: &Value, value: &mut Value, inherited: bool)
             }
         }
         if let Some(units) = schema["units"].as_str() {
-            ui.weak(units);
+            ui.weak(crate::units::compact_units(units));
         }
     });
 }
@@ -406,6 +406,13 @@ mod tests {
     use super::*;
     use crate::test_ui::HeadlessContext as _;
     use serde_json::json;
+
+    #[test]
+    fn pixel_help_preserves_schema_units() {
+        let schema = json!({"description":"Width", "units":"pixels"});
+        assert_eq!(help(&schema), "Width\nUnits: px");
+        assert_eq!(schema["units"], "pixels");
+    }
 
     #[test]
     fn groups_parallel_arrays_by_length_without_instrument_names() {

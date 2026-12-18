@@ -15,9 +15,17 @@ pub fn compact_units(units: &str) -> &str {
     match units.trim() {
         "pixel"
         | "pixels"
+        | "Pixel"
+        | "Pixels"
         | "detector pixel"
         | "detector pixels"
+        | "pixel centroid offset"
         | "detector pixel; reference-subtracted centroid" => "px",
+        "pixel per native command" => "px per native command",
+        "normalized pixel per micrometre OPD" => "normalized px/µm OPD",
+        "pixel / controller-coordinate micrometre surface OPD" => {
+            "px / controller-coordinate µm surface OPD"
+        }
         "ADU/pixel" => "ADU/px",
         "electrons/pixel" => "electrons/px",
         "pixel/s" | "pixels/s" => "px/s",
@@ -205,6 +213,26 @@ mod tests {
                 "px RMS per component across exposures",
                 0.5,
             ),
+            (
+                "pixel per native command",
+                1.0,
+                "px per native command",
+                1.0,
+            ),
+            (
+                "normalized pixel per micrometre OPD",
+                1.0,
+                "normalized px/µm OPD",
+                1.0,
+            ),
+            (
+                "pixel / controller-coordinate micrometre surface OPD",
+                1.0,
+                "px / controller-coordinate µm surface OPD",
+                1.0,
+            ),
+            ("pixel centroid offset", 1.0, "px", 1.0),
+            ("relative_pixel_power", 1.0, "relative_pixel_power", 1.0),
             ("subpixel", 1.0, "subpixel", 1.0),
         ] {
             let unit = DisplayUnit::for_range(source, value);

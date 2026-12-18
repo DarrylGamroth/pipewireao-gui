@@ -1043,7 +1043,7 @@ fn show_artifact_proposal(
                 }).response.on_hover_text(row.selection.as_ref().map_or_else(|| "Choose a registered compatible artifact to prepare it.".into(), |selection| {
                     let mut detail = format!("{}\n{}", row.label, selection.id);
                     if let Some(preview) = &row.preview {
-                        detail.push_str(&format!("\n{} · {} · {}\nShape: {:?}\nUnits: {:?}", preview.file, preview.dataset, preview.source_type, preview.shape, preview.units));
+                        detail.push_str(&format!("\n{} · {} · {}\nShape: {:?}\nUnits: {}", preview.file, preview.dataset, preview.source_type, preview.shape, preview.units.as_deref().map(crate::units::compact_units).unwrap_or("—")));
                         for (key, value) in &preview.attributes { detail.push_str(&format!("\n{key}: {value}")); }
                     }
                     detail
@@ -1170,7 +1170,7 @@ impl TransactionTable<'_> {
         let row = &mut self.artifacts[index];
         egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
             ui.push_id(("artifact", row.binding.graph.clone(), row.binding.parameter.clone()), |ui| match column {
-                0 => { ui.add(egui::Label::new(&row.binding.title).truncate()).on_hover_text(format!("Artifact target: {} / {}\nShape: {:?}\nSchema: {}\nLayout: {:?}\nUnits: {:?}", row.binding.graph, row.binding.parameter, row.binding.shape, row.binding.schema, row.binding.layout, row.binding.units)); }
+                0 => { ui.add(egui::Label::new(&row.binding.title).truncate()).on_hover_text(format!("Artifact target: {} / {}\nShape: {:?}\nSchema: {}\nLayout: {:?}\nUnits: {}", row.binding.graph, row.binding.parameter, row.binding.shape, row.binding.schema, row.binding.layout, row.binding.units.as_deref().map(crate::units::compact_units).unwrap_or("—"))); }
                 1 => { ui.weak("Unobserved"); }
                 2 => show_artifact_proposal(ui, row, self.configuration, self.preparation_busy, self.actions),
                 3 => {

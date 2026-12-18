@@ -243,7 +243,7 @@ impl NodePropertiesPanel {
                     let text = get(&p.name).map_or_else(
                         || "Unavailable".into(),
                         |v| match &p.units {
-                            Some(unit) => format!("{v} {unit}"),
+                            Some(unit) => format!("{v} {}", crate::units::compact_units(unit)),
                             None => v,
                         },
                     );

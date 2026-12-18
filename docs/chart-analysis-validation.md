@@ -486,3 +486,16 @@ dependency check passed. The private registry, engineering, browser and
 module coverage suite passed with cargo-llvm-cov 0.9.1. Native line coverage
 was 90,046 of 97,765 (92.10%). The diff against `d80c893` covered 204 of
 219 instrumented lines (93.15%). These are software checks.
+
+### Pixel unit audit
+
+The follow-up to `5c73c27` covered simulator field help, node properties and
+RTC artifact tooltips. Across 107 available GUI YAML files, the shared Rust
+formatter mapped 39 pixel-unit fields to px or electrons/px at scale 1.
+This was a configuration audit. Live browser checks used Classic on CPU.
+
+The native suite passed with four test workers after one private fixture
+failed its owner socket startup check on the first run. No endpoint policy
+changed. Final coverage was 90,074 of 97,793 lines (92.11%) and 236 of
+253 instrumented lines against `d80c893` (93.28%). Formatting, Clippy,
+browser dependency and WASM checks passed.
