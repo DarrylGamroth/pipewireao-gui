@@ -847,12 +847,43 @@ fn native_observation_lifecycle() -> Result<(), String> {
         &mut model,
         &mut panels,
         video,
-        (9, 5),
+        (9, 2),
     )?;
     assert_eq!(&retained[..], retained_bytes.as_slice());
+    // The two-column replacement qualifies for telemetry. Let the owner
+    // collect multiple measurements between UI polls, then verify that a
+    // single live event can seed history without a second observation.
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        thread::sleep(Duration::from_millis(200));
+        let events = adapter.poll();
+        let retained = events.iter().any(|event| {
+            let AdapterEvent::Sample {
+                sample: SampleSnapshot::NdArray(frame),
+                ..
+            } = event
+            else {
+                return false;
+            };
+            let mut history = pipewireao_gui::client::ObservationHistory::default();
+            history.push(frame);
+            !history.before(frame, None).is_empty()
+        });
+        let requests = events
+            .into_iter()
+            .flat_map(|event| model.reduce_event(event))
+            .collect::<Vec<_>>();
+        submit_requests(&mut adapter, &mut model, requests);
+        if retained {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("no ordered telemetry after a delayed UI poll".into());
+        }
+    }
     let replacement_video = node_identity(model.snapshot(), VIDEO_NODE)
         .ok_or_else(|| "replacement video node disappeared".to_owned())?;
-    let _reconnected = reconnect_adapter(adapter, &remote, &mut model, replacement_video, (9, 5))?;
+    let _reconnected = reconnect_adapter(adapter, &remote, &mut model, replacement_video, (9, 2))?;
     assert_eq!(&retained[..], retained_bytes.as_slice());
     replacement_fixture.stop()?;
     Ok(())

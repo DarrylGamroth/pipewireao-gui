@@ -484,10 +484,14 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     } else {
         Line::raw(format!("{count} samples"))
     };
+    let gaps = plot.gaps();
     let samples = if plot.status != "Observed measurements" {
         Line::raw(format!("{} · {count} samples", plot.status))
     } else if let Some((t, _)) = plot.cursor {
         Line::raw(format!("{count} samples · cursor {t:.6} s"))
+    } else if !gaps.is_empty() {
+        let noun = if gaps.len() == 1 { "gap" } else { "gaps" };
+        Line::raw(format!("{count} samples · {} {noun}", gaps.len()))
     } else {
         samples
     };
@@ -610,7 +614,6 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
             } => markers.push(((v[*x], v[*y]), Color::White)),
         }
     }
-    let gaps = plot.gaps();
     let series = if !gaps.is_empty() && matches!(plot.axes, MeasurementAxes::Time { .. }) {
         let mut parts = Vec::new();
         for (name, color, points) in series {

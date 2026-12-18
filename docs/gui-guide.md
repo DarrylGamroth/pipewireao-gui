@@ -237,8 +237,17 @@ in Settings for the number of samples observed, the number of missing source
 sequence numbers and the longest consecutive skip in that window. For example,
 sequences 10, 14 and 16 have two gaps and four missing numbers. The longest
 skip is three. A pause or a source flag can break the trace even when no
-numbers are missing. These counts describe the data available to the chart.
-They cannot establish whether the RTC missed a frame.
+numbers are missing. Paused intervals are excluded from skip counts.
+The TUI also shows a gap count beside the sample count when space permits.
+
+For identified samples the details count skipped acquisition numbers
+separately from missing source sequence numbers. Repeated or reversed
+acquisition numbers also break the trace and reset moving operations.
+The counters can overlap. They describe the observations available to
+the chart and cannot establish where loss occurred. A CSV for an
+identified source includes the source sequence, acquisition domain,
+generation, acquisition sequence and a gap flag before the values.
+Legacy history leaves unknown acquisition fields empty.
 
 With the usual 2,048-frame setting the chart
 sizes its buffer to the window and model period, up to 65,536 frames, or
@@ -247,7 +256,9 @@ preserved. For example, a ten-second window at 500 Hz needs 5,001 samples
 including both endpoints.
 
 A new panel can use recent scalar or small vector samples already observed
-by this client. A browser can also receive history retained by its bridge.
+by this client. Each chart selects its own time window from a shared raw
+history. Moving operations use earlier samples when available to warm
+their windows. A browser can also receive history retained by its bridge.
 Use the [bridge recorder](BRIDGE_IMPLEMENTATION.md#chart-history) to start
 collecting configured chart sources before a browser joins. A fresh native
 process starts collecting on first demand. No buffer can reconstruct

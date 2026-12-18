@@ -203,10 +203,14 @@ fn history_details_distinguish_breaks_from_missing_sequence_numbers() {
     assert!(
         chart
             .coverage()
-            .ends_with("2 gaps · 3 observed · 1 missing · longest skip 1")
+            .ends_with("2 gaps · flags 1 · 3 observed · 1 missing · longest skip 1")
     );
     chart.panel.update(&snapshot(frame(5, 18, 5)), &spec);
-    assert!(chart.coverage().ends_with("1 gap · 3 observed · 0 missing"));
+    assert!(
+        chart
+            .coverage()
+            .ends_with("1 gap · flags 1 · 3 observed · 0 missing")
+    );
 }
 
 #[test]
@@ -1026,6 +1030,7 @@ fn interaction_fixture() -> (TimeSeriesView, TimeSeriesPanel, PanelDetails) {
     let mut panel = TimeSeriesPanel::new(&spec);
     for (index, values) in [[2., 8.], [4., 6.], [7., 3.]].into_iter().enumerate() {
         panel.history.push_back(Measurement {
+            provenance: Default::default(),
             sequence: index as u64,
             gap: false,
             timestamp_ns: index as i64 * 1_000_000_000,
@@ -1768,6 +1773,7 @@ fn xy_fade_follows_elapsed_time_across_irregular_samples_and_window_changes() {
             .iter()
             .enumerate()
             .map(|(index, &elapsed_seconds)| Measurement {
+                provenance: Default::default(),
                 sequence: index as u64,
                 gap: false,
                 timestamp_ns: 0,
@@ -1911,6 +1917,7 @@ fn xy_lock_uses_the_selected_sources_visible_samples_and_survives_restore() {
     // Keep an older, larger sample outside the visible time window.
     panel.history.back_mut().unwrap().values = vec![100., 200.];
     panel.history.push_back(Measurement {
+        provenance: Default::default(),
         sequence: 0,
         gap: false,
         timestamp_ns: 0,
@@ -2220,6 +2227,7 @@ fn time_series_prefix_uses_visible_selected_values_and_respects_the_clock_label(
     panel.presentation.selected_channels = vec![true, false];
     for (time, values) in [(0.0, [9000.0, 9000.0]), (0.01, [0.012, 9000.0])] {
         panel.history.push_back(Measurement {
+            provenance: Default::default(),
             sequence: panel.history.len() as u64,
             gap: false,
             timestamp_ns: 0,
@@ -2281,6 +2289,7 @@ fn xy_prefix_uses_fixed_override_then_autoscaled_samples() {
     axes.y_range = Some([-1.0, 1.0]);
     let mut panel = TimeSeriesPanel::new(&spec);
     panel.history.push_back(Measurement {
+        provenance: Default::default(),
         sequence: 0,
         gap: false,
         timestamp_ns: 0,
@@ -2349,6 +2358,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
         let view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
         let mut panel = TimeSeriesPanel::new(&spec);
         panel.history.push_back(Measurement {
+            provenance: Default::default(),
             sequence: 0,
             gap: false,
             timestamp_ns: 0,
@@ -2371,6 +2381,7 @@ fn fixed_xy_bounds_remain_centered_across_new_samples_and_pointer_navigation() {
             }
         }
         panel.history.push_back(Measurement {
+            provenance: Default::default(),
             sequence: 1,
             gap: false,
             timestamp_ns: 0,
@@ -3144,4 +3155,150 @@ fn changing_the_processing_preset_rebuilds_the_egui_output() {
         .state_mut()
         .update(&snapshot(frame(1, 1, 100)), &spec);
     assert_eq!(harness.state().history.front().unwrap().values, [0., 0.]);
+}
+
+#[test]
+fn history_readers_keep_acquisition_identity_and_restart_independently() {
+    use crate::client::{HistoryReader, ObservationHistory, SampleAcquisition};
+    let acquired = |n: u64, generation, id| {
+        let mut f = frame(n, n, n as i64 * 100);
+        f.acquisition = Some(SampleAcquisition {
+            domain: [0xab; 16],
+            generation,
+            sequence: id,
+        });
+        f.bytes = Arc::new(SampleBytes::new(
+            [n as f32, 1.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ));
+        f
+    };
+    let mut source = ObservationHistory::default();
+    let mut fast = HistoryReader::new(true);
+    let mut slow = HistoryReader::new(true);
+    source.push(&acquired(1, 7, 100));
+    assert!(source.read(&acquired(1, 7, 100), &mut fast).is_empty());
+    source.push(&acquired(2, 7, 101));
+    source.push(&acquired(3, 7, 105));
+    assert!(source.read(&acquired(3, 7, 999), &mut fast).is_empty());
+    assert_eq!(source.read(&acquired(3, 7, 105), &mut fast).len(), 33);
+    let mut latest = acquired(3, 7, 105);
+    let prefix = source.read(&latest, &mut slow);
+    assert_eq!(prefix.len(), 66);
+    assert!(source.read(&latest, &mut slow).is_empty());
+    assert!(ObservationHistory::attach_history(&mut latest, prefix[..65].to_vec(), true).is_err());
+    ObservationHistory::attach_history(&mut latest, prefix, true).unwrap();
+    let mut client = ObservationHistory::default();
+    client.push(&latest);
+    let mut snap = snapshot(latest.clone());
+    snap.history.insert(latest.source, Arc::new(client));
+    let spec = spec();
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.presentation.graph = AnalysisGraph {
+        stages: [Operation::Mean, Operation::Identity],
+        window: 2,
+    };
+    panel.update(&snap, &spec);
+    let chart = ChartSettings {
+        panel: &mut panel,
+        spec: &spec,
+    };
+    assert_eq!(chart.panel.measurement_plot(&spec).unwrap().gaps(), [2]);
+    assert!(chart.coverage().contains("acquisition skips 3"));
+    assert!(chart.coverage().contains("0 missing"));
+    assert_eq!(chart.panel.history[1].values[0], 1.5);
+    assert_eq!(chart.panel.history[2].values[0], 3.);
+    let csv = chart.history_csv().unwrap();
+    assert!(
+        csv.contains(",abababababababababababababababab,7,101,0,"),
+        "{csv}"
+    );
+    assert!(csv.contains(",7,105,1,"));
+    chart.panel.update(&snapshot(acquired(4, 7, 105)), &spec);
+    assert!(chart.coverage().contains("repeated or reversed 1"));
+    chart.panel.paused = true;
+    chart.panel.update(&snapshot(acquired(5, 7, 106)), &spec);
+    chart.panel.paused = false;
+    chart.panel.update(&snapshot(acquired(9, 7, 110)), &spec);
+    assert!(chart.coverage().contains("pauses 1"));
+    assert!(chart.coverage().contains("0 missing"));
+
+    let mut legacy = acquired(3, 7, 105);
+    ObservationHistory::attach(&mut legacy, source.before(&latest, None)).unwrap();
+    let mut old = ObservationHistory::default();
+    old.push(&legacy);
+    assert!(old.read(&legacy, &mut HistoryReader::new(true)).is_empty());
+    let mut archived = snapshot(legacy.clone());
+    archived.history.insert(legacy.source, Arc::new(old));
+    let mut panel = TimeSeriesPanel::new(&spec);
+    panel.update(&archived, &spec);
+    assert_eq!(panel.history[0].provenance.acquisition, None);
+    assert!(
+        ChartSettings {
+            panel: &mut panel,
+            spec: &spec
+        }
+        .history_csv()
+        .unwrap()
+        .contains(",1,,,,0,")
+    );
+
+    for generation in [8, 8] {
+        source.push(&acquired(1, generation, 200));
+        source.push(&acquired(2, generation, 201));
+        let latest = acquired(2, generation, 201);
+        assert_eq!(source.read(&latest, &mut fast).len(), 33);
+        assert_eq!(source.read(&latest, &mut slow).len(), 33);
+    }
+}
+
+#[test]
+fn history_windows_use_source_or_model_time_and_warm_filters() {
+    use crate::client::ObservationHistory;
+    let mut source = ObservationHistory::default();
+    let sample = |n| {
+        let mut f = frame(n, n, n as i64 * 100_000_000);
+        f.bytes = Arc::new(SampleBytes::new(
+            [n as f32, 1.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ));
+        f
+    };
+    source.retain_window(10., true, None);
+    for i in 0..=5100 {
+        source.push(&sample(i));
+    }
+    let live = sample(5100);
+    let mut device = source.clone();
+    device.retain_window(10., true, None);
+    assert_eq!(device.before(&live, None).len(), 100 * 25);
+    source.retain_window(10., false, Some(0.002));
+    assert_eq!(source.before(&live, None).len(), 5000 * 25);
+    source.retain_window(10., true, Some(0.002));
+    assert_eq!(source.before(&live, None).len(), 5000 * 25);
+    let mut snap = snapshot(live.clone());
+    snap.history.insert(live.source, Arc::new(source));
+    let mut spec = spec();
+    spec.history_capacity = 2048;
+    let mut fast = TimeSeriesPanel::new(&spec);
+    fast.presentation.time_window_seconds = 0.2;
+    fast.update(&snap, &spec);
+    assert_eq!(fast.history.len(), 3);
+    spec.sample_period_seconds = Some(0.002);
+    let mut simulated = TimeSeriesPanel::new(&spec);
+    simulated.update(&snap, &spec);
+    assert_eq!(simulated.history.len(), 5001);
+    let mut analysis = TimeSeriesPanel::new(&spec);
+    analysis.presentation.time_window_seconds = 0.004;
+    analysis.presentation.graph = AnalysisGraph {
+        stages: [Operation::Mean, Operation::Mean],
+        window: 2,
+    };
+    analysis.update(&snap, &spec);
+    assert_eq!(analysis.history.len(), 5);
+    assert_eq!(analysis.history[2].values[0], 5097.);
 }

@@ -170,3 +170,227 @@ controls changed.
   between the first and last checks with no new timeouts. Inspect stayed
   at the same position in all 12 checks. The replayed window already
   contained 93 gaps. This check cannot establish lossless observation.
+
+## Optical publication and browser follow-up, 2026-12-15
+
+Started clean at `cf7d569` on `codex/optical-history` in
+`~/.codex/worktrees/optical-history/pipewireao-gui-public`. The preceding
+GUI and TUI review covered the 15 paths changed from `aefc2c1` on main.
+Classic stayed on CPU with both existing port 8081 listeners. The two temporary
+loopback bridges had RTC and engineering controls disabled. These are
+live simulator observations. No acquisition, control, service configuration,
+saved workspace or deployed asset was changed.
+
+### Optical publications
+
+Classic used Julia 1.13.5, AdaptiveOpticsSimPipeWireHIL 0.5.13,
+PipeWireAORTC 0.7.42 and PipeWireAO.jl 0.9.8. The pacing rate was 10 Hz
+on the host and the model rate was 500 Hz. A 10 s model window therefore
+takes about 500 s of uninterrupted host pacing to fill.
+
+Decode each bridge's first history prefix as described in
+[the bridge protocol](BRIDGE_IMPLEMENTATION.md). LAN and loopback both
+lacked the same 17 RMS sequences over 153168–161134. The union of DM
+command and Shack–Hartmann summary histories covered every sequence.
+Their source timestamps agreed wherever both were present.
+
+For three further windows, take `pwao-dump -r "$remote"` snapshots around
+the capture and difference the queue statistics. Read the optical worker's
+`/proc/<pid>/task/<tid>/schedstat` on a separate CPU about every 5 ms,
+timestamped with the host monotonic clock. After each window, retrieve
+history, match by sequence and use DM command PTS as the reference. All
+present RMS timestamps matched. For sequence i, difference cumulative
+runnable wait at the last readings at or before PTS(i−1) and PTS(i).
+Exclude the first interval in each capture from timing comparisons.
+
+| Host duration | Reference sequences | Detector and slopes, each | RMS, residual and focal, each | Missing RMS | Median worker wait before present / missing |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 120 s | 162355–163532 | 1178 | 1178 | 0 | 3.4 ms / — |
+| 85 s | 165196–166045 | 850 | 847 | 3 | 6.4 ms / 59.7 ms |
+| 94 s | 166429–167329 | 901 | 875 | 26 | 7.7 ms / 59.3 ms |
+
+The two publication columns are counter deltas. Snapshot times bracket
+the timed samples and counter values are not sequence IDs. Each RMS
+publication was delivered, with zero new RMS replacements or dropped
+arrivals. Each publication deficit matched the missing RMS count. A
+larger downstream queue cannot recover samples absent at publication.
+
+All 29 missing sequences followed more than 50 ms of runnable wait,
+compared with 46 of 2897 present sequences with complete intervals.
+This is a descriptive comparison chosen after looking at the traces.
+The worker, image callbacks and telemetry loop shared CPU 3, the SMT
+sibling of the simulator's CPU 2. These observations support scheduling
+contention as a contributor. They do not identify the competing task or
+prove which admission decision was taken.
+
+In the installed HIL extension, `lockstep.jl` passes host exchange completion
+time to `OpticalObservation.sample!` separately from source PTS.
+`optical_observation.jl` checks a 50 ms minimum interval and attempts to
+reserve a single slot for all three products. The worker holds that slot
+through direct imaging, wavefront computation and RMS staging.
+`src/image_source.jl` also has one replaceable pending image per output.
+Runnable wait and the minimum admission interval measure different things.
+
+At the next instrumented simulator run, count throttled attempts, busy
+rejections, completions and per-output staging losses separately. Record
+the matching sequence and completion time. The live session does not expose
+these counters. Reading the phase trace would require a lifecycle change, so it was left untouched.
+
+### Browser acknowledgement timeouts
+
+Use a fresh Playwright 1.64.0 Chromium headless profile, SwiftShader,
+1680 × 960, CPUs 8–15, nice 10. Connect, select Wavefront RMS, open
+Add → X–Y, filter by `wavefront-rms-queue`, return with Back and open the
+linked analysis. Time WebSocket History, Sample, Ack and Error envelopes
+by socket and frame ID. Compare long tasks and Canvas 2D `fillText` and
+`getImageData` calls with the action times. No protocol messages were changed.
+
+The bridge reserves a two-second credit before preparing history in
+`crates/bridge/src/backend/observation.rs`. The browser queues WebSocket
+events, then assembles and acknowledges samples during UI polling in
+`crates/client/src/browser_adapter/socket.rs`. A main-thread stall
+therefore delays acknowledgements across independent subscriptions.
+
+Two CPU profiles attributed 1.86 s and 2.83 s to `getImageData` while
+opening the source list. A temporary loopback bridge with no retained
+prefix also reproduced four timeouts during a 2.545 s task. The first
+15 × 11 pixel read was for U+2190 in the Back button in
+`src/main/navigation.rs`. The default eframe 0.38.0 web glyph fallback
+draws unsupported text on a detached canvas and reads its pixels.
+
+In four new profiles against the original loopback service, vary only the
+detached 2D canvas context option using a page initialization script.
+The experiment was confined to these pages.
+
+| Run | Canvas option | First arrow read | Longest task from X–Y to filter | Sample timeouts |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Default | 2848.8 ms | 2956 ms | 4 |
+| 2 | `willReadFrequently: true` | 0.4 ms | 127 ms | 0 |
+| 3 | `willReadFrequently: true` | 0.9 ms | 386 ms | 0 |
+| 4 | Default | 2164.2 ms | 2305 ms | 4 |
+
+This reproduces a rendering cause in software Chromium. The smallest
+follow-up is to use plain Back or a drawn icon and repeat the check on
+software and GPU browsers. The test override is not a production change.
+
+A separate LAN connection timed out twice **before** opening Add. The
+first eight subscriptions received 28.6 MB of history envelopes combined.
+DM command and WFS slopes took 1749 and 1786 ms from first browser message
+to sending Ack, including only 37 and 32 ms after the last chunk. Both
+errors arrived shortly afterward. Two later LAN connections with 35.0 MB
+each succeeded, taking up to 1430 and 1492 ms from Subscribe to Ack.
+Client timings exclude server internals and cannot establish when the
+bridge received those acknowledgements. The earlier WebSocket 1006
+closure remains unattributed.
+
+Raw ndarray subscriptions without a port request history even for
+render-only consumers. Measure credit reservation, first and last write
+and Ack receipt on the same server clock before changing the deadline.
+Test limiting replay to consumers that need it, including a chart joining
+an existing stream. Preserve generation checks and explicit gaps.
+
+## Optical queue and client polling, 2026-12-15
+
+Both worktrees are on `codex/optical-history` under
+`~/.codex/worktrees/optical-history/`. The GUI checkout
+`pipewireao-gui-public` started this change at `cf7d569` with only the
+investigation above pending. The new `AdaptiveOpticsSimPipeWireHIL`
+checkout started clean at `7520574`. The running Classic CPU session
+and both port 8081 services used their original installations throughout.
+
+### Where samples wait
+
+The previous CPU source held the sole snapshot through imaging. Its test
+expected the next eligible attempt to fail while the worker was busy.
+The updated simulator publishes the matched OPD planes to a private
+PipeWireAO copy queue and releases the CPU transfers at publication.
+One worker-owned pair plus four waiting pairs covers a short interruption
+without making the simulation wait. The worker sends RMS first, waits for
+the previous linked scalar handoff, and skips obsolete previews. Reset
+destroys the private graph. The public queues, RTC and frame control
+are unchanged. Classic's public output queues still retain one sample
+each. A slow public consumer can lose measurements there.
+
+The native reader previously discarded earlier buffers of the same
+class, admitted one raw sample between owner polls, and replaced earlier
+measurements before a UI poll. Small raw-only chart formats can now take
+up to eight ordered samples per callback from prepared storage. The
+session owner copies superseded measurements into a bounded history
+prefix and releases the native buffers. The prefix uses the existing
+chart replay format and is drained once per poll. Acquisition, source,
+format and ordering boundaries discard incompatible pending data.
+Live controls, classified selectors and coherent groups only use live
+frames. Images retain latest-frame behavior. No bridge wire change or
+acknowledgement deadline change was made.
+
+### Checks and limits
+
+- Julia 1.13.5 with three default threads, PipeWireAO.jl 0.9.10,
+  PipeWireAO_jll 4.0.13, PipeWireAORTC 0.9.0 and AdaptiveOpticsSim 0.4.4.
+  HIL requires Julia 1.13. The private-core optical fixture passed 101
+  assertions. Holding sample 2 allowed samples 3–6 to queue. Holding
+  sample 7 through sample 13 produced 7 and 10–13, with matching RMS and
+  original PTS. Reset with outstanding work and a pupil-only source were
+  exercised. The applied-command, image and phase timing tests passed
+  another 216 assertions.
+- Repeated the optical test on a private CPU graph with Classic's
+  480 × 480 pupil, 1.22 m aperture, 16 × 16 lenslets, 22 × 22 pixels per
+  subaperture, 0.697 arcsec per pixel, 800 nm source and 2× padding.
+  Rescaled the two test ramps to 0.01 and 0.02 nm per sample. All 101
+  assertions passed. This uses synthetic OPD inputs.
+- Neither test measures the long-run gap rate on deployed Classic.
+  Its HIL 0.5.13 predates this change. The 50 ms admission limit, busy
+  transfer, queue overflow and downstream loss remain possible. The
+  deferred transfer path used CPU arrays. GPU behavior is unverified.
+  A future deployment comparison should repeat the sequence and PTS
+  capture above and check public queue replacements during catch-up.
+- A private FITS source and native queue exercised a switch from a
+  16 × 12 image to a 9 × 2 measurement array. Pausing UI polls for
+  200 ms allowed one live event to seed the chart with earlier samples.
+  Unit tests also checked reset boundaries, one-time consumption,
+  limited retention, discontinuity markers and isolation of filtered
+  selections in both lookup orders.
+- Native workspace tests, formatting, Clippy with warnings denied and
+  both WebAssembly checks passed. The release browser review build
+  passed the private two-client Chromium scenario, including live
+  streams, RTC status, session switching and module unload.
+- `scripts/test-native-coverage.sh` passed the local 90.01% gate on a
+  fresh profile run with 89,574 of 97,271 lines covered (92.09%).
+  Changed instrumented lines were 177 of 178 (99.44%). The uncovered
+  line was the acquisition-presence mismatch in `capture.rs`.
+  LLVM warned about a profile hash mismatch for `pipewire__module_init`.
+  Reporting on the test executable alone reproduced the warning.
+  Reporting on the loaded shared module alone succeeded without it.
+  LCOV recorded three calls and all six entry-point lines covered.
+  The optional LLVM diagnostic dump crashed after identifying the
+  symbol. Normal reports completed. Vendored toolkit lint warnings and
+  private PipeWire D-Bus and buffer negotiation messages also appeared.
+
+## Source history and acquisition gaps (2026-12-17)
+
+The optical-history worktrees on `codex/optical-history` started at
+`pipewireao-gui-public` cf7d569 with 13 previously modified paths from
+the queue investigation and `AdaptiveOpticsSimPipeWireHIL` 7520574 with
+the uncommitted optical queue changes above. This pass changed only
+the GUI repository. The RTC command path and HIL code were unchanged.
+
+- Software tests exercised independent readers, clock and acquisition
+  boundaries, moving operation warm-up, gap counts, TUI display, CSV
+  output and legacy replay. The ten-second window retained 5,001 samples
+  at a 2 ms model period and 101 samples at 100 ms PTS intervals,
+  including both endpoints. Count and byte limits still apply.
+- Project and browser formatting, native workspace Clippy with warnings
+  denied, both WebAssembly checks and the release browser review build
+  passed. The private two-client Chromium scenario passed with live
+  streams, RTC status, switching and module unload. The test used an
+  isolated Playwright 1.64.0 installation.
+- `scripts/test-native-coverage.sh` passed the local gate with
+  89,884 of 97,597 lines covered (92.10%). LCOV covered 546 of 560
+  changed instrumented Rust lines (97.50%) relative to cf7d569,
+  including the earlier queue changes. LLVM again reported one profile
+  mismatch as in the previous run.
+- Retention is shared within a client process or a configured bridge.
+  A new native process has no earlier samples until a source is observed.
+  The checks did not exercise physical devices, measure long-run loss
+  rates or determine the origin of observed gaps. Classic and the
+  deployed browser bridge remained stopped.

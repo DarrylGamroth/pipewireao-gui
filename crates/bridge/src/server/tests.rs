@@ -904,3 +904,28 @@ fn sample_socket_keeps_reading_registry_across_subscription_changes() {
         Kind::Unsubscribe
     );
 }
+
+#[test]
+fn history_retention_has_finite_time_bounds() {
+    for seconds in [
+        "nan", "0", "-5", "86401", "garbage", "inf", "0.001", "86400", "2.5",
+    ] {
+        let result = Config::parse(
+            [
+                "--no-auth",
+                "--retain-chart-history",
+                "--history-seconds",
+                seconds,
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if matches!(seconds, "0.001" | "86400" | "2.5") {
+            let service = result.unwrap().unwrap().service;
+            assert!(service.retain_chart_history);
+            assert_eq!(service.history_seconds, seconds.parse::<f64>().unwrap());
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

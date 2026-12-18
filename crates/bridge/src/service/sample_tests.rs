@@ -113,6 +113,65 @@ fn native_rank_three_sample_preserves_full_shape_and_both_layouts() {
 }
 
 #[test]
+fn telemetry_prefix_reaches_bridge_replay_without_reaching_selected_frames() {
+    use pipewireao_gui::{
+        client::{NdArraySelection, ObservationHistory, SampleHeader, SampleSnapshot},
+        operator_view::OpticalClassification,
+    };
+    let selection = NdArraySelection {
+        optical_classification: Some(OpticalClassification::Fringed),
+        trigger_state: None,
+    };
+    let mut samples = ndarray_fixture(2f32.to_le_bytes().to_vec());
+    let frame = samples.ndarray_frames.get_mut(&3).unwrap();
+    let header = |sequence| SampleHeader {
+        sequence,
+        flags: 0,
+        offset: 0,
+        timestamp_nanoseconds: Some(sequence as i64 * 100),
+        discontinuity: false,
+        corrupted: false,
+    };
+    frame.header = Some(header(2));
+    frame.optical_classification = selection.optical_classification;
+    samples
+        .ndarray_optical_frames
+        .insert((3, OpticalClassification::Fringed), frame.clone());
+    let mut prefix = Vec::new();
+    ObservationHistory::append_pending(&mut prefix, header(1), &1f32.to_le_bytes());
+    samples.ndarray_history.insert(3, Arc::new(prefix.clone()));
+    let raw = NdArraySelection::default();
+    for order in [[raw, selection], [selection, raw]] {
+        let mut copied = std::collections::BTreeMap::new();
+        for selector in order {
+            let sample = crate::observation::copy_for_selection(
+                &samples,
+                source(),
+                ObservationKind::NdArray,
+                None,
+                4,
+                selector,
+                &mut copied,
+            )
+            .unwrap()
+            .unwrap();
+            let SampleSnapshot::NdArray(frame) = sample.as_ref() else {
+                panic!()
+            };
+            assert_eq!(&frame.bytes[..], &2f32.to_le_bytes());
+            let mut history = ObservationHistory::default();
+            history.push(frame);
+            let previous = history.before(frame, None);
+            if selector.is_raw() {
+                assert_eq!(previous, prefix);
+            } else {
+                assert!(previous.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_payload_copy_does_not_hide_an_established_selectors_boundary() {
     use pipewireao_gui::{client::NdArraySelection, operator_view::OpticalClassification};
     let selection = NdArraySelection {

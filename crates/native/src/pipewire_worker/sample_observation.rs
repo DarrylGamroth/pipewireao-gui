@@ -433,7 +433,8 @@ pub(super) fn update_sample_observations(
                         }),
                     };
                     samples.groups.receive(*node_id, &frame, now);
-                    if present {
+                    if present || (samples.ndarray_interest(*node_id) & 1 != 0 && frame.telemetry())
+                    {
                         samples.replace_ndarray_frame(*node_id, frame);
                     }
                 }

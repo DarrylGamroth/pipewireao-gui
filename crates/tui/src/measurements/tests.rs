@@ -1390,6 +1390,7 @@ fn a_sequence_gap_splits_the_time_plot_without_duplicating_the_legend() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
+    assert!(text.contains("2 samples · 1 gap"));
     assert_eq!(text.matches("Corrected").count(), 1);
     assert_eq!(text.matches("Uncorrected atmosphere RMS").count(), 1);
 }

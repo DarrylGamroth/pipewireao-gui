@@ -9,7 +9,8 @@ mod observation;
 mod port_observation;
 mod property;
 mod sample;
-pub use history::ObservationHistory;
+pub(crate) use history::HistoryWindow;
+pub use history::{HistoryReader, ObservationHistory};
 mod snapshot;
 
 /// Default GUI observer cadence; independent of the scientific sample rate.

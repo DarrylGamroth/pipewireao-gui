@@ -474,7 +474,7 @@ pub struct SampleSubscription {
     request: SubscriptionRequest,
     observation: Observation,
     revision: Option<u64>,
-    pub(crate) history: Option<Option<u64>>,
+    pub(crate) history: Option<client::HistoryReader>,
     next_delivery: Instant,
     credit: CreditLease,
     retired: bool,
@@ -484,9 +484,7 @@ impl SampleSubscription {
         let (Some(after), SampleSnapshot::NdArray(frame)) = (&mut self.history, sample) else {
             return vec![];
         };
-        let bytes = self.observation.history(frame, *after);
-        *after = frame.header.map(|h| h.sequence);
-        bytes
+        self.observation.history(frame, after)
     }
     /// Deliver the latest new revision when due and credit is free.
     /// Identity, route, native failure, and deadline checks continue while credit
@@ -732,7 +730,14 @@ pub(crate) fn copy_selected_sample_for_limit(
                 return Err("sample exceeds network byte budget".into());
             }
             Some(SampleSnapshot::NdArray(
-                crate::native_adapter::ndarray_snapshot(source, frame.clone()),
+                crate::native_adapter::raw_snapshot(
+                    source,
+                    frame.clone(),
+                    selection
+                        .is_raw()
+                        .then(|| samples.ndarray_history.remove(&node))
+                        .flatten(),
+                ),
             ))
         }
     })
@@ -778,6 +783,7 @@ mod tests {
         let mut samples = pipewire_worker::SamplePollSnapshot {
             video_frames: Default::default(),
             ndarray_frames: Default::default(),
+            ndarray_history: Default::default(),
             ndarray_pair_frames: Default::default(),
             ndarray_optical_frames: Default::default(),
             ndarray_trigger_frames: Default::default(),
@@ -988,6 +994,7 @@ mod tests {
                 )),
             })
         });
+        let watermark = frames[1].clone();
         let observation = session
             .shared
             .subscribe_owned_for_test(reader, request.kind, request.period, frames)
@@ -998,7 +1005,7 @@ mod tests {
             request,
             observation,
             revision: None,
-            history: Some(None),
+            history: Some(client::HistoryReader::default()),
             next_delivery: Instant::now(),
             credit: CreditLease::reserve(&session.credit).unwrap(),
             retired: false,
@@ -1009,7 +1016,7 @@ mod tests {
         assert_eq!(prefix.len(), 17 + 4);
         assert_eq!(prefix[..8], 1_u64.to_le_bytes());
         assert_eq!(prefix[17..], 1_f32.to_le_bytes());
-        assert_eq!(sub.history, Some(Some(2)));
+        assert!(sub.history_prefix(&watermark).is_empty());
     }
 
     #[test]

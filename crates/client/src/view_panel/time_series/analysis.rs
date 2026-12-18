@@ -52,7 +52,7 @@ impl TimeSeriesPanel {
         );
         readout.on_hover_ui(|ui| {
             ui.label(self.coverage(true));
-            ui.weak("Missing samples are skipped source sequence numbers. A pause or discontinuity flag can also break the trace.");
+            ui.weak("Missing counts refer to source sequence numbers. Acquisition skips use the device counter when supplied. Neither identifies where a loss occurred.");
         });
     }
 
@@ -193,6 +193,10 @@ impl ChartSettings<'_> {
             return None;
         }
         let mut csv = String::from("timestamp_ns,elapsed_s");
+        let identity = self.panel.epoch;
+        if identity.is_some() {
+            csv.push_str(",source_sequence,acquisition_domain,acquisition_generation,acquisition_sequence,gap");
+        }
         for (_, label) in &columns {
             let prefix = if label.trim_start().starts_with(['=', '+', '-', '@']) {
                 "'"
@@ -204,6 +208,21 @@ impl ChartSettings<'_> {
         csv.push('\n');
         for point in self.panel.visible_history(plot.time_bounds[0]) {
             write!(csv, "{},{}", point.timestamp_ns, point.elapsed_seconds).ok()?;
+            if let Some(epoch) = identity {
+                write!(csv, ",{}", point.sequence).ok()?;
+                if let Some(acquisition) = point.provenance.acquisition {
+                    write!(
+                        csv,
+                        ",{:032x},{},{acquisition}",
+                        u128::from_be_bytes(epoch.domain),
+                        epoch.generation
+                    )
+                    .ok()?;
+                } else {
+                    csv.push_str(",,,");
+                }
+                write!(csv, ",{}", u8::from(point.gap)).ok()?;
+            }
             for (i, _) in &columns {
                 write!(csv, ",{}", point.values[*i]).ok()?;
             }
@@ -274,23 +293,60 @@ impl TimeSeriesPanel {
         let mut gaps = 0;
         let mut missing = 0_u64;
         let mut longest = 0;
-        let mut previous = first.sequence;
+        let mut previous = first;
+        let mut pauses = 0;
+        let mut flags = 0;
+        let mut acquisition_skips = 0u64;
+        let mut acquisition_repeats = 0;
+        let mut acquisition_pairs = 0;
         for point in p {
             if point.gap {
                 gaps += 1;
                 if details {
-                    let skipped = point.sequence.saturating_sub(previous).saturating_sub(1);
-                    missing += skipped;
-                    longest = longest.max(skipped);
+                    flags += usize::from(point.provenance.discontinuity);
+                    if point.provenance.paused {
+                        pauses += 1;
+                    } else {
+                        let skipped = point
+                            .sequence
+                            .saturating_sub(previous.sequence)
+                            .saturating_sub(1);
+                        missing += skipped;
+                        longest = longest.max(skipped);
+                    }
                 }
             }
-            previous = point.sequence;
+            if details
+                && !point.provenance.paused
+                && let Some((a, b)) = previous
+                    .provenance
+                    .acquisition
+                    .zip(point.provenance.acquisition)
+            {
+                acquisition_pairs += 1;
+                acquisition_skips =
+                    acquisition_skips.saturating_add(b.saturating_sub(a).saturating_sub(1));
+                acquisition_repeats += usize::from(b <= a);
+            }
+            previous = point;
         }
         let mut label = format!(
             "{span:.3} / {} s · {gaps} gap{}",
             self.presentation.time_window_seconds,
             if gaps == 1 { "" } else { "s" }
         );
+        if details && pauses > 0 {
+            let _ = write!(label, " · pauses {pauses}");
+        }
+        if details && flags > 0 {
+            let _ = write!(label, " · flags {flags}");
+        }
+        if details && acquisition_pairs > 0 {
+            let _ = write!(label, " · acquisition skips {acquisition_skips}");
+            if acquisition_repeats > 0 {
+                let _ = write!(label, " · repeated or reversed {acquisition_repeats}");
+            }
+        }
         if details && gaps > 0 {
             let _ = write!(label, " · {observed} observed · {missing} missing");
             if longest > 0 {

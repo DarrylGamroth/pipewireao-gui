@@ -327,7 +327,10 @@ pub(super) fn create_sample_observation(
             if capture.kind == ObservationKind::NdArray { let _ = capture.captured.push(CapturedSample::AcquisitionBoundary); }
             capture.format = format;
             *callback_pool.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            capture.pool = match SampleBufferPool::with_prepared_limit(byte_count, sample_byte_limit) {
+            let telemetry = matches!(&capture.format, SampleFormat::NdArray(f)
+                if pipewireao_gui::client::ObservationHistory::eligible_layout(
+                    f.native.shape().len() as u32, f.display_shape[0], f.display_shape[1], byte_count, &f.schema));
+            capture.pool = match SampleBufferPool::with_prepared_limit(byte_count, sample_byte_limit, telemetry) {
                 Ok(pool) => Some(pool),
                 Err(error) => {
                     *capture
@@ -367,7 +370,10 @@ pub(super) fn create_sample_observation(
             }
         })
         .process(|stream, capture| {
-            // Keep the latest buffer of each electrical class before decimation.
+            // Small raw measurements are polled in order. Images and class
+            // selectors keep their existing latest-per-class admission policy.
+            let ordered = capture.selection_mask.load(Ordering::Acquire) == 1
+                && capture.pool.as_ref().is_some_and(|pool| pool.telemetry);
             // Leases remain callback-local and no borrowed metadata escapes.
             let mut newest = [None, None, None, None, None, None, None, None, None, None, None, None];
             let mut order = 0u64;
@@ -416,14 +422,21 @@ pub(super) fn create_sample_observation(
                 let class = if capture.kind == ObservationKind::NdArray {
                     sample_class(trigger_classification.and_then(|fact| fact.trigger_state()), optical_classification)
                 } else { 0 };
-                keep_class_frame(&mut newest, order, class, (buffer, acquisition, optical_classification, trigger_classification, class));
+                let slot = if ordered { order as usize - 1 } else { class };
+                keep_class_frame(&mut newest, order, slot, (buffer, acquisition, optical_classification, trigger_classification, class));
+                if ordered && order == TELEMETRY_BATCH as u64 { break; }
             }
             let requested = capture.selection_mask.load(Ordering::Acquire)
                 | u16::from(capture.collect_group.load(Ordering::Acquire));
-            let selector_masks = class_request_masks(&newest, requested);
-            retain_class_frames(&mut newest, requested);
+            let selector_masks = if ordered {
+                [0; 12]
+            } else {
+                let masks = class_request_masks(&newest, requested);
+                retain_class_frames(&mut newest, requested);
+                masks
+            };
             while let Some((mut buffer, acquisition, optical_classification, trigger_classification, class)) = take_class_frame(&mut newest) {
-                if !admit_selected_frame(capture, selector_masks[class]) { continue; }
+                if !ordered && !admit_selected_frame(capture, selector_masks[class]) { continue; }
                 let header = buffer
                     .find_meta::<spa::buffer::meta::MetaHeader>()
                     .map(|header| pipewireao_gui::client::SampleHeader {
@@ -438,7 +451,7 @@ pub(super) fn create_sample_observation(
                             .flags()
                             .contains(spa::buffer::meta::MetaHeaderFlags::CORRUPTED),
                     });
-                if capture.collect_group.load(Ordering::Acquire)
+                if (ordered || capture.collect_group.load(Ordering::Acquire))
                     && header.is_some()
                     && header == capture.last_header
                 {

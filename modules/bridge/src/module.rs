@@ -218,6 +218,9 @@ fn options(props: &Properties) -> Result<Options, String> {
     options.assets = props.get("assets.path").map(Into::into);
     options.view_config = props.get("view.config").map(Into::into);
     options.allow_insecure_network = boolean(props, "server.allow-insecure-network")?;
+    if let Some(seconds) = props.get("history.seconds") {
+        options.history_seconds = seconds.parse().map_err(|_| "invalid history seconds")?;
+    }
     options.retain_chart_history = boolean(props, "history.retain-charts")?;
     options.allow_rtc_controls = boolean(props, "rtc.allow-controls")?;
     options.allow_engineering_controls = boolean(props, "engineering.allow-controls")?;
@@ -326,6 +329,13 @@ mod tests {
     fn profiles_and_origin_map_to_typed_options() {
         let parsed = options(&props(r#"auth.mode=none rtc.allow-controls=true engineering.allow-controls=true server.allow-insecure-network=true server.origin="http://localhost:8080""#)).unwrap();
         assert!(parsed.allow_rtc_controls);
+        let recording = options(&props(
+            "auth.mode=none history.retain-charts=true history.seconds=12.5",
+        ))
+        .unwrap();
+        assert!(recording.retain_chart_history);
+        assert_eq!(recording.history_seconds, 12.5);
+        assert!(options(&props("auth.mode=none history.seconds=invalid")).is_err());
         assert!(parsed.allow_engineering_controls);
         assert!(parsed.allow_insecure_network);
         assert_eq!(parsed.origin.as_deref(), Some("http://localhost:8080"));

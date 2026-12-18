@@ -25,6 +25,8 @@ pub struct Config {
     pub allow_rtc_controls: bool,
     /// Pre-observe the configured scalar and vector chart sources.
     pub retain_chart_history: bool,
+    /// Maximum configured recorder span in source seconds.
+    pub history_seconds: f64,
     /// Permit explicit direct engineering opt-in on the verified graph connection.
     pub allow_engineering_controls: bool,
 }
@@ -37,6 +39,7 @@ impl Default for Config {
             view_document: None,
             allow_rtc_controls: false,
             retain_chart_history: false,
+            history_seconds: 10.0,
             allow_engineering_controls: false,
         }
     }
@@ -58,6 +61,9 @@ impl Config {
 
     /// Validate the remote and supply an empty workspace for standalone inspection.
     pub fn validate(&mut self) -> Result<(), String> {
+        if !(0.001..=86400.).contains(&self.history_seconds) {
+            return Err("history seconds must be between 0.001 and 86400".into());
+        }
         if self.remote.is_empty() {
             return Err("remote name is empty".into());
         }
@@ -189,8 +195,11 @@ impl Backend {
         if service.config.retain_chart_history
             && let Some(doc) = &service.config.view_document
         {
-            service.recorder =
-                crate::observation::Recorder::start(service.observations.clone(), doc)?;
+            service.recorder = crate::observation::Recorder::start(
+                service.observations.clone(),
+                doc,
+                service.config.history_seconds,
+            )?;
         }
         Ok(Arc::new(service))
     }

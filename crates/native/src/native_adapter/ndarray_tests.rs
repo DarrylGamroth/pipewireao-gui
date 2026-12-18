@@ -166,6 +166,7 @@ fn ndarray_sample_and_group_conversion_preserve_metadata_and_owned_bytes() {
                 let schema_pointers = standalone.each_ref().map(|frame| frame.schema.as_ptr());
                 let native_bytes = frames.each_ref().map(|frame| Arc::downgrade(&frame.bytes));
                 let mut samples = pipewire_worker::SamplePollSnapshot {
+                    ndarray_history: Default::default(),
                     ndarray_pair_frames: Default::default(),
                     ndarray_optical_frames: Default::default(),
                     ndarray_trigger_frames: Default::default(),
@@ -304,6 +305,7 @@ fn wfs_group_conversion_preserves_identity_header_and_owned_bytes() {
             })
             .collect();
         let mut samples = pipewire_worker::SamplePollSnapshot {
+            ndarray_history: Default::default(),
             ndarray_pair_frames: Default::default(),
             ndarray_optical_frames: Default::default(),
             ndarray_trigger_frames: Default::default(),

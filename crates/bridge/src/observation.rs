@@ -104,6 +104,7 @@ impl SourceWorker {
 #[derive(Default)]
 struct EntryState {
     history: pipewireao_gui::client::ObservationHistory,
+    retention: Option<(u64, f64, recorder::Clocks)>,
     periods: BTreeMap<u64, Duration>,
     selections: BTreeMap<u64, NdArraySelection>,
     selected: BTreeMap<NdArraySelection, Arc<SampleSnapshot>>,
@@ -117,6 +118,10 @@ impl EntryState {
     fn publish_raw(&mut self, sample: Arc<SampleSnapshot>) {
         if let SampleSnapshot::NdArray(frame) = sample.as_ref() {
             self.history.push(frame);
+            if let Some((_, seconds, clocks)) = self.retention {
+                self.history
+                    .retain_window(seconds, clocks.pts, clocks.period);
+            }
         }
         self.latest = Some(sample);
     }
@@ -470,13 +475,23 @@ impl Observation {
         self.entry.changed.notify_one();
         Ok(())
     }
+    // Only the configured recorder sets the retention policy. A reader
+    // joining an existing source must not briefly see an untrimmed prefix.
+    fn retain_history(&self, seconds: f64, clocks: recorder::Clocks) {
+        let mut state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .history
+            .retain_window(seconds, clocks.pts, clocks.period);
+        state.retention = Some((self.lease, seconds, clocks));
+    }
+
     pub(crate) fn history(
         &self,
         frame: &pipewireao_gui::client::NdArrayFrameSnapshot,
-        after: Option<u64>,
+        reader: &mut pipewireao_gui::client::HistoryReader,
     ) -> Vec<u8> {
         let state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.history.before(frame, after)
+        state.history.read(frame, reader)
     }
     pub(super) fn poll(&self) -> Result<Option<Arc<SampleSnapshot>>, String> {
         let state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -497,6 +512,12 @@ impl Drop for Observation {
             let _registry = self.subscriber.0.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.entry.state.lock().unwrap_or_else(|p| p.into_inner());
             state.periods.remove(&self.lease);
+            if state
+                .retention
+                .is_some_and(|(lease, ..)| lease == self.lease)
+            {
+                state.retention = None;
+            }
             state.selections.remove(&self.lease);
             let active = state
                 .selections
@@ -815,6 +836,9 @@ pub(super) fn copy_for_selection(
 ) -> Result<Option<Arc<SampleSnapshot>>, String> {
     crate::backend::observation::check_invalidation(samples, source, kind, previous)?;
     let node = u32::try_from(source.object_id).map_err(|_| "Invalid source ID")?;
+    // An ordered prefix belongs to raw history only, even if a selector
+    // matches the same live revision.
+    let share = !(selection.is_raw() && samples.ndarray_history.contains_key(&node));
     let revision = match kind {
         ObservationKind::Video => samples
             .video_frames
@@ -825,7 +849,7 @@ pub(super) fn copy_for_selection(
             .map(|frame| frame.sample_revision),
     };
     if let Some(shared) = revision
-        .filter(|revision| Some(*revision) != previous)
+        .filter(|revision| share && Some(*revision) != previous)
         .and_then(|revision| copied.get(&revision))
     {
         return Ok(Some(Arc::clone(shared)));
@@ -840,7 +864,9 @@ pub(super) fn copy_for_selection(
     )?
     .map(|sample| {
         let sample = Arc::new(sample);
-        copied.insert(sample.sample_revision(), Arc::clone(&sample));
+        if share {
+            copied.insert(sample.sample_revision(), Arc::clone(&sample));
+        }
         sample
     }))
 }

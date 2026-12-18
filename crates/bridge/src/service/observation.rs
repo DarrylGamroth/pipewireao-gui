@@ -282,11 +282,14 @@ pub(super) fn handle_session(
                 return Err("Native connection identity changed or disconnected".into());
             }
             let (fields, history) = match fields.as_slice() {
-                [fields @ .., Value::Bool(true)] => (fields, true),
-                other => (other, false),
+                [base @ .., Value::Int(2)] if base.len() == if full { 5 } else { 4 } => {
+                    (base, Some(true))
+                }
+                [base @ .., Value::Bool(true)] => (base, Some(false)),
+                other => (other, None),
             };
             let desired = wire::subscription(snapshot, snapshot.generation, fields, full)?;
-            if history
+            if history.is_some()
                 && (desired.kind != pipewireao_gui::client::ObservationKind::NdArray
                     || !desired.selection.is_raw()
                     || desired.port.is_some())
@@ -294,7 +297,7 @@ pub(super) fn handle_session(
                 return Err("History requires a raw ndarray source".into());
             }
             let mut sub = session.subscribe(desired)?;
-            sub.history = history.then_some(None);
+            sub.history = history.map(pipewireao_gui::client::HistoryReader::new);
             *subscription = Some(sub);
             Some(Value::Struct(vec![]))
         }

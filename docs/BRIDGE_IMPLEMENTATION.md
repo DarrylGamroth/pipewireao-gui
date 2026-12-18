@@ -60,6 +60,24 @@ missing or unverified matches receive no lease. Each read-only lease uses
 the shared native reader at its minimum observation period of 20 ms.
 Selected sessions do not inherit the default remote's recorded samples.
 
+The configured recorder retains ten seconds by default. Set
+`--history-seconds 30` (module property `history.seconds=30`) to request
+a different horizon between 0.001 and 86,400 seconds. A chart with
+`sample_period_seconds` uses the sequence difference times that period.
+Other charts use the difference between source timestamps. When several
+configured charts share a binding, the recorder keeps the union of their
+windows, including samples exactly at the boundary. The recorder expires
+samples as new data arrives. A stopped source does not advance its clock.
+
+The recorder shares one bounded raw history per source with connected
+readers. Each subscription has its own position. Reading history does
+not consume another subscription's samples. Source or format replacement,
+a new acquisition domain or generation, and source clock regression
+invalidate old positions. If a reader falls behind the retained window,
+it gets the available suffix. The time setting applies to recorder leases.
+It does not change the read cadence, enlarge the following hard bounds,
+or set a client's visible window.
+
 Each active raw source can retain up to 8,192 timestamped samples with an
 8 MiB budget for payload and estimated record size. The client caches up
 to 16 sources. Retention accepts vectors and one- or two-row or column
@@ -282,22 +300,28 @@ unknown fields and classified video requests are rejected. Subscriptions sharing
 an exact source and route share one native reader, whose demand is the union of
 active selectors. Each subscriber receives its latest matching sample. Closing
 the last subscriber for a selection retires that retained class.
-A raw ndarray subscriber without an exact port proof may append Bool true
-to request history. The browser retries without that extension only on
-the correlated legacy `Invalid ndarray selection` response. Without the
-flag a subscriber receives the existing latest-only delivery.
+A raw ndarray subscriber without an exact port proof may append Int 2
+to request acquisition-aware history or Bool true to request legacy
+history. The browser tries these in order, then latest-only delivery
+with no extension. Each fallback requires a correlated legacy
+`Invalid ndarray selection` response before admission. All attempts
+share the original verification deadline.
 
 Zero or more `History` envelopes precede their associated `Sample` and share
 its frame ID and credit. Each contains a SPA Bytes POD with at most 512 KiB
 of a concatenated prefix. Reassemble before parsing records. Each record
 contains a little-endian UInt64 sequence, little-endian Int64 timestamp in
-nanoseconds, a one-byte discontinuity flag (0 or 1) and exactly one raw
-array matching the following sample's format. Sequences and timestamps
+nanoseconds and a one-byte discontinuity flag (0 or 1). For Int 2 with
+an identified live sample, a little-endian UInt64 acquisition sequence
+follows. All identified records share the live sample's acquisition domain
+and generation. All other cases omit this field. The last field is one raw
+array matching the following sample's format. Header sequences and timestamps
 increase strictly up to the live sample. Prefixes exclude the previous
 delivery and the live sample itself. Reject mismatched IDs, invalid order,
 incomplete records and over-budget payloads. Only the live sample enters
-the current-frame store. Historical values carry no independent acquisition
-identity or classification.
+the current-frame store. Legacy records have no acquisition identity.
+No historical record inherits classification or participates in live
+acquisition groups.
 
 `Ack` uses the sample frame ID as its envelope request ID.
 Observation protocol 5 uses a fixed fourteen-field `Sample` POD Struct: node Id,

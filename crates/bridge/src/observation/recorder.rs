@@ -10,26 +10,43 @@ pub(crate) struct Recorder {
     join: Option<thread::JoinHandle<()>>,
 }
 
-fn bindings(doc: &OperatorViewDocument) -> BTreeSet<(String, String)> {
-    doc.views()
-        .iter()
-        .filter_map(|v| {
-            let OperatorViewSpec::TimeSeries(chart) = v else {
-                return None;
-            };
-            let b = &chart.source;
-            (chart.egui.as_ref().is_none_or(|p| p.indicator.is_none())
-                && chart.expected_schema != pipewireao_gui::schemas::WELCH_PSD_F64_V1
-                && b.trigger_state.is_none()
-                && b.optical_classification.is_none())
-            .then(|| (b.node_name.clone(), b.media_name.clone()))
-        })
-        .collect()
+#[derive(Default, Copy, Clone)]
+pub(super) struct Clocks {
+    pub pts: bool,
+    pub period: Option<f64>,
+}
+type Bindings = BTreeMap<(String, String), Clocks>;
+
+fn bindings(doc: &OperatorViewDocument) -> Bindings {
+    let mut wanted = Bindings::new();
+    for view in doc.views() {
+        let OperatorViewSpec::TimeSeries(chart) = view else {
+            continue;
+        };
+        let b = &chart.source;
+        if chart.egui.as_ref().is_some_and(|p| p.indicator.is_some())
+            || chart.expected_schema == pipewireao_gui::schemas::WELCH_PSD_F64_V1
+            || b.trigger_state.is_some()
+            || b.optical_classification.is_some()
+        {
+            continue;
+        }
+        let clocks = wanted
+            .entry((b.node_name.clone(), b.media_name.clone()))
+            .or_default();
+        if let Some(period) = chart.sample_period_seconds {
+            clocks.period = Some(clocks.period.map_or(period, |dt| dt.min(period)));
+        } else {
+            clocks.pts = true;
+        }
+    }
+    wanted
 }
 impl Recorder {
     pub(crate) fn start(
         owner: Arc<SharedObservations>,
         doc: &OperatorViewDocument,
+        seconds: f64,
     ) -> Result<Option<Arc<Self>>, String> {
         let wanted = bindings(doc);
         if wanted.is_empty() {
@@ -56,11 +73,12 @@ impl Recorder {
                                     && l.verify_context(&s).is_ok()
                                     && l.poll().is_ok()
                             });
-                            for (id, request) in requests {
+                            for (id, (request, clocks)) in requests {
                                 if let std::collections::btree_map::Entry::Vacant(slot) =
                                     leases.entry(id)
                                     && let Ok(lease) = owner.subscribe_selected(&s, &request, true)
                                 {
+                                    lease.retain_history(seconds, clocks);
                                     slot.insert(lease);
                                 }
                             }
@@ -88,11 +106,11 @@ impl Recorder {
 }
 fn requests(
     s: &GraphSnapshot,
-    wanted: &BTreeSet<(String, String)>,
-) -> BTreeMap<NodeIdentity, SubscriptionRequest> {
+    wanted: &Bindings,
+) -> BTreeMap<NodeIdentity, (SubscriptionRequest, Clocks)> {
     wanted
         .iter()
-        .filter_map(|(name, media)| {
+        .filter_map(|((name, media), clocks)| {
             let mut matches = s
                 .nodes
                 .iter()
@@ -114,7 +132,7 @@ fn requests(
                 selection: Default::default(),
             };
             admit_subscription(s, Profile::Full, &request).ok()?;
-            Some((source, request))
+            Some((source, (request, *clocks)))
         })
         .collect()
 }
@@ -155,14 +173,37 @@ mod tests {
         let owner = Arc::new(SharedObservations::new("chart-test-absent".into()));
         let sources = |count| charts((0..count).map(|i| format!("owner-{i}")));
         let limit = MAX_SOURCES / 2;
-        assert!(Recorder::start(owner.clone(), &sources(limit + 1)).is_err());
+        assert!(Recorder::start(owner.clone(), &sources(limit + 1), 10.).is_err());
         assert_eq!(Arc::strong_count(&owner), 1);
-        let recorder = Recorder::start(owner.clone(), &sources(limit))
+        let recorder = Recorder::start(owner.clone(), &sources(limit), 10.)
             .unwrap()
             .unwrap();
         assert_eq!(Arc::strong_count(&owner), 2);
         drop(recorder);
         assert_eq!(Arc::strong_count(&owner), 1);
+    }
+
+    #[test]
+    fn history_uses_the_union_of_shared_chart_clocks() {
+        let source = r#"  source: {node_name: sensor, media_name: signal}
+  expected_schema: measurements/1
+  units: nm
+  channels: [{index: 0, title: X}]"#;
+        let mut yaml = String::from("schema_version: 11\nview:\n");
+        for (index, period) in [Some(0.004), Some(0.002), None].into_iter().enumerate() {
+            yaml.push_str(&format!(
+                "- id: v{index}\n  kind: time_series\n  title: Test\n{source}\n"
+            ));
+            if let Some(dt) = period {
+                yaml.push_str(&format!("  sample_period_seconds: {dt}\n"));
+            }
+        }
+        let doc = parse_and_validate(&yaml, ConfigLimits::DEFAULT).unwrap();
+        let map = bindings(&doc);
+        assert_eq!(map.len(), 1);
+        let clocks = map.values().next().unwrap();
+        assert_eq!(clocks.period, Some(0.002));
+        assert!(clocks.pts);
     }
 
     #[test]
@@ -185,8 +226,8 @@ mod tests {
         };
         let current = requests(&graph, &wanted);
         let key = NodeIdentity::with_object_serial(ConnectionGeneration(11), 3, Some(9));
-        assert_eq!(current[&key].kind, ObservationKind::NdArray);
-        assert!(current[&key].selection.is_raw());
+        assert_eq!(current[&key].0.kind, ObservationKind::NdArray);
+        assert!(current[&key].0.selection.is_raw());
         graph.nodes.push(graph.nodes[0].clone());
         assert!(requests(&graph, &wanted).is_empty());
         graph.nodes.pop();
@@ -196,5 +237,83 @@ mod tests {
         assert!(!requests(&graph, &wanted).contains_key(&key));
         graph.connection_status = ConnectionStatus::Disconnected;
         assert!(requests(&graph, &wanted).is_empty());
+    }
+
+    #[test]
+    fn history_recorder_trims_existing_and_new_samples_without_consuming_another_reader() {
+        use pipewireao_gui::client::{
+            HistoryReader, NdArrayElementType, NdArrayFrameSnapshot, NdArrayLayout, SampleBytes,
+            SampleHeader,
+        };
+        let hub = SharedObservations::new("test".into());
+        let source = NodeIdentity::with_object_serial(ConnectionGeneration(1), 3, Some(9));
+        let frame = |seq: u64| NdArrayFrameSnapshot {
+            source,
+            sample_revision: seq,
+            header: Some(SampleHeader {
+                sequence: seq,
+                timestamp_nanoseconds: Some(seq as i64 * 1_000_000_000),
+                offset: 0,
+                flags: 0,
+                discontinuity: false,
+                corrupted: false,
+            }),
+            acquisition: None,
+            optical_classification: None,
+            trigger_classification: None,
+            metadata_records: vec![],
+            native_shape: vec![1],
+            native_rank: 1,
+            rows: 1,
+            columns: 1,
+            element_type: NdArrayElementType::U8,
+            layout: NdArrayLayout::RowMajor,
+            schema: "recording/test".into(),
+            bytes: Arc::new(SampleBytes::new(vec![seq as u8])),
+        };
+        let sample = |n| SampleSnapshot::NdArray(frame(n));
+        let subscribe = || {
+            hub.subscribe_owned_for_test(
+                source,
+                ObservationKind::NdArray,
+                POLL,
+                (1..=3).map(sample),
+            )
+            .unwrap()
+        };
+        let user = subscribe();
+        let recorder = subscribe();
+        let mut reader = HistoryReader::new(true);
+        recorder.retain_history(
+            1.,
+            Clocks {
+                pts: true,
+                period: None,
+            },
+        );
+        let prefix = user.history(&frame(3), &mut reader);
+        assert_eq!(prefix.len(), 18);
+        assert_eq!(prefix[17], 2);
+        let publish = |n| {
+            user.entry
+                .state
+                .lock()
+                .unwrap()
+                .publish_raw(Arc::new(sample(n)))
+        };
+        publish(4);
+        assert!(user.history(&frame(4), &mut reader).is_empty());
+        let late = subscribe();
+        assert_eq!(
+            late.history(&frame(4), &mut HistoryReader::new(true))[17],
+            3
+        );
+        drop(recorder);
+        publish(5);
+        assert_eq!(
+            late.history(&frame(5), &mut HistoryReader::new(true)).len(),
+            36
+        );
+        assert_eq!(user.poll().unwrap().unwrap().sample_revision(), 5);
     }
 }

@@ -18,6 +18,8 @@ const MAX_SAMPLE_POOL_BYTES: usize = 512 * 1024 * 1024;
 // Besides the byte bound, bound bookkeeping for very small sample formats.
 const MAX_SAMPLE_ALLOCATIONS: usize = 4096;
 const MAX_PREPARED_SAMPLES: usize = 25;
+// Leave room for acquisition boundaries in the 14-entry callback queue.
+pub(super) const TELEMETRY_BATCH: usize = 8;
 
 pub(super) fn prepared_sample_target(selection_mask: u16, collect_group: bool) -> usize {
     let selectors = (selection_mask & 0x1ff).count_ones() as usize;
@@ -283,6 +285,7 @@ impl Drop for ReusableBytes {
 
 #[derive(Debug)]
 pub(super) struct SampleBufferPool {
+    pub(super) telemetry: bool,
     pub(super) byte_count: usize,
     pub(super) available: ArrayQueue<SampleBytes>,
     memory: Arc<SampleMemory>,
@@ -313,12 +316,14 @@ impl SampleBufferPool {
     pub(super) fn with_prepared_limit(
         byte_count: usize,
         byte_limit: usize,
+        telemetry: bool,
     ) -> Result<Arc<Self>, String> {
-        let pool = Self::create(
+        let pool = Self::allocate(
             byte_count,
             byte_limit,
             MAX_PREPARED_SAMPLES,
             Arc::clone(&SAMPLE_MEMORY),
+            telemetry,
         )?;
         pool.maintain(1, false);
         Ok(pool)
@@ -334,11 +339,21 @@ impl SampleBufferPool {
         pool.replenish();
         Ok(pool)
     }
+    #[cfg(test)]
     fn create(
         byte_count: usize,
         byte_limit: usize,
         count: usize,
         memory: Arc<SampleMemory>,
+    ) -> Result<Arc<Self>, String> {
+        Self::allocate(byte_count, byte_limit, count, memory, false)
+    }
+    fn allocate(
+        byte_count: usize,
+        byte_limit: usize,
+        count: usize,
+        memory: Arc<SampleMemory>,
+        telemetry: bool,
     ) -> Result<Arc<Self>, String> {
         validate_sample_byte_limit(byte_limit)?;
         if byte_count == 0 || byte_count > byte_limit {
@@ -350,6 +365,7 @@ impl SampleBufferPool {
             return Err("sample spare buffer count is outside the bounded range".into());
         }
         let pool = Arc::new(Self {
+            telemetry,
             byte_count,
             available: ArrayQueue::new(count),
             memory,
@@ -371,6 +387,10 @@ impl SampleBufferPool {
     /// replacement capacity.
     pub(super) fn maintain(&self, selection_mask: u16, collect_group: bool) {
         let maximum = prepared_sample_target(selection_mask, collect_group);
+        if self.telemetry && selection_mask == 1 {
+            self.replenish_to(maximum + TELEMETRY_BATCH - 1);
+            return;
+        }
         let selectors = (selection_mask & 0x1ff).count_ones() as usize;
         let spares = if maximum == 0 { 0 } else { selectors.max(1) };
         let target = self

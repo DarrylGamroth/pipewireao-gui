@@ -140,8 +140,16 @@ pub(super) fn binary_indicator_value(
     Ok(frame.bytes[0])
 }
 
+#[derive(Clone, Copy, Default)]
+struct Provenance {
+    acquisition: Option<u64>,
+    paused: bool,
+    discontinuity: bool,
+}
+
 struct Measurement {
     sequence: u64,
+    provenance: Provenance,
     gap: bool,
     timestamp_ns: i64,
     elapsed_seconds: f64,
@@ -713,7 +721,20 @@ impl TimeSeriesPanel {
             && (self.last_revision.is_none() || self.last_header.is_some())
             && let Some(history) = snapshot.history.get(&source)
         {
-            history.visit(frame, self.last_header, self.capacity(spec), |point| {
+            let graph = self.presentation.graph;
+            let warmup = graph
+                .stages
+                .iter()
+                .filter(|op| matches!(op, Operation::Mean | Operation::Rms | Operation::Demean))
+                .count()
+                * graph.window.saturating_sub(1);
+            let window = crate::client::HistoryWindow {
+                seconds: self.presentation.time_window_seconds,
+                period: self.period(spec),
+                limit: self.capacity(spec),
+                warmup,
+            };
+            history.visit(frame, self.last_header, window, |point| {
                 if self.admit(point, spec).is_err() {
                     self.clear_history();
                 }
@@ -821,9 +842,20 @@ impl TimeSeriesPanel {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
+        let provenance = Provenance {
+            acquisition: frame.acquisition.map(|a| a.sequence),
+            paused: self.break_next,
+            discontinuity: header.discontinuity,
+        };
         let mut gap = !self.history.is_empty()
             && (self.break_next
                 || header.discontinuity
+                || self
+                    .history
+                    .back()
+                    .and_then(|p| p.provenance.acquisition)
+                    .zip(provenance.acquisition)
+                    .is_some_and(|(prev, next)| prev.checked_add(1) != Some(next))
                 || self
                     .last_header
                     .is_some_and(|(seq, _)| seq.checked_add(1) != Some(header.sequence)));
@@ -884,6 +916,7 @@ impl TimeSeriesPanel {
         }
         self.history.push_back(Measurement {
             sequence: header.sequence,
+            provenance,
             gap,
             timestamp_ns: timestamp,
             elapsed_seconds,

@@ -9,7 +9,9 @@ use std::{
 
 use crossbeam_queue::ArrayQueue;
 use pipewire::spa;
-use pipewireao_gui::client::{NdArraySelection, ObservationId, ObservationKind};
+use pipewireao_gui::client::{
+    NdArraySelection, ObservationHistory, ObservationId, ObservationKind,
+};
 
 pub(super) use super::pool::*;
 
@@ -58,6 +60,33 @@ pub struct NdArrayFrameSnapshot {
 }
 
 impl NdArrayFrameSnapshot {
+    pub(super) fn telemetry(&self) -> bool {
+        ObservationHistory::eligible_header(self.header)
+            && ObservationHistory::eligible_layout(
+                self.native_rank,
+                self.rows,
+                self.columns,
+                self.bytes.len(),
+                &self.schema,
+            )
+    }
+
+    fn follows(&self, prior: &Self) -> bool {
+        self.schema == prior.schema
+            && self.native_shape == prior.native_shape
+            && self.element_type == prior.element_type
+            && self.layout == prior.layout
+            && self.bytes.len() == prior.bytes.len()
+            && self.header.zip(prior.header).is_some_and(|(h, p)| {
+                h.sequence > p.sequence && h.timestamp_nanoseconds > p.timestamp_nanoseconds
+            })
+            && match (self.acquisition, prior.acquisition) {
+                (Some(a), Some(b)) => a.same_epoch(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     pub fn trigger_state(&self) -> Option<pipewireao_gui::operator_view::TriggerState> {
         self.trigger_classification
             .and_then(|fact| fact.trigger_state())
@@ -69,6 +98,9 @@ pub(in crate::pipewire_worker) struct LatestSamples {
     ndarray_interests: HashMap<u32, u16>,
     video_frames: HashMap<u32, VideoFrameSnapshot>,
     ndarray_frames: HashMap<u32, NdArrayFrameSnapshot>,
+    // An entry marks an unpolled live sample. Only superseded samples
+    // need copying and these never retain a callback buffer.
+    pending_history: HashMap<u32, Vec<u8>>,
     ndarray_pair_frames: HashMap<
         (
             u32,
@@ -93,6 +125,7 @@ impl Default for LatestSamples {
             ndarray_interests: HashMap::new(),
             video_frames: HashMap::new(),
             ndarray_frames: HashMap::new(),
+            pending_history: HashMap::new(),
             ndarray_pair_frames: HashMap::new(),
             ndarray_optical_frames: HashMap::new(),
             ndarray_trigger_frames: HashMap::new(),
@@ -113,6 +146,7 @@ pub enum SampleInvalidation {
 pub struct SamplePollSnapshot {
     pub video_frames: HashMap<u32, VideoFrameSnapshot>,
     pub ndarray_frames: HashMap<u32, NdArrayFrameSnapshot>,
+    pub ndarray_history: HashMap<u32, Arc<Vec<u8>>>,
     pub ndarray_pair_frames: HashMap<
         (
             u32,
@@ -163,6 +197,8 @@ impl LatestSamples {
         };
         self.ndarray_frames
             .retain(|source, _| requested(*source, NdArraySelection::default()));
+        self.pending_history
+            .retain(|source, _| self.ndarray_frames.contains_key(source));
         self.ndarray_trigger_frames.retain(|(source, trigger), _| {
             requested(
                 *source,
@@ -250,7 +286,34 @@ impl LatestSamples {
             NdArraySelection::matching_mask(frame.optical_classification, frame.trigger_state())
                 & requested;
         if matching & 1 != 0 {
-            self.ndarray_frames.insert(node_id, frame.clone());
+            let prior = self.ndarray_frames.insert(node_id, frame.clone());
+            if !frame.telemetry() {
+                self.pending_history.remove(&node_id);
+            } else if prior
+                .as_ref()
+                .is_none_or(|p| p.sample_revision != frame.sample_revision)
+            {
+                use std::collections::hash_map::Entry;
+                match self.pending_history.entry(node_id) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Vec::new());
+                    }
+                    Entry::Occupied(mut slot) => {
+                        if let Some(prior) = prior
+                            && frame.follows(&prior)
+                        {
+                            ObservationHistory::append_acquired(
+                                slot.get_mut(),
+                                prior.header.unwrap(),
+                                prior.acquisition,
+                                &prior.bytes,
+                            );
+                        } else {
+                            slot.get_mut().clear();
+                        }
+                    }
+                }
+            }
         }
         if let Some(trigger) = frame.trigger_state()
             && matching
@@ -299,6 +362,12 @@ impl LatestSamples {
         SamplePollSnapshot {
             video_frames: self.video_frames.clone(),
             ndarray_frames: self.ndarray_frames.clone(),
+            ndarray_history: self
+                .pending_history
+                .drain()
+                .filter(|(_, bytes)| !bytes.is_empty())
+                .map(|(id, bytes)| (id, Arc::new(bytes)))
+                .collect(),
             ndarray_pair_frames: self.ndarray_pair_frames.clone(),
             ndarray_optical_frames: self.ndarray_optical_frames.clone(),
             ndarray_trigger_frames: self.ndarray_trigger_frames.clone(),
@@ -342,6 +411,7 @@ impl LatestSamples {
             }
             ObservationKind::NdArray => {
                 self.ndarray_frames.remove(&node_id);
+                self.pending_history.remove(&node_id);
                 self.ndarray_pair_frames
                     .retain(|(id, _, _), _| *id != node_id);
                 self.ndarray_optical_frames
@@ -356,6 +426,7 @@ impl LatestSamples {
         self.groups.invalidate_source(node_id);
         self.video_frames.remove(&node_id);
         self.ndarray_frames.remove(&node_id);
+        self.pending_history.remove(&node_id);
         self.ndarray_pair_frames
             .retain(|(id, _, _), _| *id != node_id);
         self.ndarray_optical_frames
@@ -371,6 +442,7 @@ impl LatestSamples {
         self.ndarray_interests.clear();
         self.video_frames.clear();
         self.ndarray_frames.clear();
+        self.pending_history.clear();
         self.ndarray_pair_frames.clear();
         self.ndarray_optical_frames.clear();
         self.ndarray_trigger_frames.clear();

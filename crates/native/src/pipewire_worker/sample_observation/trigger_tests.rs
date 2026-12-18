@@ -654,3 +654,67 @@ fn rare_pair_does_not_consume_newest_raw_winner_in_same_callback() {
     }
     assert_eq!(admitted, vec![1, 100]);
 }
+
+#[test]
+fn raw_telemetry_retains_only_unpolled_samples_from_the_current_epoch() {
+    use pipewireao_gui::client::{
+        ConnectionGeneration, NodeIdentity, ObservationHistory, SampleHeader,
+    };
+    let pool = SampleBufferPool::with_prepared_limit(4, 1024, true).unwrap();
+    assert!(pool.available.len() >= TELEMETRY_BATCH);
+    let mut samples = LatestSamples::default();
+    samples.set_ndarray_interests([(1, 1)].into());
+    let measurement = |sequence, generation| {
+        let mut f = frame(&pool, sequence, None);
+        f.acquisition = Some(acquisition(generation, sequence));
+        f.header = Some(SampleHeader {
+            sequence,
+            flags: 0,
+            offset: 0,
+            timestamp_nanoseconds: Some(sequence as i64 * 100),
+            discontinuity: sequence == 3,
+            corrupted: false,
+        });
+        f
+    };
+    for i in 1..=4 {
+        samples.replace_ndarray_frame(1, measurement(i, 1));
+    }
+    let mut poll = samples.poll_snapshot();
+    let source = NodeIdentity::with_object_serial(ConnectionGeneration(7), 1, Some(9));
+    let live = crate::native_adapter::raw_snapshot(
+        source,
+        poll.ndarray_frames.remove(&1).unwrap(),
+        poll.ndarray_history.remove(&1),
+    );
+    assert_eq!(live.header.unwrap().sequence, 4);
+    let mut ring = ObservationHistory::default();
+    ring.push(&live);
+    let prefix = ring.before(&live, None);
+    let seqs = prefix
+        .as_chunks::<21>()
+        .0
+        .iter()
+        .map(|row| u64::from_le_bytes(row[..8].try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(seqs, [1, 2, 3]);
+    assert_eq!(prefix[2 * 21 + 16], 1);
+    let recorded = ring.read(&live, &mut pipewireao_gui::client::HistoryReader::new(true));
+    assert_eq!(recorded.len(), 3 * 29);
+    assert_eq!(recorded[17..25], 1u64.to_le_bytes());
+    assert!(samples.poll_snapshot().ndarray_history.is_empty());
+    // A re-published group revision does not become a new measurement.
+    samples.replace_ndarray_frame(1, measurement(4, 1));
+    samples.replace_ndarray_frame(1, measurement(5, 1));
+    assert!(samples.poll_snapshot().ndarray_history.is_empty());
+    for (sequence, generation) in [(6, 1), (7, 1), (8, 2), (9, 2)] {
+        samples.replace_ndarray_frame(1, measurement(sequence, generation));
+    }
+    let poll = samples.poll_snapshot();
+    assert_eq!(poll.ndarray_history[&1].len(), 29);
+    assert_eq!(poll.ndarray_history[&1][0], 8);
+    samples.replace_ndarray_frame(1, measurement(10, 2));
+    samples.replace_ndarray_frame(1, measurement(11, 2));
+    samples.set_ndarray_interests(Default::default());
+    assert!(samples.poll_snapshot().ndarray_history.is_empty());
+}

@@ -75,6 +75,8 @@ pub struct Options {
     pub allow_rtc_controls: bool,
     /// Pre-observe the configured scalar and vector chart sources.
     pub retain_chart_history: bool,
+    /// Maximum configured recorder span in source seconds.
+    pub history_seconds: f64,
     /// Enable direct engineering access after individual operator opt-in.
     pub allow_engineering_controls: bool,
 }
@@ -91,6 +93,7 @@ impl Default for Options {
             view_config: None,
             allow_rtc_controls: false,
             retain_chart_history: false,
+            history_seconds: 10.0,
             allow_engineering_controls: false,
         }
     }
@@ -109,6 +112,7 @@ impl Config {
             view_config,
             allow_rtc_controls,
             retain_chart_history,
+            history_seconds,
             allow_engineering_controls,
         } = options;
         let token = if no_auth {
@@ -140,6 +144,7 @@ impl Config {
             remote,
             allow_rtc_controls,
             retain_chart_history,
+            history_seconds,
             allow_engineering_controls,
             ..ServiceConfig::default()
         };
@@ -182,6 +187,10 @@ impl Config {
                             options.listen = value.parse().map_err(|_| "invalid listen address")?
                         }
                         "--remote" => options.remote = value,
+                        "--history-seconds" => {
+                            options.history_seconds =
+                                value.parse().map_err(|_| "invalid history seconds")?
+                        }
                         "--token-file" => options.token_file = Some(value.into()),
                         "--origin" => options.origin = Some(value),
                         "--assets" => options.assets = Some(value.into()),

@@ -10,6 +10,7 @@ pub enum VideoPixelFormat {
 
 #[derive(Debug)]
 pub struct SampleBytes {
+    pub(super) acquired_history: bool,
     pub(super) backfill: Vec<u8>,
     bytes: Vec<u8>,
 }
@@ -19,6 +20,7 @@ impl SampleBytes {
         Self {
             bytes,
             backfill: vec![],
+            acquired_history: false,
         }
     }
 }

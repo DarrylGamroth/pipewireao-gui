@@ -271,8 +271,12 @@ impl NativeAdapter {
             {
                 self.last_ndarray_revision
                     .insert(source, frame.sample_revision);
-                let frame = ndarray_snapshot(source, frame);
-                projected.insert(frame.sample_revision, frame.clone());
+                let prefix = samples.ndarray_history.remove(&node.id);
+                let share = prefix.is_none();
+                let frame = raw_snapshot(source, frame, prefix);
+                if share {
+                    projected.insert(frame.sample_revision, frame.clone());
+                }
                 events.push(AdapterEvent::Sample {
                     generation,
                     sample: SampleSnapshot::NdArray(frame),
@@ -722,6 +726,23 @@ fn native_node_id(
         })
         .then_some(node_id)
         .ok_or_else(|| "source is no longer available".to_owned())
+}
+
+pub fn raw_snapshot(
+    source: NodeIdentity,
+    frame: pipewire_worker::NdArrayFrameSnapshot,
+    history: Option<Arc<Vec<u8>>>,
+) -> NdArrayFrameSnapshot {
+    let mut projected = ndarray_snapshot(source, frame);
+    if let Some(history) = history {
+        // A rejected prefix must never suppress the current measurement.
+        let _ = pipewireao_gui::client::ObservationHistory::attach_history(
+            &mut projected,
+            Arc::unwrap_or_clone(history),
+            true,
+        );
+    }
+    projected
 }
 
 pub fn ndarray_snapshot(

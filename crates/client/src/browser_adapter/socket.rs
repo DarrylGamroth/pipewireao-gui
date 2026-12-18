@@ -217,6 +217,12 @@ impl Subscription {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    Acquired,
+    Legacy,
+}
+
 struct Stream {
     socket: Socket,
     source: NodeIdentity,
@@ -227,7 +233,7 @@ struct Stream {
     subscription: Subscription,
     rate_request: Option<PendingReply>,
     assembler: Assembler,
-    history: bool,
+    history: Option<Replay>,
     prefix: Option<(u64, Vec<u8>)>,
     retry_delay: std::time::Duration,
 }
@@ -1012,7 +1018,8 @@ impl BrowserAdapter {
             },
             rate_request: None,
             assembler: Assembler::for_profile(self.full_profile),
-            history: kind == ObservationKind::NdArray && selection.is_raw() && port.is_none(),
+            history: (kind == ObservationKind::NdArray && selection.is_raw() && port.is_none())
+                .then_some(Replay::Acquired),
             prefix: None,
             retry_delay,
         });
@@ -1124,7 +1131,8 @@ impl BrowserAdapter {
                     stream.rate_request = None;
                 }
                 Kind::History => {
-                    if !stream.history || !matches!(stream.subscription, Subscription::Acknowledged)
+                    if stream.history.is_none()
+                        || !matches!(stream.subscription, Subscription::Acknowledged)
                     {
                         return Err("Unrequested history".into());
                     }
@@ -1170,7 +1178,11 @@ impl BrowserAdapter {
                             let SampleSnapshot::NdArray(f) = &mut sample else {
                                 return Err("Invalid history source".into());
                             };
-                            ObservationHistory::attach(f, prefix)?;
+                            ObservationHistory::attach_history(
+                                f,
+                                prefix,
+                                stream.history == Some(Replay::Acquired),
+                            )?;
                         }
                         let fresh = match &sample {
                             SampleSnapshot::NdArray(frame) => self.freshness.accept(
@@ -1232,12 +1244,13 @@ impl BrowserAdapter {
                 Kind::Error => {
                     let error = error_text(&bridge_pod::decode(payload)?)?;
                     // Legacy v5 bridges reject the optional trailing flag before admission.
-                    if stream.history
+                    if stream.history.is_some()
                         && error == "Invalid ndarray selection"
                         && let Subscription::AwaitingReply(reply) = stream.subscription
                         && reply.request == header.request_id
                     {
-                        stream.history = false;
+                        stream.history =
+                            (stream.history == Some(Replay::Acquired)).then_some(Replay::Legacy);
                         stream.subscription = Subscription::AwaitingRegistry {
                             deadline: reply.deadline,
                         };
@@ -1288,8 +1301,11 @@ impl BrowserAdapter {
                     serde_json::to_string(&stream.selection).map_err(|error| error.to_string())?,
                 ));
             }
-            if stream.history {
-                fields.push(Value::Bool(true));
+            if let Some(replay) = stream.history {
+                fields.push(match replay {
+                    Replay::Acquired => Value::Int(2),
+                    Replay::Legacy => Value::Bool(true),
+                });
             }
             let request = stream
                 .socket
