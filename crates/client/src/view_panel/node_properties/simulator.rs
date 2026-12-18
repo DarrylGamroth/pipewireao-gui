@@ -218,8 +218,9 @@ impl NodePropertiesPanel {
             ("backend", "Backend"),
             ("device", "Device"),
         ] {
-            if let Some(text) = get(&format!("{MODEL}{name}")) {
-                rows.push((title, text));
+            let key = format!("{MODEL}{name}");
+            if let Some(text) = get(&key) {
+                rows.push((title, crate::property_display::value(&key, text)));
             }
         }
         let fields = |properties: &[crate::operator_view::NodePropertySpec]| {
@@ -240,14 +241,10 @@ impl NodePropertiesPanel {
                     )
                 })
                 .map(|p| {
-                    let text = get(&p.name).map_or_else(
-                        || "Unavailable".into(),
-                        |v| match &p.units {
-                            Some(unit) => format!("{v} {}", crate::units::compact_units(unit)),
-                            None => v,
-                        },
-                    );
-                    (p.title.clone(), text)
+                    (
+                        crate::property_display::title(p).to_owned(),
+                        crate::property_display::readout(p, get(&p.name)),
+                    )
                 })
                 .collect()
         };

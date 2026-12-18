@@ -332,7 +332,7 @@ fn show_entry(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
                 let (value, changed) = show_value(ui, property, options.direct_engineering_access);
-                let state = (property_state(property) != "observed")
+                let state = (property_state(property) != "Observed")
                     .then(|| ui.weak(property_state(property)));
                 (value, state, changed)
             },
@@ -429,9 +429,9 @@ fn show_value(
 
     if !property.info.writable && matches!(property.info.shape, PropertyShape::Boolean { .. }) {
         let value = match &property.observed {
-            ObservedPropertyValue::Value(PropertyValue::Boolean(true)) => "True",
-            ObservedPropertyValue::Value(PropertyValue::Boolean(false)) => "False",
-            ObservedPropertyValue::Value(_) => "type mismatch",
+            ObservedPropertyValue::Value(PropertyValue::Boolean(true)) => "Yes",
+            ObservedPropertyValue::Value(PropertyValue::Boolean(false)) => "No",
+            ObservedPropertyValue::Value(_) => "Type mismatch",
             ObservedPropertyValue::Unknown | ObservedPropertyValue::Unavailable => "—",
         };
         return (ui.label(value), None);
@@ -514,7 +514,7 @@ fn edit_value(
                 .iter()
                 .find(|choice| choice.value == *value)
                 .map(|choice| choice.label.as_str())
-                .unwrap_or("unknown");
+                .unwrap_or("Unknown");
             let mut response = egui::ComboBox::from_id_salt(&info.name)
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
@@ -531,7 +531,7 @@ fn edit_value(
         (PropertyShape::String { .. }, PropertyValue::String(value)) => {
             ui.text_edit_singleline(value)
         }
-        _ => ui.colored_label(ui.visuals().error_fg_color, "type mismatch"),
+        _ => ui.colored_label(ui.visuals().error_fg_color, "Type mismatch"),
     }
 }
 
@@ -545,37 +545,37 @@ fn command_value(shape: &PropertyShape) -> PropertyValue {
 fn property_state(property: &PropertySnapshot) -> &'static str {
     if let Some(request) = &property.in_flight {
         return match &request.stage {
-            RequestStage::Requested => "requested",
-            RequestStage::Submitted | RequestStage::AwaitingReceipt => "submitted",
+            RequestStage::Requested => "Requested",
+            RequestStage::Submitted | RequestStage::AwaitingReceipt => "Submitted",
             RequestStage::ObservedAfterSubmission { .. }
             | RequestStage::Rejected { .. }
-            | RequestStage::Indeterminate { .. } => "in-flight",
+            | RequestStage::Indeterminate { .. } => "In flight",
         };
     }
     if let Some(result) = &property.last_result {
         return match &result.stage {
             RequestStage::ObservedAfterSubmission {
                 matches_requested: true,
-            } => "observed after submission",
+            } => "Observed after submission",
             RequestStage::ObservedAfterSubmission {
                 matches_requested: false,
-            } => "observed adjusted value",
-            RequestStage::Rejected { .. } => "rejected",
-            RequestStage::Indeterminate { .. } => "indeterminate",
-            RequestStage::Requested => "requested",
-            RequestStage::Submitted | RequestStage::AwaitingReceipt => "submitted",
+            } => "Observed adjusted value",
+            RequestStage::Rejected { .. } => "Rejected",
+            RequestStage::Indeterminate { .. } => "Indeterminate",
+            RequestStage::Requested => "Requested",
+            RequestStage::Submitted | RequestStage::AwaitingReceipt => "Submitted",
         };
     }
     if let Some(draft) = &property.draft {
         return match draft.submission_state {
-            DraftSubmissionState::ReadyToSubmit => "draft",
-            DraftSubmissionState::NeedsValidation => "draft (needs validation)",
+            DraftSubmissionState::ReadyToSubmit => "Draft",
+            DraftSubmissionState::NeedsValidation => "Draft (needs validation)",
         };
     }
     match property.observed {
-        ObservedPropertyValue::Value(_) => "observed",
-        ObservedPropertyValue::Unavailable => "unavailable",
-        ObservedPropertyValue::Unknown => "unknown",
+        ObservedPropertyValue::Value(_) => "Observed",
+        ObservedPropertyValue::Unavailable => "Unavailable",
+        ObservedPropertyValue::Unknown => "Unknown",
     }
 }
 

@@ -529,8 +529,8 @@ fn terminal_draws_command_order_units_and_measurements() {
         (column, value.split_whitespace().next().unwrap())
     };
     let (value_column, _) = field("Actuator");
-    assert_eq!(field("column"), (value_column, "2"));
-    assert_eq!(field("row"), (value_column, "2"));
+    assert_eq!(field("Column"), (value_column, "2"));
+    assert_eq!(field("Row"), (value_column, "2"));
     assert_eq!(field("Value"), (value_column, "-2.00000"));
     assert_eq!(field("Units"), (value_column, "µm"));
     let (measurements_column, rms) = field("RMS");

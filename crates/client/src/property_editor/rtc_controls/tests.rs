@@ -927,7 +927,7 @@ fn graph_settings_routes_declared_graphs_through_matching_rtc_and_preserves_nati
         let mut fixture = GraphFixture::new(managed);
         let output = fixture.open_controls(matches, engineering);
         let position = if managed && !matches {
-            text_position(&output, "False")
+            text_position(&output, "No")
         } else {
             checkbox_position(&output, "Enabled")
         };

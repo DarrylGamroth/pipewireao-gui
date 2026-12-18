@@ -265,14 +265,14 @@ fn session_activity_keeps_rejections_and_unknown_outcomes_explicit() {
                     message: "busy".into(),
                 },
             },
-            "Stop · rejected",
+            "Stop · Rejected by owner",
         ),
         (
             RtcLastOutcome::Unknown {
                 request: request.clone(),
                 detail: "lost reply".into(),
             },
-            "Stop · unknown outcome · not retried",
+            "Stop · Unknown outcome · not retried",
         ),
     ] {
         let mut snapshot = observed();
@@ -1173,7 +1173,7 @@ fn loop_activity_is_scoped_to_exact_current_binding_without_resurfacing_old_erro
         },
     });
     let output = render(&mut panel, &snapshot);
-    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("rejected") || text.galley.text().contains("Update ·"))), "new acceptance retires the old error");
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().to_lowercase().contains("rejected") || text.galley.text().contains("Update ·"))), "new acceptance retires the old error");
     snapshot.history.push(RtcLastOutcome::Unknown {
         request: request.clone(),
         detail: "reply lost".into(),
@@ -1190,7 +1190,7 @@ fn loop_activity_is_scoped_to_exact_current_binding_without_resurfacing_old_erro
         "same graph is not a loop match"
     );
     let output = render(&mut panel, &snapshot);
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("unrelated:gain") && text.galley.text().contains("in flight"))));
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("unrelated:gain") && text.galley.text().contains("In flight"))));
     for change in 0..3 {
         let mut stale = request.clone();
         match change {

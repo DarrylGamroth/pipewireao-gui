@@ -2681,7 +2681,7 @@ fn failed_verification_is_retained_without_displacing_the_active_session() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(output.contains("observed"));
+    assert!(output.contains("Observed"));
     app.key(KeyCode::Esc);
     assert!(app.page == Page::Sessions);
 }

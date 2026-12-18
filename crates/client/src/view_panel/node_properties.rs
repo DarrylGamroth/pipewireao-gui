@@ -2,7 +2,6 @@
 
 pub(super) mod simulator;
 
-use crate::settings_search::Section;
 use crate::{
     client::{
         ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot,
@@ -10,6 +9,7 @@ use crate::{
     },
     operator_view::{NodePropertiesView, NodePropertySpec, SourceBinding},
 };
+use crate::{property_display, settings_search::Section};
 
 use super::{
     header::PanelDetails,
@@ -130,7 +130,7 @@ impl NodePropertiesPanel {
                                                 && view.settings_properties.iter().any(|property| {
                                                     crate::settings_search::matches(
                                                         query,
-                                                        &property.title,
+                                                        property_display::title(property),
                                                     ) || crate::settings_search::matches(
                                                         query,
                                                         &property.name,
@@ -205,21 +205,15 @@ fn show_properties(
     }
     show_settings_grid(ui, grid_id, |ui| {
         for field in properties {
+            let title = property_display::title(field);
             let title = if field.name.starts_with(SNAPSHOT_PREFIX) {
-                format!("Last acknowledged snapshot · {}", field.title)
+                format!("Last acknowledged snapshot · {title}")
             } else {
-                field.title.clone()
+                title.to_owned()
             };
             ui.label(title).on_hover_text(&field.name);
             let value = node.and_then(|node| property_value(snapshot, node, &field.name));
-            let text = match (&value, &field.units) {
-                (Some(value), Some(units)) => {
-                    format!("{value} {}", crate::units::compact_units(units))
-                }
-                (Some(value), None) => value.clone(),
-                (None, _) => "Unavailable".into(),
-            };
-            settings_value(ui, &text);
+            settings_value(ui, &property_display::readout(field, value));
             ui.end_row();
         }
     });

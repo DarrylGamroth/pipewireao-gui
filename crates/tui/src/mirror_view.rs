@@ -15,6 +15,17 @@ use crate::{
 const CLIPPED: [u8; 3] = [255, 0, 255];
 const SELECTED: [u8; 3] = [255, 255, 0];
 
+// Preserve case-sensitive symbols and instrument-specific axis names.
+fn axis_title(label: &str) -> &str {
+    match label {
+        "source column" => "Source column",
+        "source row" => "Source row",
+        "column" => "Column",
+        "row" => "Row",
+        _ => label,
+    }
+}
+
 pub fn draw_panel(
     frame: &mut Frame<'_>,
     panel: Rect,
@@ -77,8 +88,8 @@ pub fn draw_panel(
                 format!("{} unavailable", actuator + 1)
             },
         ),
-        (horizontal, column),
-        (vertical, row),
+        (axis_title(horizontal), column),
+        (axis_title(vertical), row),
         ("Value", value),
         ("Units", unit.label().to_owned()),
     ];
@@ -447,6 +458,20 @@ fn role_color(role: ActuatorCorrectionRole) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axis_titles_preserve_instrument_symbols() {
+        for (key, expected) in [
+            ("source column", "Source column"),
+            ("source row", "Source row"),
+            ("column", "Column"),
+            ("row", "Row"),
+            ("x", "x"),
+            ("DM Y", "DM Y"),
+        ] {
+            assert_eq!(axis_title(key), expected);
+        }
+    }
 
     #[test]
     fn clipping_stays_visible_in_both_maps_and_on_the_selected_actuator() {

@@ -402,6 +402,7 @@ fn show_info_properties(ui: &mut egui::Ui, node: &NodeSnapshot, filter: &mut Str
     let properties = node
         .info_properties
         .iter()
+        .map(|(key, value)| (key, crate::property_display::digest(key, value)))
         .filter(|(key, value)| property_filter_matches(filter, key, value))
         .collect::<Vec<_>>();
     if properties.is_empty() {
@@ -416,7 +417,7 @@ fn show_info_properties(ui: &mut egui::Ui, node: &NodeSnapshot, filter: &mut Str
             show_settings_grid(ui, "pipewire-node-info-properties-grid", |ui| {
                 for (key, value) in properties {
                     settings_value(ui, key);
-                    settings_value(ui, value);
+                    settings_value(ui, &value);
                     ui.end_row();
                 }
             });
@@ -477,7 +478,7 @@ fn show_node_details(ui: &mut egui::Ui, node: &NodeSnapshot) {
         settings_value(ui, text_or_dash(&node.link_group));
         ui.end_row();
         settings_value(ui, "Advertised controls");
-        settings_value(ui, if node.has_controls { "yes" } else { "no" });
+        settings_value(ui, if node.has_controls { "Yes" } else { "No" });
         ui.end_row();
     });
 }
@@ -503,7 +504,7 @@ fn show_ports(
             .show(ui, |ui| {
                 for port in ports {
                     ui.monospace(port.id.to_string());
-                    ui.label(format!("{:?}", port.direction).to_lowercase());
+                    ui.label(format!("{:?}", port.direction));
                     if ui.link(&port.name).clicked() {
                         selected = Selection::port(snapshot, port.id);
                     }
@@ -1050,6 +1051,26 @@ mod tests {
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_position(shape, label)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn inspector_finds_the_displayed_digest_without_changing_node_info() {
+        let mut node = node(1, 10, "controller");
+        let key = crate::operator_view::instrument::INSTRUMENT_SHA256_PROPERTY;
+        let raw = "AB".repeat(32);
+        std::sync::Arc::make_mut(&mut node.info_properties).insert(key.into(), raw.clone());
+        let expected = format!("sha256:{}", raw.to_ascii_lowercase());
+        let mut filter = expected.clone();
+        let output = egui::Context::default().run_test_ui(egui::RawInput::default(), |ui| {
+            show_info_properties(ui, &node, &mut filter);
+        });
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, key).is_some())
+        );
+        assert_eq!(node.info_properties[key], raw);
     }
 
     #[test]

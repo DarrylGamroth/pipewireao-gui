@@ -772,7 +772,7 @@ impl ArrayDisplay {
             ("Brightness / contrast", "Drag colour bar"),
             ("Reset levels", "Double-click colour bar"),
             ("Range", "Settings → Colour scale → Range"),
-            ("Panel Settings", "Right-click"),
+            ("Panel settings", "Right-click"),
         ];
         if self.query_enabled {
             rows.push(("Query region", "Left-drag"));

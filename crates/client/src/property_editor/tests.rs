@@ -393,9 +393,9 @@ fn continuous_typing_retains_pending_value() {
         assert_eq!(
             property_state(&pending.properties[0]),
             if stage == RequestStage::Requested {
-                "requested"
+                "Requested"
             } else {
-                "submitted"
+                "Submitted"
             }
         );
     }
@@ -460,7 +460,7 @@ fn editable_value_precedence_preserves_observation_and_request_state() {
     let (output, intents) = frame(&context, &controls, true, vec![]);
     text_position(&output, "queued");
     assert!(intents.is_empty());
-    assert_eq!(property_state(&controls.properties[0]), "submitted");
+    assert_eq!(property_state(&controls.properties[0]), "Submitted");
 
     controls.properties[0].draft = None;
     let (output, _) = frame(&context, &controls, true, vec![]);
@@ -471,19 +471,19 @@ fn editable_value_precedence_preserves_observation_and_request_state() {
             RequestStage::Rejected {
                 reason: "owner rejected".into(),
             },
-            "rejected",
+            "Rejected",
         ),
         (
             RequestStage::Indeterminate {
                 reason: "disconnected".into(),
             },
-            "indeterminate",
+            "Indeterminate",
         ),
         (
             RequestStage::ObservedAfterSubmission {
                 matches_requested: false,
             },
-            "observed adjusted value",
+            "Observed adjusted value",
         ),
     ] {
         completed.stage = stage;
@@ -555,13 +555,13 @@ fn request_failure_renders_queued_edit_without_changing_observation() {
                 property.draft.as_ref().unwrap().submission_state,
                 DraftSubmissionState::NeedsValidation
             );
-            assert_eq!(property_state(property), "indeterminate");
+            assert_eq!(property_state(property), "Indeterminate");
         } else {
             assert!(
                 matches!(&follow_up[..], [AdapterRequest::SetProperty { value: PropertyValue::String(value), .. }] if value == "abc")
             );
             assert!(property.draft.is_none());
-            assert_eq!(property_state(property), "requested");
+            assert_eq!(property_state(property), "Requested");
         }
         let (output, intents) = frame(&context, pending, true, vec![]);
         text_position(&output, "abc");
@@ -604,7 +604,7 @@ fn momentary_command_reports_the_submission_boundary() {
     let request = request(&controls, PropertyValue::Boolean(true));
     controls.properties[0].info.role = PropertyRole::MomentaryCommand;
     controls.properties[0].last_result = Some(request);
-    assert_eq!(property_state(&controls.properties[0]), "submitted");
+    assert_eq!(property_state(&controls.properties[0]), "Submitted");
 }
 
 #[test]
@@ -971,11 +971,11 @@ fn read_only_boolean_status_uses_observed_text_and_never_submits() {
     for (observed, expected) in [
         (
             ObservedPropertyValue::Value(PropertyValue::Boolean(true)),
-            "True",
+            "Yes",
         ),
         (
             ObservedPropertyValue::Value(PropertyValue::Boolean(false)),
-            "False",
+            "No",
         ),
         (ObservedPropertyValue::Unknown, "—"),
         (ObservedPropertyValue::Unavailable, "—"),

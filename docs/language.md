@@ -7,10 +7,26 @@ This vocabulary does not select an AO observation or remote control protocol.
 Generic settings use each publisher's display name, description and groups to
 distinguish command limits, clipping feedback and supervision. The GUI preserves
 the advertised property keys and permissions. Read-only Boolean properties show
-their observed True/False value as text with read-only hover help; they do not
-appear as checkboxes. Unknown or unavailable values show a dash with the
-observation state.
+**Yes** or **No** with read-only hover help. Unknown or unavailable values
+show a dash with the observation state.
 Writable Boolean properties retain the existing engineering-access checkbox.
+
+## Operator text
+
+Use sentence case for headings, field names and categorical values in the
+desktop GUI, browser and TUI. Keep acronyms such as RTC, CPU, CUDA and RMS
+uppercase. Preserve scientific symbols, units, instrument names, profile IDs
+and operator-defined titles. Show the same outcome in session activity and
+request history. A request can fail before submission, be rejected by the
+owner, or fail after acceptance. Report each outcome separately.
+
+Use **Configuration**, **Calibration** and **Contract** for the standard digest
+rows. Show SHA-256 values as `sha256:` followed by all 64 lowercase hex digits.
+Keep the algorithm with the value so it survives copying. Wrap long terminal
+values and keep the complete value available through **Copy value** in the GUI.
+Preserve named identities, invalid input, raw property keys and identifiers
+that embed a digest in a larger string. Apply formatting only when displaying
+properties. Use the original values for verification, configuration and export.
 
 ## Identifier preflight
 

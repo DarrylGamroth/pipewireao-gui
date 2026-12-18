@@ -294,7 +294,7 @@ fn connection_status_uses_owner_evidence_independently_of_pipewire() {
             )),
         },
     });
-    assert_connection_status(&app, &context, "RUNNING", "Disconnected");
+    assert_connection_status(&app, &context, "Running", "Disconnected");
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
     app.rtc_model.apply(RtcEvent::Unknown {
         generation,
@@ -345,7 +345,7 @@ fn selected_endpoint_does_not_claim_a_live_rtc_connection() {
                 .shapes
                 .iter()
                 .any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
-                if matches!(text.galley.text(), "READY" | "RUNNING")))
+                if matches!(text.galley.text(), "Ready" | "Running")))
         );
         let groups = app.navigation_groups();
         let rtc = groups.iter().find(|group| group.id == "rtc").unwrap();

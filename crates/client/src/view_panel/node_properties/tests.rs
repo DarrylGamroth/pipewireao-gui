@@ -239,7 +239,7 @@ fn node_properties_projects_owned_observed_values_without_any_intents() {
         let text = rendered(&mut panel, model.snapshot(), content);
         if content != PanelContent::Settings {
             assert!(text.iter().any(|text| text == "AdaptiveOpticsSim"));
-            assert!(text.iter().any(|text| text == "true"));
+            assert!(text.iter().any(|text| text == "Yes"));
             assert!(text.iter().any(|text| text == "Unavailable"));
             assert!(
                 text.iter()
@@ -477,7 +477,7 @@ fn node_properties_settings_fields_render_only_beside_status_and_keep_identity_d
             content != PanelContent::Display
         );
         assert_eq!(
-            text.iter().any(|value| value == "true"),
+            text.iter().any(|value| value == "Yes"),
             content != PanelContent::Settings
         );
         assert_eq!(
@@ -494,8 +494,10 @@ fn simulator() -> ViewPanel {
         "  properties: [",
         r#"  simulator_settings: true
   settings_properties:
-  - { name: "aos.simulation.configuration-sha256", title: "Configuration" }
+  - { name: "aos.simulation.configuration-sha256", title: "Config SHA-256" }
+  - { name: "aos.simulation.calibration-identity", title: "Calibration" }
   properties: [
+  { name: "pipewireao.source-snapshot.completed", title: "Acquisition completed" },
   { name: "pipewireao.source-snapshot.generation", title: "Generation" },
   { name: "pipewireao.source-snapshot.sequence", title: "Sequence" },"#,
     );
@@ -533,6 +535,44 @@ fn simulator_source() -> NodeSnapshot {
 }
 
 #[test]
+fn simulator_summary_and_settings_show_the_same_complete_digests() {
+    let mut panel = simulator();
+    let mut model = ClientModel::default();
+    let mut source = simulator_source();
+    let info = Arc::make_mut(&mut source.info_properties);
+    let key = "aos.simulation.configuration-sha256";
+    let raw = "AB".repeat(32);
+    let configuration = format!("sha256:{}", raw.to_lowercase());
+    let calibration = format!("sha256:{}", "01".repeat(32));
+    info.insert(key.into(), raw.clone());
+    info.insert(
+        "aos.simulation.calibration-identity".into(),
+        calibration.clone(),
+    );
+    graph(&mut model, 1, 1, vec![source]);
+    panel.update(model.snapshot());
+    let summary = panel.simulator_summary(model.snapshot()).unwrap();
+    assert_eq!(
+        summary.configuration,
+        [
+            ("Configuration".into(), configuration.clone()),
+            ("Calibration".into(), calibration.clone()),
+        ]
+    );
+    assert!(
+        summary
+            .details
+            .contains(&("Acquisition completed".into(), "No".into()))
+    );
+    let text = rendered(&mut panel, model.snapshot(), PanelContent::Settings);
+    for expected in ["Configuration", "Calibration", &configuration, &calibration] {
+        assert!(text.iter().any(|line| line == expected), "{text:?}");
+    }
+    assert!(!text.iter().any(|line| line == "Config SHA-256"));
+    assert_eq!(model.snapshot().nodes[0].info_properties[key], raw);
+}
+
+#[test]
 fn simulator_projects_a_single_read_only_snapshot_and_scales_model_time() {
     let mut panel = simulator();
     assert!(panel.is_simulator());
@@ -556,7 +596,7 @@ fn simulator_projects_a_single_read_only_snapshot_and_scales_model_time() {
             ("Model rate", "2 kHz".into()),
             ("Model period", "500 µs".into()),
             ("Exposure", "250 µs".into()),
-            ("Backend", "cpu".into())
+            ("Backend", "CPU".into())
         ]
     );
     let text = rendered(&mut panel, model.snapshot(), PanelContent::Display);

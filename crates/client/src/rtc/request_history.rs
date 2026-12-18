@@ -74,11 +74,11 @@ pub fn request(outcome: &RtcLastOutcome) -> &RtcRequest {
 pub fn outcome_label(outcome: &RtcLastOutcome) -> &'static str {
     match outcome {
         RtcLastOutcome::Accepted { outcome, .. } => match outcome {
-            RtcOutcome::Observed => "observed",
-            RtcOutcome::Requested => "requested",
-            RtcOutcome::Completed => "completed",
-            RtcOutcome::Submitted => "submitted",
-            RtcOutcome::Active => "active",
+            RtcOutcome::Observed => "Observed",
+            RtcOutcome::Requested => "Requested",
+            RtcOutcome::Completed => "Completed",
+            RtcOutcome::Submitted => "Submitted",
+            RtcOutcome::Active => "Active",
         },
         RtcLastOutcome::Rejected {
             accepted,

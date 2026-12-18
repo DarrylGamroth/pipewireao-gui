@@ -140,7 +140,7 @@ fn history_table_retains_complete_transaction_and_unknown_session_details_at_bot
                 1
             );
             assert!(texts.iter().any(|text| text.galley.text() == "processing"));
-            assert!(texts.iter().any(|text| text.galley.text() == "requested"));
+            assert!(texts.iter().any(|text| text.galley.text() == "Requested"));
             assert!(
                 texts
                     .iter()

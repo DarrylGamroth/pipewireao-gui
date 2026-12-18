@@ -548,6 +548,23 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn narrow_simulator_rows_wrap_the_complete_digest() {
+        let digest = format!("sha256:{}", "ab01".repeat(16));
+        for title in ["Configuration", "Calibration"] {
+            let row = setting_text(title.into(), digest.clone(), 32, false);
+            assert_eq!(row.lines[0].to_string(), title);
+            assert!(row.lines.iter().all(|line| line.width() <= 32));
+            assert_eq!(
+                row.lines[1..]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<String>(),
+                digest
+            );
+        }
+    }
+
+    #[test]
     fn long_modal_basis_titles_keep_the_unit_visible_in_a_narrow_tree() {
         let mut terminal = Terminal::new(TestBackend::new(36, 10)).unwrap();
         let mut settings = Settings::<_, _, ()>::default();

@@ -1,8 +1,8 @@
 use crate::{
     client::{ClientSnapshot, ConnectionStatus},
     rtc::{
-        RtcCommand, RtcLastOutcome, RtcOutcome, RtcRequest, RtcResult, RtcSelectedSession,
-        RtcSnapshot, RtcState,
+        RtcCommand, RtcLastOutcome, RtcRequest, RtcResult, RtcSelectedSession, RtcSnapshot,
+        RtcState, request_history,
     },
 };
 
@@ -88,7 +88,7 @@ pub(super) fn show_activity(
         && request.command.is_mutation()
         && include(request)
     {
-        ui.label(format!("{} · in flight", command_label(&request.command)))
+        ui.label(format!("{} · In flight", command_label(&request.command)))
             .on_hover_text(format!("Request {}", request.id));
     }
     if let Some(last) = snapshot.history.iter().rev().find(|last| match last {
@@ -199,11 +199,8 @@ impl egui_table::TableDelegate for StatusTable {
 }
 
 fn show_outcome(ui: &mut egui::Ui, snapshot: &RtcSnapshot, last: &RtcLastOutcome) {
-    let issued = match last {
-        RtcLastOutcome::Accepted { request, .. }
-        | RtcLastOutcome::Rejected { request, .. }
-        | RtcLastOutcome::Unknown { request, .. } => request,
-    };
+    let issued = request_history::request(last);
+    let outcome = request_history::outcome_label(last);
     let session_mismatch = match (&issued.session_id, &snapshot.session_id) {
         (Some(issued), Some(current)) => issued != current,
         _ => false,
@@ -211,73 +208,41 @@ fn show_outcome(ui: &mut egui::Ui, snapshot: &RtcSnapshot, last: &RtcLastOutcome
     if session_mismatch || issued.generation != snapshot.generation {
         ui.weak("Retained from earlier session or connection");
     }
+    let command = command_label(&issued.command);
     match last {
-        RtcLastOutcome::Accepted {
-            request, outcome, ..
-        } => {
-            let command = match &request.command {
-                RtcCommand::PropertiesSet { .. } | RtcCommand::Parameter { .. } => "Update".into(),
-                RtcCommand::StartGroup { .. } => "Start group".into(),
-                RtcCommand::StopGroup { .. } => "Stop group".into(),
-                command => command_label(command),
+        RtcLastOutcome::Accepted { .. } => {
+            let short = match &issued.command {
+                RtcCommand::PropertiesSet { .. } | RtcCommand::Parameter { .. } => "Update",
+                RtcCommand::StartGroup { .. } => "Start group",
+                RtcCommand::StopGroup { .. } => "Stop group",
+                _ => &command,
             };
-            ui.label(format!("{} · {}", command, outcome_label(*outcome)))
+            ui.label(format!("{short} · {outcome}"))
                 .on_hover_text(format!(
-                    "{} · {}\nReported by the owner; requested or submitted does not establish active adoption.",
-                    command_label(&request.command), outcome_label(*outcome),
+                    "{command} · {outcome}\nReported by the owner. Requested or submitted does not establish active adoption."
                 ));
         }
-        RtcLastOutcome::Rejected {
-            accepted,
-            request,
-            rejection,
-        } => {
+        RtcLastOutcome::Rejected { rejection, .. } => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!(
-                    "{} · {}",
-                    command_label(&request.command),
-                    if rejection.before_send() {
-                        "not submitted"
-                    } else if *accepted {
-                        "accepted operation failed"
-                    } else {
-                        "rejected"
-                    }
-                ),
+                format!("{command} · {outcome}"),
             )
             .on_hover_text(format!("{}: {}", rejection.field, rejection.message));
         }
-        RtcLastOutcome::Unknown { request, detail } => {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!(
-                    "{} · unknown outcome · not retried",
-                    command_label(&request.command)
-                ),
-            )
-            .on_hover_text(detail);
+        RtcLastOutcome::Unknown { detail, .. } => {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("{command} · {outcome}"))
+                .on_hover_text(detail);
         }
     }
 }
 
 fn state_label(state: RtcState) -> &'static str {
     match state {
-        RtcState::Offline => "OFFLINE",
-        RtcState::Configuring => "CONFIGURING",
-        RtcState::Ready => "READY",
-        RtcState::Running => "RUNNING",
-        RtcState::Fault => "FAULT",
-    }
-}
-
-fn outcome_label(outcome: RtcOutcome) -> &'static str {
-    match outcome {
-        RtcOutcome::Observed => "observed",
-        RtcOutcome::Requested => "requested",
-        RtcOutcome::Completed => "completed",
-        RtcOutcome::Submitted => "submitted",
-        RtcOutcome::Active => "active",
+        RtcState::Offline => "Offline",
+        RtcState::Configuring => "Configuring",
+        RtcState::Ready => "Ready",
+        RtcState::Running => "Running",
+        RtcState::Fault => "Fault",
     }
 }
 

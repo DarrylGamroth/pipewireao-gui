@@ -1352,7 +1352,7 @@ impl ViewPanel {
                     panel_id,
                     |area, ui| match area {
                         layout::PanelArea::Display => {
-                            ui.label(format!("configured component: {}", view.component));
+                            ui.label(format!("Configured component · {}", view.component));
                             ui.label(
                                 "Component status projection is unimplemented. PipeWire object and stream state are not runner lifecycle state.",
                             );
