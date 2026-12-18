@@ -143,10 +143,12 @@ fn observed_stage(
     stage: &str,
     rtc: &crate::rtc::RtcSnapshot,
 ) -> std::collections::BTreeMap<String, String> {
-    use crate::client::ObservedPropertyValue;
+    use crate::client::{ObservedPropertyValue, PropertyValue};
+    use crate::rtc::RtcScalar;
     let prefix = format!("{stage}:");
     let mut values = std::collections::BTreeMap::new();
-    if let Some(properties) = rtc.properties.get(&node.name) {
+    let readback = rtc.properties.get(&node.name);
+    if let Some(properties) = readback {
         for (key, value) in properties {
             if let Some(name) = key.strip_prefix(&prefix) {
                 values.insert(name.to_owned(), value.value_text());
@@ -157,6 +159,17 @@ fn observed_stage(
         for (key, value) in params.iter() {
             if let Some(name) = key.strip_prefix(&prefix) {
                 let text = match value {
+                    // Props widens both SPA Float and Double to f64. Use the RTC
+                    // type for formatting only, keeping the latest PipeWire value.
+                    ObservedPropertyValue::Value(PropertyValue::Float(v))
+                        if matches!(
+                            readback.and_then(|p| p.get(key)),
+                            Some(RtcScalar::Float(_))
+                        ) && v.is_finite()
+                            && f64::from(*v as f32) == *v =>
+                    {
+                        Some((*v as f32).to_string())
+                    }
                     ObservedPropertyValue::Value(value) => crate::view_panel::scalar_text(value),
                     _ => None,
                 };
@@ -264,4 +277,38 @@ pub(super) fn show_stage(
                 }
             }
         });
+}
+
+#[test]
+fn stage_settings_preserve_float_precision_across_readback_sources() {
+    use crate::client::{ObservedPropertyValue, PropertyValue};
+    use crate::filter_graph::tests::{SAMPLE, fixture};
+    use crate::rtc::RtcScalar;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let (mut snapshot, mut rtc) = fixture(SAMPLE, "compute");
+    let node = &mut snapshot.nodes[1];
+    let double = f64::from(0.99_f32);
+    let values = BTreeMap::from([
+        ("a:gain".into(), RtcScalar::Float(-0.3)),
+        ("a:pole".into(), RtcScalar::Float(0.99)),
+        ("a:anti-windup-gain".into(), RtcScalar::Float(0.99)),
+        ("a:precise".into(), RtcScalar::Double(double)),
+    ]);
+    rtc.properties.insert(node.name.clone(), values);
+    let expected = observed_stage(node, "a", &rtc);
+    assert_eq!(expected["gain"], "-0.3");
+    assert_eq!(expected["pole"], "0.99");
+    assert_eq!(expected["precise"], double.to_string());
+    let observed = |v| ObservedPropertyValue::Value(PropertyValue::Float(v));
+    node.props_params = Some(Arc::new(BTreeMap::from([
+        ("a:gain".into(), observed(f64::from(-0.3_f32))),
+        ("a:pole".into(), observed(double)),
+        ("a:anti-windup-gain".into(), observed(double)),
+        ("a:precise".into(), observed(double)),
+    ])));
+    assert_eq!(observed_stage(node, "a", &rtc), expected);
+    let params = Arc::make_mut(node.props_params.as_mut().unwrap());
+    params.insert("a:gain".into(), observed(f64::from(-0.31_f32)));
+    assert_eq!(observed_stage(node, "a", &rtc)["gain"], "-0.31");
 }
