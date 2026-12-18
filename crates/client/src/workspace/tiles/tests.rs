@@ -551,7 +551,12 @@ fn pre_upgrade_tiles_015_layout_restores_exact_ids_geometry_and_detached_state()
     // Exercise the old-format geometry without adding newly registered panels.
     let choices: Vec<_> = crate::workspace::panel_choices(&specs)
         .into_iter()
-        .filter(|(tab, _)| !matches!(tab, PanelTab::RtcTransaction | PanelTab::EventLog))
+        .filter(|(tab, _)| {
+            !matches!(
+                tab,
+                PanelTab::RtcTransaction | PanelTab::RequestHistory | PanelTab::EventLog
+            )
+        })
         .collect();
     // The second record uses the same pre-upgrade serialization with its existing
     // detached-window fields populated; no new egui_tiles data is generated here.

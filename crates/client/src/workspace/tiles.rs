@@ -241,7 +241,9 @@ impl TileWorkspace {
 
     #[cfg(test)]
     pub(super) fn new(choices: &[(PanelTab, String)], views: &[ViewPanel]) -> Self {
-        Self::with_visibility(choices, views, |tab| *tab != PanelTab::RtcTransaction)
+        Self::with_visibility(choices, views, |tab| {
+            !matches!(tab, PanelTab::RtcTransaction | PanelTab::RequestHistory)
+        })
     }
 
     pub fn with_visibility(

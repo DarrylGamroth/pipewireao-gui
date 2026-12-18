@@ -368,6 +368,7 @@ impl PipeWireAoApp {
     fn panel_status(&self, tab: &PanelTab) -> &'static str {
         match tab {
             PanelTab::EventLog => "Recent GUI events",
+            PanelTab::RequestHistory => "Local RTC requests and outcomes",
             PanelTab::FitsInspection => "Local file",
             PanelTab::Graph if self.panel_preview => "unavailable in preview",
             PanelTab::Graph

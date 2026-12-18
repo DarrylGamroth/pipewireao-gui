@@ -9,6 +9,9 @@ use crate::{
 };
 
 pub enum Button {
+    Connection,
+    Discover,
+    PageSize,
     Attach,
     Reconnect,
     RequestHistory,
@@ -207,8 +210,21 @@ impl MouseTargets {
             }
             match button {
                 Button::Workspace => app.workspace.toggle(),
-                Button::Attach => app.select(),
-                Button::Reconnect => app.reconnect(),
+                Button::Connection => {
+                    app.key(KeyCode::F(4));
+                }
+                Button::Discover => {
+                    app.key(KeyCode::Char('r'));
+                }
+                Button::PageSize => {
+                    app.key(KeyCode::F(5));
+                }
+                Button::Attach => {
+                    app.key(KeyCode::Enter);
+                }
+                Button::Reconnect => {
+                    app.key(KeyCode::Char('C'));
+                }
                 Button::RequestHistory => app.show_page(Page::RequestHistory),
                 Button::Sessions => app.show_page(Page::Sessions),
                 Button::ExportLog => app.begin_log_export(),
@@ -359,6 +375,25 @@ mod tests {
     }
 
     #[test]
+    fn connection_and_page_size_buttons_follow_keyboard_state() {
+        let mut app = App::new(None, None);
+        let mut targets = MouseTargets::default();
+        targets
+            .buttons
+            .push((Rect::new(0, 0, 10, 1), Button::Connection));
+        targets
+            .buttons
+            .push((Rect::new(0, 1, 10, 1), Button::PageSize));
+        let click = MouseEventKind::Down(MouseButton::Left);
+        assert!(targets.handle(&mut app, event(click, 1, 0)));
+        assert!(app.connection_open);
+        assert!(targets.handle(&mut app, event(click, 1, 0)));
+        assert!(!app.connection_open);
+        assert!(targets.handle(&mut app, event(click, 1, 1)));
+        assert_eq!(app.workspace.page_limit, Some(1));
+    }
+
+    #[test]
     fn clicks_use_the_rendered_list_offset_and_respect_edits() {
         let mut app = App::new(None, None);
         app.entries = (0..10)
@@ -369,6 +404,7 @@ mod tests {
             })
             .collect();
         let mut targets = MouseTargets::default();
+        app.key(KeyCode::F(4));
         targets.list(Rect::new(1, 5, 10, 4), List::Sessions, 4, app.entries.len());
         targets
             .buttons
@@ -378,6 +414,7 @@ mod tests {
         assert_eq!(app.session_row, 5);
         assert!(targets.handle(&mut app, event(MouseEventKind::ScrollUp, 2, 6)));
         assert_eq!(app.session_row, 4);
+        app.key(KeyCode::Esc);
 
         app.edit = Some(crate::app::Edit::Input("pending".into()));
         assert!(!targets.handle(&mut app, event(click, 2, 2)));

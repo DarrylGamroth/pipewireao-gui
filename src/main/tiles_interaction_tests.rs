@@ -116,8 +116,15 @@ fn calibrated_tab<'a>(harness: &'a Harness<'_, PipeWireAoApp>) -> egui_kittest::
 }
 
 fn canonical_dock(app: &PipeWireAoApp) -> serde_json::Value {
-    serde_json::to_value(app.tiles_workspace.as_ref().unwrap().capture())
-        .expect("serialize production tiles")
+    let mut dock = serde_json::to_value(app.tiles_workspace.as_ref().unwrap().capture())
+        .expect("serialize production tiles");
+    // egui_tiles stores invisible IDs in a hash set. Only that collection
+    // is unordered. Tab and container child order must still match exactly.
+    dock["tree"]["tiles"]["invisible"]
+        .as_array_mut()
+        .expect("invisible tile IDs")
+        .sort_by_key(serde_json::Value::as_u64);
+    dock
 }
 
 fn drag_pointer(harness: &mut Harness<'_, PipeWireAoApp>, from: egui::Pos2, to: egui::Pos2) {

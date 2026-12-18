@@ -74,7 +74,9 @@ fn panel_grid(area: Rect, app: &App) -> (usize, usize, usize) {
     } else {
         columns * rows
     };
-    let slots = slots.min(capacity);
+    let slots = slots
+        .min(capacity)
+        .min(app.workspace.page_limit.unwrap_or(usize::MAX));
     (slots, columns, rows)
 }
 
@@ -125,6 +127,10 @@ fn footer_rows(app: &App) -> u16 {
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
     app.workspace.resize(frame.area().width);
+    if app.connection_open {
+        draw_connection(frame, app, &mut mouse);
+        return mouse;
+    }
     if let Some(picker) = &mut app.measurements.picker {
         let [choices, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
@@ -155,14 +161,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         .selected
         .as_ref()
         .map_or("No session", |s| s.record.label.as_str());
-    let state = if rtc.fresh_status {
-        rtc.state
-            .map_or("Status unavailable".into(), |state| format!("{state:?}"))
-    } else if rtc.connected {
-        "Status unavailable".into()
-    } else {
-        "Disconnected".into()
-    };
+    let state = rtc.session_status();
     let graph = app.graph.snapshot();
     let counts = match rtc.status {
         Some(RtcResult::Status {
@@ -170,7 +169,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
             owned_links,
             discarded_buffers,
             ..
-        }) => {
+        }) if rtc.connected && rtc.fresh_status => {
             format!(
                 " · {owned_nodes} owned nodes · {owned_links} owned links · {discarded_buffers} discarded"
             )
@@ -364,7 +363,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
                 cell,
                 app.rtc.snapshot_ref(),
                 mouse,
-                style.block("Local request history"),
+                style.block(PanelTab::RequestHistory.title(&[])),
             ),
             Panel::Mirror(index) => {
                 let grid = crate::mirror_view::draw_panel(frame, cell, &app.mirrors, index, style);
@@ -490,8 +489,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         }
         (_, Page::Sessions) => {
             loop_hints = vec![
-                ("↑↓", "Session"),
-                ("Enter", "Attach"),
+                ("F4", "Connection"),
                 ("i", "Request history"),
                 ("s", "Settings"),
             ];
@@ -543,7 +541,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("↑↓", "Actuator"),
             ("s", "Settings"),
             ("v", "Correction roles"),
-            ("c", "Sessions"),
+            ("c", "Session"),
             ("q", "Quit"),
         ],
         (_, Page::Measurements) => &[
@@ -576,7 +574,7 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
         ],
         (_, Page::Graph) => &[
             ("↑↓", "Node"),
-            ("c", "Sessions"),
+            ("c", "Session"),
             ("m", "Mirrors"),
             ("s", "Status"),
             ("d", "Disconnect"),
@@ -662,6 +660,8 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         commands.extend([
             ("Tab / Shift+Tab", "Move focus forward or backward"),
             ("F2", "Focus Workspace or return to the panel"),
+            ("F4", "Connection"),
+            ("F5", "Cycle panels per page"),
             ("h", "Show or hide Workspace"),
         ]);
     }
@@ -767,6 +767,11 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
         return;
     }
     let detector = app.page == Page::Wfs && app.wfs.showing_detector();
+    let available = app.edit.is_none() && !app.editing_settings() && !app.workspace.searching();
+    let page_size = app.workspace.page_limit.map_or_else(
+        || "[Per page: Auto]".to_owned(),
+        |n| format!("[Per page: {n}]"),
+    );
     let pages = app
         .workspace
         .pages(focused_panel(app))
@@ -778,6 +783,7 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.workspace.visible(),
             true,
         ),
+        ("[Connection…]", Button::Connection, false, available),
         (
             if app.workspace.maximized {
                 "[Restore]"
@@ -825,24 +831,6 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             detector,
         ),
         (
-            "[Attach]",
-            Button::Attach,
-            false,
-            app.page == Page::Sessions,
-        ),
-        (
-            "[Reconnect]",
-            Button::Reconnect,
-            false,
-            app.page == Page::Sessions && app.can_reconnect(),
-        ),
-        (
-            "[Disconnect]",
-            Button::Disconnect,
-            false,
-            app.page == Page::Sessions && app.selected.is_some(),
-        ),
-        (
             "[Request history]",
             Button::RequestHistory,
             false,
@@ -877,6 +865,12 @@ fn draw_toolbar(frame: &mut Frame<'_>, mut area: Rect, app: &App, mouse: &mut Mo
             app.page == Page::Measurements
                 && app.measurements.has_plots()
                 && app.measurements.settings.is_none(),
+        ),
+        (
+            page_size.as_str(),
+            Button::PageSize,
+            false,
+            available && !app.workspace.maximized,
         ),
     ] {
         if !visible {
@@ -1025,13 +1019,59 @@ fn draw_sessions(
             .max(loop_row_height)
             .min(area.height.saturating_sub(2))
     };
-    let [controls, sessions, loops] = Layout::vertical([
+    // Keep the session identity and loop actions visible in short tiles.
+    let summary_height = u16::from(area.height > loop_height + 2);
+    let [summary, controls, loops, status] = Layout::vertical([
+        Constraint::Length(summary_height),
         Constraint::Length(1),
-        Constraint::Fill(1),
         Constraint::Length(loop_height),
+        Constraint::Fill(1),
     ])
     .areas(area);
+    let rtc = app.rtc.snapshot_ref();
+    frame.render_widget(Line::from(rtc.session_status()).bold(), summary);
     draw_session_controls(frame, controls, mouse, app, Page::Sessions);
+    if !loops.is_empty() {
+        draw_loops(frame, loops, loop_row_height, app, mouse);
+    }
+    let mut lines = Vec::new();
+    for (key, value) in rtc.session_rows() {
+        lines.extend(
+            crate::settings::setting_text(key.into(), value, usize::from(status.width), false)
+                .lines,
+        );
+    }
+    frame.render_widget(Paragraph::new(lines), status);
+}
+
+fn draw_connection(frame: &mut Frame<'_>, app: &App, mouse: &mut MouseTargets) {
+    let [toolbar, sessions, status, hints] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    draw_actions(
+        frame,
+        toolbar,
+        mouse,
+        [
+            ("Close", Button::Connection, true),
+            (
+                "Attach",
+                Button::Attach,
+                app.entries
+                    .get(app.session_row)
+                    .is_some_and(|entry| entry.record.is_some()),
+            ),
+            ("Discover", Button::Discover, true),
+            ("Reconnect", Button::Reconnect, app.can_reconnect()),
+            ("Disconnect", Button::Disconnect, app.selected.is_some()),
+        ],
+    );
+    frame.render_widget(Line::from(app.status.as_str()), status);
+    frame.render_widget(Line::from("[Esc] Close  [↑↓] Session  [Enter] Attach  [r] Discover  [C] Reconnect  [d] Disconnect"), hints);
     let rows = app
         .entries
         .iter()
@@ -1056,15 +1096,12 @@ fn draw_sessions(
     draw_list(
         frame,
         sessions,
-        "RTC sessions",
+        "Connection · RTC sessions",
         rows,
         app.session_row,
         MouseList::Sessions,
         mouse,
     );
-    if !loops.is_empty() {
-        draw_loops(frame, loops, loop_row_height, app, mouse);
-    }
 }
 
 fn draw_actions(

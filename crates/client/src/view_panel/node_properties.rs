@@ -25,6 +25,8 @@ pub(super) struct NodePropertiesPanel {
     generation: Option<ConnectionGeneration>,
     source: Option<NodeIdentity>,
     invalidated: bool,
+    progress_binding: Option<(SourceBinding, f64)>,
+    progress_source: Option<NodeIdentity>,
     progress: simulator::Progress,
 }
 

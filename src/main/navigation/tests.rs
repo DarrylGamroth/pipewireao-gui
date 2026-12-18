@@ -179,7 +179,9 @@ fn navigation_labels_use_group_context_and_preserve_configured_titles() {
     assert_eq!(rtc.panels[0].title, "RTC session");
     assert_eq!(rtc.panels[1].label, "Transaction");
     assert_eq!(rtc.panels[1].title, "RTC transaction");
-    assert_eq!(rtc.panels.len(), 2);
+    assert_eq!(rtc.panels.len(), 3);
+    assert_eq!(rtc.panels[2].id, PanelTab::RequestHistory);
+    assert_eq!(rtc.panels[2].label, "Request history");
     let graph = groups.iter().find(|group| group.id == "graph").unwrap();
     assert_eq!(graph.title, "PipeWire");
     assert_eq!(graph.panels[0].label, "Graph");
@@ -765,7 +767,9 @@ fn rtc_navigation_exposes_transaction_and_ignores_retired_controls_actions() {
     let mut app = app();
     let groups = app.navigation_groups();
     let rtc = groups.iter().find(|group| group.id == "rtc").unwrap();
-    assert_eq!(rtc.panels.len(), 2);
+    assert_eq!(rtc.panels.len(), 3);
+    assert_eq!(rtc.panels[2].id, PanelTab::RequestHistory);
+    assert_eq!(rtc.panels[2].label, "Request history");
     assert_eq!(rtc.panels[0].id, PanelTab::RtcSession);
     assert_eq!(rtc.panels[1].id, PanelTab::RtcTransaction);
     assert_eq!(rtc.panels[1].label, "Transaction");

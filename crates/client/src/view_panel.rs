@@ -18,7 +18,7 @@ pub use node_properties::simulator::SimulatorSummary;
 mod readout_envelope;
 mod rtc;
 pub(crate) mod rtc_graph_controls;
-mod rtc_history;
+pub(crate) mod rtc_history;
 mod rtc_session_picker;
 mod shack_hartmann;
 mod time_series;
@@ -465,6 +465,9 @@ impl ViewPanel {
                     wfs_overlay::WfsOverlay::new((*overlay).clone(), Rc::clone(model))
                 });
                 let mut panel = Self::new(spec);
+                if let ViewState::NodeProperties { spec, panel, .. } = &mut panel.state {
+                    panel.configure_progress(document, spec);
+                }
                 if let Some(overlay) = overlay {
                     panel.set_overlay(overlay);
                 }
@@ -1168,6 +1171,11 @@ impl ViewPanel {
     }
 
     pub fn request_observations(&self, intents: &mut Vec<ClientIntent>) {
+        if let ViewState::NodeProperties { panel, .. } = &self.state
+            && !self.panel_preview
+        {
+            panel.request_progress(self.id(), intents);
+        }
         if let ViewState::TimeSeries { panel, .. } = &self.state {
             intents.push(match panel.source {
                 Some(source) => request_observation_intent(
@@ -1590,6 +1598,9 @@ impl ViewPanel {
 
     fn stop_observations(&mut self, intents: &mut Vec<ClientIntent>, clear_history: bool) {
         match &mut self.state {
+            ViewState::NodeProperties { spec, panel, .. } if !self.panel_preview => {
+                panel.stop_progress(&spec.id, intents);
+            }
             ViewState::VideoSource { spec, panel } => {
                 panel.hide_observations(&spec.id, self.panel_preview, intents);
             }

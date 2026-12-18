@@ -117,7 +117,7 @@ impl PipeWireAoApp {
         self.tiles_workspace = Some(tiles::TileWorkspace::with_visibility(
             &self.panel_choices(),
             &self.views,
-            |tab| *tab != PanelTab::RtcTransaction,
+            |tab| !matches!(tab, PanelTab::RtcTransaction | PanelTab::RequestHistory),
         ));
         self.navigation = Navigation::default();
         self.workspace_notice = None;

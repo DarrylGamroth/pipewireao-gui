@@ -489,8 +489,8 @@ fn node_properties_settings_fields_render_only_beside_status_and_keep_identity_d
     assert!(model.reconcile_observations().is_empty());
 }
 
-fn simulator() -> ViewPanel {
-    let config = CONFIG.replace(
+fn simulator_config() -> String {
+    CONFIG.replace(
         "  properties: [",
         r#"  simulator_settings: true
   settings_properties:
@@ -500,8 +500,11 @@ fn simulator() -> ViewPanel {
   { name: "pipewireao.source-snapshot.completed", title: "Acquisition completed" },
   { name: "pipewireao.source-snapshot.generation", title: "Generation" },
   { name: "pipewireao.source-snapshot.sequence", title: "Sequence" },"#,
-    );
-    ViewPanel::from_document(&parse_and_validate(&config, limits()).unwrap()).remove(0)
+    )
+}
+
+fn simulator() -> ViewPanel {
+    ViewPanel::from_document(&parse_and_validate(&simulator_config(), limits()).unwrap()).remove(0)
 }
 
 fn simulator_source() -> NodeSnapshot {
@@ -596,6 +599,8 @@ fn simulator_projects_a_single_read_only_snapshot_and_scales_model_time() {
             ("Model rate", "2 kHz".into()),
             ("Model period", "500 µs".into()),
             ("Exposure", "250 µs".into()),
+            ("Est. progress", "—".into()),
+            ("Est. real time", "—".into()),
             ("Backend", "CPU".into())
         ]
     );
@@ -659,13 +664,125 @@ fn simulator_uses_sparse_metadata_and_never_reports_a_failed_request_as_running(
         panel.update(model.snapshot());
         let summary = panel.simulator_summary(model.snapshot()).unwrap();
         assert_eq!(summary.status, expected);
-        assert!(
-            !summary
-                .rows
-                .iter()
-                .any(|(k, _)| k.starts_with("Model ") || k.starts_with("Est."))
-        );
+        assert!(!summary.rows.iter().any(|(k, _)| k.starts_with("Model ")));
     }
+}
+
+#[test]
+fn simulator_progress_follows_model_clock_without_new_control_replies() {
+    use crate::client::{
+        NdArrayElementType, NdArrayFrameSnapshot, NdArrayLayout, SampleBytes, SampleHeader,
+    };
+    use std::time::Duration;
+    use web_time::Instant;
+    let config = simulator_config()
+        + r#"
+  group: "plant"
+- id: "clock"
+  group: "plant"
+  kind: "time_series"
+  title: "Wavefront RMS"
+  expected_schema: "pipewireao/pupil-opd-rms-nm-f32/1"
+  sample_period_seconds: 0.0005
+  y_axis_title: "OPD RMS"
+  units: "nm"
+  history_capacity: 10
+  channels: [{ index: 0, title: "Input" }]
+  source: { node_name: "clock", media_name: "rms" }
+group: [{ id: "plant", title: "Plant" }]
+"#;
+    let document = parse_and_validate(&config, limits()).unwrap();
+    let mut view = ViewPanel::from_document(&document).remove(0);
+    let source = NodeIdentity::new(ConnectionGeneration(1), 32);
+    let clock = NodeSnapshot {
+        identity: Some(source),
+        name: "clock".into(),
+        media_name: "rms".into(),
+        media_class: "Data/Source".into(),
+        ..Default::default()
+    };
+    let mut model = ClientModel::default();
+    graph(&mut model, 1, 1, vec![simulator_source(), clock]);
+    let mut snapshot = model.snapshot().clone();
+    let now = Instant::now();
+    view.update_sources_at(&snapshot, now);
+    let mut intents = Vec::new();
+    view.request_primary_observations(&mut intents);
+    assert_eq!(intents.len(), 1);
+    for (i, ms, seq) in [(1, 0, 10), (2, 30, 12), (3, 200, 20), (4, 270, 20)] {
+        snapshot.ndarray_frames.insert(
+            source,
+            NdArrayFrameSnapshot {
+                metadata_records: vec![],
+                trigger_classification: None,
+                optical_classification: None,
+                acquisition: None,
+                source,
+                sample_revision: i,
+                header: Some(SampleHeader {
+                    sequence: seq,
+                    flags: 0,
+                    offset: 0,
+                    timestamp_nanoseconds: None,
+                    discontinuity: false,
+                    corrupted: false,
+                }),
+                native_shape: vec![1],
+                native_rank: 1,
+                rows: 1,
+                columns: 1,
+                element_type: NdArrayElementType::F32Le,
+                layout: NdArrayLayout::RowMajor,
+                schema: "pipewireao/pupil-opd-rms-nm-f32/1".into(),
+                bytes: Arc::new(SampleBytes::new(vec![0; 4])),
+            },
+        );
+        view.update_sources_at(&snapshot, now + Duration::from_millis(ms));
+    }
+    let summary = view.simulator_summary(&snapshot).unwrap();
+    assert!(summary.rows.contains(&("Sequence", "25".into())));
+    assert!(
+        summary
+            .rows
+            .contains(&("Est. progress", "50.0 frames/s".into()))
+    );
+    assert!(summary.rows.contains(&("Est. real time", "0.025×".into())));
+    snapshot
+        .ndarray_frames
+        .get_mut(&source)
+        .unwrap()
+        .header
+        .as_mut()
+        .unwrap()
+        .corrupted = true;
+    view.update_sources_at(&snapshot, now + Duration::from_secs(1));
+    assert!(
+        view.simulator_summary(&snapshot)
+            .unwrap()
+            .rows
+            .contains(&("Est. progress", "—".into()))
+    );
+    view.pause_observations(&mut intents);
+    assert!(matches!(intents.as_slice(),[
+        crate::client::ClientIntent::RequestObservation {source: observed, .. },
+        crate::client::ClientIntent::StopObservation { .. }
+    ] if *observed == source));
+    // A similarly named chart running at a different clock is not a timing source.
+    let doc = parse_and_validate(&config.replace("0.0005", "0.02"), limits()).unwrap();
+    let mut mismatched = ViewPanel::from_document(&doc).remove(0);
+    mismatched.update_sources_at(&snapshot, now);
+    intents.clear();
+    mismatched.request_primary_observations(&mut intents);
+    assert!(matches!(
+        intents.as_slice(),
+        [crate::client::ClientIntent::StopObservation { .. }]
+    ));
+    assert!(
+        view.simulator_summary(&snapshot)
+            .unwrap()
+            .rows
+            .contains(&("Est. progress", "—".into()))
+    );
 }
 
 #[test]
@@ -699,12 +816,8 @@ fn simulator_rate_expires_without_a_new_event_and_does_not_return_on_repaint() {
     assert!(!view.expire_simulator_progress(later));
     view.update(model.snapshot());
     let summary = view.simulator_summary(model.snapshot()).unwrap();
-    assert!(
-        !summary
-            .rows
-            .iter()
-            .any(|(label, _)| label.starts_with("Est."))
-    );
+    assert!(summary.rows.contains(&("Est. progress", "—".into())));
+    assert!(summary.rows.contains(&("Est. real time", "—".into())));
     assert!(summary.rows.contains(&("Sequence", "45".into())));
     assert!(self::view().simulator_summary(model.snapshot()).is_none());
 }

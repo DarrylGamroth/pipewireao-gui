@@ -461,7 +461,7 @@ impl PipeWireAoApp {
         self.tiles_workspace = Some(tiles::TileWorkspace::with_visibility(
             &self.panel_choices(),
             &self.views,
-            |tab| *tab != PanelTab::RtcTransaction,
+            |tab| !matches!(tab, PanelTab::RtcTransaction | PanelTab::RequestHistory),
         ));
         if let Some(tab) = self.active_settings_target() {
             self.navigation.select(tab);

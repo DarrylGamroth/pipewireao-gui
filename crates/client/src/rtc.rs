@@ -554,7 +554,58 @@ pub struct RtcSnapshot {
     pub retired_outcomes: u64,
 }
 
+impl RtcState {
+    /// Lifecycle label shared by the status strip and session panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            RtcState::Offline => "Offline",
+            RtcState::Configuring => "Configuring",
+            RtcState::Ready => "Ready",
+            RtcState::Running => "Running",
+            RtcState::Fault => "Fault",
+        }
+    }
+}
+
 impl RtcSnapshot {
+    /// Only fresh owner status can report lifecycle.
+    pub fn session_status(&self) -> &'static str {
+        if !self.connected {
+            "Disconnected"
+        } else if !self.fresh_status {
+            "Status stale · Refresh required"
+        } else {
+            self.state.map_or("State unknown", RtcState::label)
+        }
+    }
+
+    /// Read-only session identity and current status counters.
+    pub fn session_rows(&self) -> Vec<(&'static str, String)> {
+        let mut rows = vec![(
+            "Session",
+            self.session_id
+                .as_deref()
+                .unwrap_or("Not observed")
+                .to_owned(),
+        )];
+        if self.fresh_status
+            && self.connected
+            && let Some(RtcResult::Status {
+                owned_nodes,
+                owned_links,
+                discarded_buffers,
+                ..
+            }) = &self.status
+        {
+            rows.extend([
+                ("Owned nodes", owned_nodes.to_string()),
+                ("Owned links", owned_links.to_string()),
+                ("Discarded buffers", discarded_buffers.to_string()),
+            ]);
+        }
+        rows
+    }
+
     /// Graph reads are rejected in Fault. Polling them would invalidate
     /// the owner status needed to display the fault.
     pub fn graph_refresh_allowed(&self) -> bool {

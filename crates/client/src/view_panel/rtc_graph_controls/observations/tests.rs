@@ -111,6 +111,21 @@ fn click_text(output: &egui::FullOutput, label: &str) -> Vec<egui::Event> {
 }
 
 #[test]
+fn empty_history_distinguishes_retired_requests_from_current_entries() {
+    let snapshot = RtcSnapshot {
+        retired_outcomes: 3,
+        ..Default::default()
+    };
+    let output = frame(&egui::Context::default(), &snapshot, 580.0, vec![]);
+    let labels = text_shapes(&output)
+        .into_iter()
+        .map(|t| t.galley.text())
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"3 request outcomes not retained in history"));
+    assert!(labels.contains(&"No local requests recorded."));
+}
+
+#[test]
 fn history_table_retains_complete_transaction_and_unknown_session_details_at_both_widths() {
     for width in [340.0, 1000.0] {
         let snapshot = snapshot();

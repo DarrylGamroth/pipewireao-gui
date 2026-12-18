@@ -1,13 +1,15 @@
-//! A source acknowledgement and immutable plant metadata, independent of the RTC lifecycle.
+//! Acknowledged plant state and optional frame-based progress, independent of RTC lifecycle.
 use super::{NodePropertiesPanel, SNAPSHOT_PREFIX, property_value};
 use crate::{
-    client::{ClientSnapshot, NodeSnapshot},
-    operator_view::NodePropertiesView,
+    client::{ClientIntent, ClientSnapshot, NodeIdentity, NodeSnapshot, ObservationKind},
+    operator_view::{NodePropertiesView, OperatorViewDocument, OperatorViewSpec},
     units::DisplayUnit,
+    view_panel::{ViewBinding, request_observation_intent, stop_observation_intent},
 };
 use web_time::Instant;
 
 const MODEL: &str = "aos.simulation.";
+const RMS_SCHEMA: &str = "pipewireao/pupil-opd-rms-nm-f32/1";
 const MAX_INTERVAL: f64 = 10.0;
 
 impl NodePropertiesView {
@@ -21,7 +23,7 @@ impl NodePropertiesView {
     }
 }
 
-/// Values and labels for the two renderers. The RTC session owns lifecycle commands.
+/// Shared display rows. The RTC session owns lifecycle commands.
 pub struct SimulatorSummary {
     pub status: &'static str,
     pub rows: Vec<(&'static str, String)>,
@@ -31,7 +33,7 @@ pub struct SimulatorSummary {
 
 impl SimulatorSummary {
     pub const NOTE: &'static str = "Last acknowledged snapshot";
-    pub const HELP: &'static str = "Acquisition is the last source reply. Refresh requests RTC status. Start, Stop and Reset affect the entire RTC session. Model time uses the sequence and model period. Progress estimates use successive running replies received within 10 s, including query delays.";
+    pub const HELP: &'static str = "Acquisition is the last source reply. Refresh requests RTC status. Start, Stop and Reset affect the entire RTC session. Model time uses the sequence and model period. Progress uses the configured wavefront RMS frame sequence when available, otherwise successive running replies. Estimates expire after 10 s.";
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +41,7 @@ struct Sample {
     instance: i64,
     generation: u64,
     token: i64,
+    stream: Option<NodeIdentity>,
     sequence: u64,
     at: Instant,
 }
@@ -59,12 +62,20 @@ impl Progress {
         if let Some(old) = self.last
             && old.instance == new.instance
             && old.generation == new.generation
+            && old.stream == new.stream
             && old.sequence <= new.sequence
         {
-            if new.token == old.token {
+            if new.stream.is_some() && new.sequence == old.sequence
+                || new.stream.is_none() && new.token == old.token
+            {
                 return;
             }
             let seconds = new.at.saturating_duration_since(old.at).as_secs_f64();
+            // Accumulate fast frames over a wall-clock interval. Multiple frames
+            // can be delivered in a single poll, including at identical times.
+            if seconds < 0.1 {
+                return;
+            }
             self.rate = (0.1..=MAX_INTERVAL)
                 .contains(&seconds)
                 .then(|| (new.sequence - old.sequence) as f64 / seconds);
@@ -132,6 +143,7 @@ impl Acquisition {
             generation: self.generation?,
             sequence: self.sequence?,
             token: self.token?,
+            stream: None,
             at,
         })
     }
@@ -148,15 +160,104 @@ fn quantity(value: f64, unit: &str) -> String {
 }
 
 impl NodePropertiesPanel {
+    /// Only pair an unambiguous simulator and a model-clock RMS chart in its group.
+    pub(in crate::view_panel) fn configure_progress(
+        &mut self,
+        document: &OperatorViewDocument,
+        view: &NodePropertiesView,
+    ) {
+        if !view.is_simulator() || view.group.is_none() {
+            return;
+        }
+        let mut clocks = document.views().iter().filter_map(|spec| match spec {
+            OperatorViewSpec::TimeSeries(chart)
+                if chart.group == view.group
+                    && chart.expected_schema == RMS_SCHEMA
+                    && chart.source.trigger_state.is_none()
+                    && chart.source.optical_classification.is_none() =>
+            {
+                Some(chart)
+            }
+            _ => None,
+        });
+        if let Some(clock) = clocks.next()
+            && clocks.next().is_none()
+            && let Some(period) = clock.sample_period_seconds
+            && !document.views().iter().any(|spec| {
+                matches!(spec, OperatorViewSpec::NodeProperties(other)
+                if other.id != view.id && other.group == view.group && other.is_simulator())
+            })
+        {
+            self.progress_binding = Some((clock.source.clone(), period));
+        }
+    }
+
+    pub(in crate::view_panel) fn request_progress(
+        &self,
+        id: &str,
+        intents: &mut Vec<ClientIntent>,
+    ) {
+        if self.progress_binding.is_some() {
+            intents.push(match self.progress_source {
+                Some(source) => request_observation_intent(
+                    id,
+                    ViewBinding::Source,
+                    ObservationKind::NdArray,
+                    source,
+                ),
+                None => stop_observation_intent(id, ViewBinding::Source, ObservationKind::NdArray),
+            });
+        }
+    }
+
+    pub(in crate::view_panel) fn stop_progress(
+        &mut self,
+        id: &str,
+        intents: &mut Vec<ClientIntent>,
+    ) {
+        if self.progress_binding.is_some() {
+            intents.push(stop_observation_intent(
+                id,
+                ViewBinding::Source,
+                ObservationKind::NdArray,
+            ));
+            self.progress = Progress::default();
+        }
+    }
+
     pub(in crate::view_panel) fn observe_progress(
         &mut self,
         snapshot: &ClientSnapshot,
         view: &NodePropertiesView,
         now: Instant,
     ) {
-        let sample = self
-            .node(snapshot, &view.source)
-            .and_then(|node| Acquisition::read(snapshot, node).sample(now));
+        let node = self.node(snapshot, &view.source);
+        self.progress_source = self
+            .progress_binding
+            .as_ref()
+            .and_then(|(binding, period)| {
+                let nanos = property_value(snapshot, node?, "aos.simulation.model-period-ns")?
+                    .parse::<u64>()
+                    .ok()?;
+                if nanos == 0 || (period * 1e9 - nanos as f64).abs() >= 0.5 {
+                    return None;
+                }
+                snapshot.resolve_ndarray_source(binding)?.identity
+            });
+        let sample = node
+            .and_then(|node| Acquisition::read(snapshot, node).sample(now))
+            .and_then(|mut sample| {
+                if let Some(source) = self.progress_source {
+                    let frame = snapshot.ndarray_frame(source)?;
+                    let header = frame.header.as_ref()?;
+                    if frame.schema != RMS_SCHEMA || header.corrupted {
+                        return None;
+                    }
+                    sample.stream = Some(source);
+                    sample.sequence = header.sequence;
+                }
+                Some(sample)
+            });
         self.progress.observe(sample);
     }
 
@@ -203,14 +304,19 @@ impl NodePropertiesPanel {
         if let Some(ns) = nanos("aos.simulation.exposure-ns") {
             rows.push(("Exposure", quantity(ns, "ns")));
         }
-        if acq.sample(Instant::now()).is_some()
-            && let Some(rate) = self.progress.rate(Instant::now())
-        {
-            rows.push(("Est. progress", format!("{rate:.1} frames/s")));
-            if let Some(ns) = period {
-                rows.push(("Est. real time", format!("{:.3}×", rate * ns * 1e-9)));
-            }
-        }
+        let now = Instant::now();
+        let rate = acq.sample(now).and_then(|_| self.progress.rate(now));
+        rows.push((
+            "Est. progress",
+            rate.map_or_else(|| "—".into(), |rate| format!("{rate:.1} frames/s")),
+        ));
+        rows.push((
+            "Est. real time",
+            rate.zip(period).map_or_else(
+                || "—".into(),
+                |(rate, ns)| format!("{:.3}×", rate * ns * 1e-9),
+            ),
+        ));
 
         for (name, title) in [
             ("mode", "Model"),
@@ -298,6 +404,7 @@ mod tests {
             instance: 1,
             generation: 1,
             token: 3,
+            stream: None,
             sequence: 10,
             at: start,
         };

@@ -8,7 +8,6 @@ mod remote;
 mod tests;
 
 use super::layout::{PanelArea, PanelContent, show_panel_content, show_settings_grid};
-use super::rtc_history::show_history;
 use crate::operator_view::CorrectionLoopBinding;
 #[cfg(test)]
 use crate::rtc::RtcScalar;
@@ -318,7 +317,6 @@ impl RtcPanel {
                                 ui.colored_label(ui.visuals().error_fg_color, error);
                             }
                             observations::show(ui, snapshot);
-                            show_history(ui, snapshot);
                             self.show_diagnostics(ui, snapshot, controls.as_deref(), actions);
                         }
                         PanelArea::Settings => {

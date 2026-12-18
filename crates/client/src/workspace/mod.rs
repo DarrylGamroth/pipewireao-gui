@@ -34,6 +34,7 @@ pub enum PanelTab {
     Graph,
     RtcSession,
     RtcTransaction,
+    RequestHistory,
     /// Read old workspace files; controls now belong to RTC session Settings.
     RtcGraphControls,
     FitsInspection,
@@ -123,6 +124,7 @@ impl PanelTab {
             PanelRoute::Graph => "PipeWire graph".into(),
             PanelRoute::RtcSession => "RTC session".into(),
             PanelRoute::RtcTransaction => "RTC transaction".into(),
+            PanelRoute::RequestHistory => "Request history".into(),
             PanelRoute::FitsInspection => "File inspection".into(),
             PanelRoute::EventLog => "Event log".into(),
             PanelRoute::View(id, role) => {

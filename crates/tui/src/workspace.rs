@@ -87,6 +87,7 @@ pub struct Workspace {
     retained_tiles: Vec<Panel>,
     // Presentation only. Never rewrite the arrangement or open panels.
     pub maximized: bool,
+    pub page_limit: Option<usize>,
     pub arrangement: crate::arrange::Arrangement,
 }
 
@@ -107,6 +108,7 @@ impl Default for Workspace {
             page_size: 0,
             retained_tiles: Vec::new(),
             maximized: false,
+            page_limit: None,
             arrangement: crate::arrange::Arrangement::default(),
         }
     }
@@ -125,6 +127,16 @@ pub fn remove_index(indices: &mut Vec<usize>, removed: usize) {
 }
 
 impl Workspace {
+    pub fn cycle_page_limit(&mut self) {
+        self.page_limit = match self.page_limit {
+            None => Some(1),
+            Some(1) => Some(2),
+            Some(2) => Some(4),
+            Some(4) => Some(6),
+            _ => None,
+        };
+    }
+
     pub fn reveal_created_chart(&mut self, index: usize) {
         self.query.clear();
         self.searching = None;
@@ -621,7 +633,13 @@ pub fn layout_catalog(app: &App) -> Vec<(LayoutPanel, Panel, String)> {
         for group in groups {
             for panel in group.panels {
                 if let Some(id) = catalog_panel(app, &panel.id) {
-                    out.push((LayoutPanel::Tab(panel.id), id, panel.title));
+                    // Keep the existing serialized terminal layout key.
+                    let layout_id = if id == Panel::RequestHistory {
+                        LayoutPanel::RequestHistory
+                    } else {
+                        LayoutPanel::Tab(panel.id)
+                    };
+                    out.push((layout_id, id, panel.title));
                 }
             }
             collect(app, group.groups, out);
@@ -629,11 +647,6 @@ pub fn layout_catalog(app: &App) -> Vec<(LayoutPanel, Panel, String)> {
     }
     let mut out = Vec::new();
     collect(app, catalog_groups(app), &mut out);
-    out.push((
-        LayoutPanel::RequestHistory,
-        Panel::RequestHistory,
-        "Request history".into(),
-    ));
     out
 }
 
@@ -650,6 +663,7 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
     Some(match id {
         PanelTab::RtcSession => Panel::Session,
         PanelTab::RtcTransaction => Panel::Transaction,
+        PanelTab::RequestHistory => Panel::RequestHistory,
         PanelTab::Graph => Panel::Graph,
         PanelTab::EventLog => Panel::EventLog,
         PanelTab::View(id) => Panel::Simulator(app.simulators.iter().position(|v| v.id() == id)?),
@@ -658,7 +672,7 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
 }
 
 fn terminal_group(app: &App, group: Group<PanelTab>, checked: &[Panel]) -> Group<Panel> {
-    let mut panels: Vec<_> = group
+    let panels: Vec<_> = group
         .panels
         .into_iter()
         .filter_map(|panel| {
@@ -675,18 +689,6 @@ fn terminal_group(app: &App, group: Group<PanelTab>, checked: &[Panel]) -> Group
             })
         })
         .collect();
-    if group.id == "rtc" {
-        panels.push(WorkspacePanel {
-            id: Panel::RequestHistory,
-            label: "Request history".into(),
-            title: "Local request history".into(),
-            status: String::new(),
-            details: "Commands and outcomes for the attached RTC".into(),
-            visible: checked.contains(&Panel::RequestHistory),
-            chart: false,
-            removable: false,
-        });
-    }
     Group {
         id: group.id,
         title: group.title,

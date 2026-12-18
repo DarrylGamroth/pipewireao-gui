@@ -1,8 +1,8 @@
 use crate::{
     client::{ClientSnapshot, ConnectionStatus},
     rtc::{
-        RtcCommand, RtcLastOutcome, RtcRequest, RtcResult, RtcSelectedSession, RtcSnapshot,
-        RtcState, request_history,
+        RtcCommand, RtcLastOutcome, RtcRequest, RtcSelectedSession, RtcSnapshot, RtcState,
+        request_history,
     },
 };
 
@@ -19,7 +19,7 @@ pub fn show_connection_status(
     } else if !rtc.connected {
         "Disconnected"
     } else if rtc.fresh_status {
-        rtc.state.map_or("State unknown", state_label)
+        rtc.state.map_or("State unknown", RtcState::label)
     } else if rtc
         .pending
         .as_ref()
@@ -67,14 +67,14 @@ pub fn show_connection_status(
 pub(super) fn show_summary(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
     ui.horizontal_wrapped(|ui| {
         if snapshot.connected && snapshot.fresh_status {
-            ui.strong(snapshot.state.map(state_label).unwrap_or("State unknown"))
+            ui.strong(snapshot.session_status())
                 .on_hover_text("Lifecycle reported by the RTC owner. PipeWire node and link state do not establish RTC lifecycle.");
             ui.label("Connected");
         } else if snapshot.connected {
-            ui.colored_label(ui.visuals().warn_fg_color, "Status stale · Refresh required")
+            ui.colored_label(ui.visuals().warn_fg_color, snapshot.session_status())
                 .on_hover_text("Retained observations do not establish the current RTC lifecycle. Controls are disabled.");
         } else {
-            ui.strong("Disconnected").on_hover_text("No RTC control endpoint selected. The RTC may still be running.");
+            ui.strong(snapshot.session_status()).on_hover_text("No RTC control endpoint selected. The RTC may still be running.");
         }
     });
 }
@@ -125,27 +125,7 @@ pub(super) fn show_activity(
 }
 
 pub(super) fn show(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
-    let mut rows = vec![(
-        "Session",
-        snapshot
-            .session_id
-            .as_deref()
-            .unwrap_or("Not observed")
-            .to_owned(),
-    )];
-    if let Some(RtcResult::Status {
-        owned_nodes,
-        owned_links,
-        discarded_buffers,
-        ..
-    }) = &snapshot.status
-    {
-        rows.extend([
-            ("Owned nodes", owned_nodes.to_string()),
-            ("Owned links", owned_links.to_string()),
-            ("Discarded buffers", discarded_buffers.to_string()),
-        ]);
-    }
+    let rows = snapshot.session_rows();
     let height = 28.0 * (rows.len() + 1) as f32 + 14.0;
     let width = ui.available_width();
     ui.allocate_ui(egui::vec2(width, height), |ui| {
@@ -233,16 +213,6 @@ fn show_outcome(ui: &mut egui::Ui, snapshot: &RtcSnapshot, last: &RtcLastOutcome
             ui.colored_label(ui.visuals().warn_fg_color, format!("{command} · {outcome}"))
                 .on_hover_text(detail);
         }
-    }
-}
-
-fn state_label(state: RtcState) -> &'static str {
-    match state {
-        RtcState::Offline => "Offline",
-        RtcState::Configuring => "Configuring",
-        RtcState::Ready => "Ready",
-        RtcState::Running => "Running",
-        RtcState::Fault => "Fault",
     }
 }
 

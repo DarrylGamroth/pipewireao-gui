@@ -140,7 +140,7 @@ struct BuiltInPanel {
     details: &'static str,
 }
 
-const BUILT_IN_PANELS: [BuiltInPanel; 5] = [
+const BUILT_IN_PANELS: [BuiltInPanel; 6] = [
     BuiltInPanel {
         id: PanelTab::Graph,
         group: "graph",
@@ -158,6 +158,12 @@ const BUILT_IN_PANELS: [BuiltInPanel; 5] = [
         group: "rtc",
         label: "Transaction",
         details: "",
+    },
+    BuiltInPanel {
+        id: PanelTab::RequestHistory,
+        group: "rtc",
+        label: "Request history",
+        details: "Local RTC requests, targets and outcomes.",
     },
     BuiltInPanel {
         id: PanelTab::FitsInspection,

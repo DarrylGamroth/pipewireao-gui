@@ -1,4 +1,4 @@
-//! Shared bounded request history for RTC Session and RTC Controls.
+//! Bounded, local request history for the desktop and browser.
 
 pub(super) use crate::rtc::request_history::{current, request};
 use crate::rtc::{
@@ -9,76 +9,76 @@ use crate::rtc::{
     },
 };
 
-pub(super) fn show_history(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
-    egui::CollapsingHeader::new("Local request history")
-        .default_open(true)
-        .show(ui, |ui| {
-            if snapshot.retired_outcomes > 0 {
-                ui.label(format!(
-                    "{} request outcomes not retained in history",
-                    snapshot.retired_outcomes
-                ));
-            }
-            let outcomes: Vec<_> = snapshot.history.iter().rev().collect();
-            if outcomes.is_empty() {
-                ui.weak("No local requests recorded.");
-                return;
-            }
-            let selection_id = ui.make_persistent_id("rtc-history-selection");
-            let mut selected = ui.data(|data| data.get_temp::<RequestIdentity>(selection_id));
-            if !outcomes
-                .iter()
-                .any(|outcome| selected.as_ref() == Some(&request_identity(request(outcome))))
-            {
-                selected = None;
-            }
-            let mut table = HistoryTable {
-                snapshot,
-                outcomes,
-                selected,
-            };
-            let width = ui.available_width();
-            let height = (28.0 * (table.outcomes.len() + 1) as f32 + 14.0).min(240.0);
-            ui.allocate_ui(egui::vec2(width, height), |ui| {
-                egui_table::Table::new()
-                    .id_salt("rtc-history")
-                    .num_rows(table.outcomes.len() as u64)
-                    .num_sticky_cols(1)
-                    .columns(vec![
-                        egui_table::Column::new(width * 0.16).range(100.0..=500.0),
-                        egui_table::Column::new(width * 0.22).range(140.0..=800.0),
-                        egui_table::Column::new(width * 0.4).range(200.0..=2000.0),
-                        egui_table::Column::new(width * 0.22).range(170.0..=800.0),
-                    ])
-                    .headers(vec![egui_table::HeaderRow::new(28.0)])
-                    .auto_size_mode(egui_table::AutoSizeMode::Always)
-                    .show(ui, &mut table);
-            });
-            if let Some(selected) = &table.selected {
-                ui.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
-            } else {
-                ui.data_mut(|data| data.remove::<RequestIdentity>(selection_id));
-            }
-            if let Some(outcome) = table.outcomes.iter().find(|outcome| {
-                table.selected.as_ref() == Some(&request_identity(request(outcome)))
-            }) {
-                ui.separator();
-                ui.strong("Selected request");
-                egui::ScrollArea::both()
-                    .id_salt("rtc-history-request-details")
-                    .max_height(200.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if !current(request(outcome), snapshot) {
-                            ui.weak("Earlier session or connection generation");
-                        }
-                        show_issue_details(ui, outcome);
-                        show_request(ui, request(outcome));
-                    });
-            } else {
-                ui.weak("Select a request to inspect its complete values and session identity.");
-            }
+pub(crate) fn show_history(ui: &mut egui::Ui, snapshot: &RtcSnapshot) {
+    ui.push_id("rtc-request-history", |ui| {
+        if snapshot.retired_outcomes > 0 {
+            ui.label(format!(
+                "{} request outcomes not retained in history",
+                snapshot.retired_outcomes
+            ));
+        }
+        let outcomes: Vec<_> = snapshot.history.iter().rev().collect();
+        if outcomes.is_empty() {
+            ui.weak("No local requests recorded.");
+            return;
+        }
+        let selection_id = ui.make_persistent_id("rtc-history-selection");
+        let mut selected = ui.data(|data| data.get_temp::<RequestIdentity>(selection_id));
+        if !outcomes
+            .iter()
+            .any(|outcome| selected.as_ref() == Some(&request_identity(request(outcome))))
+        {
+            selected = None;
+        }
+        let mut table = HistoryTable {
+            snapshot,
+            outcomes,
+            selected,
+        };
+        let width = ui.available_width();
+        let height = (28.0 * (table.outcomes.len() + 1) as f32 + 14.0).min(240.0);
+        ui.allocate_ui(egui::vec2(width, height), |ui| {
+            egui_table::Table::new()
+                .id_salt("rtc-history")
+                .num_rows(table.outcomes.len() as u64)
+                .num_sticky_cols(1)
+                .columns(vec![
+                    egui_table::Column::new(width * 0.16).range(100.0..=500.0),
+                    egui_table::Column::new(width * 0.22).range(140.0..=800.0),
+                    egui_table::Column::new(width * 0.4).range(200.0..=2000.0),
+                    egui_table::Column::new(width * 0.22).range(170.0..=800.0),
+                ])
+                .headers(vec![egui_table::HeaderRow::new(28.0)])
+                .auto_size_mode(egui_table::AutoSizeMode::Always)
+                .show(ui, &mut table);
         });
+        if let Some(selected) = &table.selected {
+            ui.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
+        } else {
+            ui.data_mut(|data| data.remove::<RequestIdentity>(selection_id));
+        }
+        if let Some(outcome) = table
+            .outcomes
+            .iter()
+            .find(|outcome| table.selected.as_ref() == Some(&request_identity(request(outcome))))
+        {
+            ui.separator();
+            ui.strong("Selected request");
+            egui::ScrollArea::both()
+                .id_salt("rtc-history-request-details")
+                .max_height(200.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if !current(request(outcome), snapshot) {
+                        ui.weak("Earlier session or connection generation");
+                    }
+                    show_issue_details(ui, outcome);
+                    show_request(ui, request(outcome));
+                });
+        } else {
+            ui.weak("Select a request to inspect its complete values and session identity.");
+        }
+    });
 }
 
 struct HistoryTable<'a> {

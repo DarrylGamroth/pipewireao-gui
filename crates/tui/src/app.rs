@@ -131,6 +131,7 @@ pub struct App {
     pub measurements: crate::measurements::Measurements,
     pub wfs: crate::wfs::Wfs,
     pub session_row: usize,
+    pub connection_open: bool,
     pub node_row: usize,
     pub loop_row: usize,
     pub page: Page,
@@ -183,6 +184,7 @@ impl App {
             measurements: crate::measurements::Measurements::default(),
             wfs: crate::wfs::Wfs::default(),
             session_row: 0,
+            connection_open: false,
             node_row: 0,
             loop_row: 0,
             page: Page::default(),
@@ -214,11 +216,14 @@ impl App {
     }
 
     pub fn configure_simulators(&mut self) {
-        use pipewireao_gui::{operator_view::OperatorViewSpec, view_panel::ViewPanel};
-        self.simulators = self.mirrors.document().into_iter()
-            .flat_map(|doc| doc.views())
-            .filter(|spec| matches!(spec, OperatorViewSpec::NodeProperties(view) if view.is_simulator()))
-            .cloned().map(ViewPanel::new).collect();
+        use pipewireao_gui::view_panel::ViewPanel;
+        self.simulators = self
+            .mirrors
+            .document()
+            .into_iter()
+            .flat_map(ViewPanel::from_document)
+            .filter(ViewPanel::is_simulator)
+            .collect();
         self.simulator_scroll = 0;
     }
 
@@ -721,6 +726,13 @@ impl App {
             let mut intents = self.mirrors.observe(self.graph.snapshot(), mirrors);
             intents.extend(self.measurements.observe(self.graph.snapshot(), charts));
             intents.extend(self.wfs.observe(self.graph.snapshot(), wfs));
+            for (index, view) in self.simulators.iter_mut().enumerate() {
+                if session_matches && panels.contains(&Panel::Simulator(index)) {
+                    view.request_primary_observations(&mut intents);
+                } else {
+                    view.pause_observations(&mut intents);
+                }
+            }
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
@@ -1577,6 +1589,34 @@ impl App {
         };
         let press = event.kind == KeyEventKind::Press;
         let plain_press = press && event.modifiers.is_empty();
+        if self.connection_open {
+            match key {
+                KeyCode::Esc | KeyCode::F(4) if plain_press => self.connection_open = false,
+                KeyCode::Enter
+                    if plain_press
+                        && self
+                            .entries
+                            .get(self.session_row)
+                            .is_some_and(|e| e.record.is_some()) =>
+                {
+                    self.connection_open = false;
+                    self.select();
+                }
+                KeyCode::Char('r') if plain_press => self.refresh(),
+                KeyCode::Char('C') if press && self.can_reconnect() => {
+                    self.connection_open = false;
+                    self.reconnect();
+                }
+                KeyCode::Char('d') if plain_press && self.selected.is_some() => self.disconnect(),
+                KeyCode::Char('q') if plain_press => return true,
+                _ => {
+                    if let Some(row) = list_row(self.session_row, self.entries.len(), key) {
+                        self.session_row = row;
+                    }
+                }
+            }
+            return false;
+        }
         if key == KeyCode::F(1) && plain_press {
             self.cancel_release_confirmation();
             self.shortcut_help = self.shortcut_help.is_none().then_some(0);
@@ -1770,6 +1810,20 @@ impl App {
                     && !self.settings_focused()))
         {
             self.toggle_maximize();
+            return false;
+        }
+        if plain_press
+            && matches!(key, KeyCode::F(4 | 5))
+            && self.edit.is_none()
+            && !self.workspace.searching()
+            && !self.editing_settings()
+        {
+            self.cancel_release_confirmation();
+            if key == KeyCode::F(4) {
+                self.connection_open = true;
+            } else if !self.workspace.maximized {
+                self.workspace.cycle_page_limit();
+            }
             return false;
         }
         if press
@@ -1974,7 +2028,6 @@ impl App {
                     self.mirrors.set_actuator(panel, index);
                 }
             }
-            KeyCode::Enter if self.page == Page::Sessions => self.select(),
             KeyCode::Enter if self.page == Page::Measurements => self.toggle_measurement(),
             KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
                 if self.page == Page::Measurements =>
@@ -2005,13 +2058,9 @@ impl App {
                 self.measurements.select(index);
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
-                if matches!(self.page, Page::Sessions | Page::Graph) =>
+                if self.page == Page::Graph =>
             {
-                let (row, count) = if self.page == Page::Sessions {
-                    (&mut self.session_row, self.entries.len())
-                } else {
-                    (&mut self.node_row, self.graph.snapshot().nodes.len())
-                };
+                let (row, count) = (&mut self.node_row, self.graph.snapshot().nodes.len());
                 *row = list_row(*row, count, key).unwrap_or(*row);
             }
             _ => {}
@@ -2048,6 +2097,9 @@ fn poll_sources(
     }
 
     for view in &mut *simulators {
+        if changed {
+            view.update_sources_at(graph.snapshot(), now);
+        }
         changed |= view.expire_simulator_progress(now);
     }
     changed

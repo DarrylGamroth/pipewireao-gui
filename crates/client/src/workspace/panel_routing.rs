@@ -75,6 +75,7 @@ pub enum PanelRoute<'a> {
     Graph,
     RtcSession,
     RtcTransaction,
+    RequestHistory,
     FitsInspection,
     EventLog,
     View(&'a str, ViewRole),
@@ -85,7 +86,10 @@ impl PanelTab {
     pub fn has_settings(&self) -> bool {
         !matches!(
             self.route(),
-            PanelRoute::Removed | PanelRoute::RtcTransaction | PanelRoute::EventLog
+            PanelRoute::Removed
+                | PanelRoute::RtcTransaction
+                | PanelRoute::RequestHistory
+                | PanelRoute::EventLog
         )
     }
 
@@ -94,6 +98,7 @@ impl PanelTab {
             Self::Graph => PanelRoute::Graph,
             Self::RtcSession => PanelRoute::RtcSession,
             Self::RtcTransaction => PanelRoute::RtcTransaction,
+            Self::RequestHistory => PanelRoute::RequestHistory,
             Self::RtcGraphControls => PanelRoute::Removed,
             Self::FitsInspection => PanelRoute::FitsInspection,
             Self::EventLog => PanelRoute::EventLog,
@@ -143,6 +148,13 @@ impl PanelRenderer<'_> {
     pub fn show(&mut self, ui: &mut egui::Ui, tab: &PanelTab, content: PanelContent) {
         let settings = content == PanelContent::Settings;
         match tab.route() {
+            PanelRoute::RequestHistory => {
+                if !settings {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        crate::view_panel::rtc_history::show_history(ui, self.rtc_snapshot)
+                    });
+                }
+            }
             PanelRoute::EventLog if !settings => self.event_log.show(ui),
             PanelRoute::FitsInspection => {
                 self.inspection_actions
@@ -276,6 +288,9 @@ impl PanelRenderer<'_> {
                 }
             }
             PanelRoute::FitsInspection => self.fits_inspection.show_help(ui),
+            PanelRoute::RequestHistory => {
+                ui.label("Select a request to inspect its target, submitted values and observed outcome. History is local to this client.");
+            }
             PanelRoute::EventLog => {
                 ui.label("Scroll to review connection changes and RTC events. Choose Export to save the retained entries.");
             }

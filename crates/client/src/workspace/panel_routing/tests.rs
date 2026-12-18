@@ -93,6 +93,7 @@ fn registered_tabs_route_to_their_static_kind_and_view_role() {
         (PanelTab::Graph, Route::Graph),
         (PanelTab::RtcSession, Route::RtcSession),
         (PanelTab::RtcTransaction, Route::RtcTransaction),
+        (PanelTab::RequestHistory, Route::RequestHistory),
         (PanelTab::RtcGraphControls, Route::Removed),
         (PanelTab::ActuatorLayoutStudy, Route::Removed),
         (
@@ -179,10 +180,12 @@ fn rtc_session_owns_settings_and_legacy_controls_have_no_presentation() {
     assert!(PanelTab::RtcSession.has_settings());
     assert!(!PanelTab::RtcGraphControls.has_settings());
     assert!(!PanelTab::RtcTransaction.has_settings());
+    assert!(!PanelTab::RequestHistory.has_settings());
     assert_eq!(PanelTab::RtcGraphControls.route(), PanelRoute::Removed);
     for tab in [
         PanelTab::RtcSession,
         PanelTab::RtcTransaction,
+        PanelTab::RequestHistory,
         PanelTab::RtcGraphControls,
     ] {
         for content in [

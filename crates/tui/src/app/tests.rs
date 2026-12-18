@@ -1812,8 +1812,17 @@ fn terminal_opens_graph_and_event_log_separately_from_the_rtc_session() {
             .collect::<String>()
     };
     let session = render(&mut app);
-    assert!(session.contains("RTC sessions"));
-    assert!(session.contains("[Attach]") && session.contains("[Disconnect]"));
+    assert!(session.contains("[Connection…]") && session.contains("Owned links"));
+    assert!(!session.contains("[Attach]"));
+    app.key(KeyCode::F(4));
+    let connection = render(&mut app);
+    assert!(
+        connection.contains("RTC sessions")
+            && connection.contains("[Attach]")
+            && connection.contains("[Disconnect]")
+    );
+    app.key(KeyCode::Esc);
+    assert_eq!(render(&mut app), session);
     assert!(!session.contains("Ports"));
     assert!(!session.contains("fixture message"));
     for shortcut in ["[Sessions]", "[Graph]", "[Mirrors]"] {
@@ -2599,6 +2608,37 @@ fn catalog_transaction(scenario: CatalogScenario) {
 }
 
 #[test]
+fn connection_picker_consumes_keys_and_requires_an_explicit_attach() {
+    let (mut app, peer) = app();
+    let active = app.selected.clone().unwrap();
+    app.entries = vec![RtcSessionEntry::verified(&active)];
+    app.last_session = Some(active.record.clone());
+    app.key(KeyCode::F(4));
+    app.key(KeyCode::Char('T'));
+    app.key(KeyCode::Char('S'));
+    app.key(KeyCode::Char('R'));
+    assert!(app.connection_open && peer.take_request().is_none());
+    assert_eq!(app.selected.as_ref(), Some(&active));
+    // A second attach must not supersede a selection being verified.
+    let (candidate, _peer) = RtcAdapter::test_peer(2);
+    app.session.stage_selection(candidate);
+    app.key(KeyCode::Enter);
+    assert!(!app.connection_open);
+    assert_eq!(app.selected.as_ref(), Some(&active));
+    app.key(KeyCode::F(4));
+    app.key(KeyCode::Char('d'));
+    assert!(app.selected.is_none() && app.connection_open);
+    assert!(app.can_reconnect());
+    app.key(KeyCode::F(4));
+    assert!(!app.connection_open);
+    app.key(KeyCode::F(4));
+    app.entries.clear();
+    app.key(KeyCode::Enter);
+    assert!(app.connection_open);
+    assert!(app.key(KeyCode::Char('q')));
+}
+
+#[test]
 fn failed_verification_is_retained_without_displacing_the_active_session() {
     let (mut app, peer) = app();
     let active = app.selected.clone().unwrap();
@@ -2626,6 +2666,7 @@ fn failed_verification_is_retained_without_displacing_the_active_session() {
     assert_eq!(app.entries[1].record.as_ref(), Some(&candidate));
     assert!(app.verifying_session.is_none());
     assert!(!app.can_reconnect());
+    app.key(KeyCode::F(4));
 
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     let frame = terminal
@@ -2640,6 +2681,7 @@ fn failed_verification_is_retained_without_displacing_the_active_session() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(output.contains("Inaccessible · other · Endpoint disappeared"));
+    app.key(KeyCode::Esc);
     assert!(peer.take_request().is_none());
 
     app.disconnect();
@@ -2666,7 +2708,7 @@ fn failed_verification_is_retained_without_displacing_the_active_session() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(output.contains("Local request history"));
+    assert!(output.contains("Request history"));
     assert!(output.contains("Earlier session or connection generation"));
     assert!(output.contains("Issued session: fixture-id"));
     app.key(KeyCode::Down);

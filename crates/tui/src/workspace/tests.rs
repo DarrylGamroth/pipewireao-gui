@@ -518,6 +518,38 @@ fn paging_past_shape_control_does_not_open_settings_or_change_capacity() {
 }
 
 #[test]
+fn explicit_page_limits_keep_focus_and_wrap_on_large_terminals() {
+    let mut app = app();
+    for panel in [Panel::Graph, Panel::EventLog, Panel::Session] {
+        apply(&mut app, Action::Reveal(panel));
+    }
+    let mut terminal = Terminal::new(TestBackend::new(240, 80)).unwrap();
+    let (rows, mouse) = draw(&mut app, &mut terminal);
+    assert!(rows.iter().any(|r| r.contains("[Per page: Auto]")));
+    let total = mouse.tiles.len();
+    assert!(total >= 3);
+    for limit in [1, 2, 4, 6] {
+        app.key(KeyCode::F(5));
+        let (_, mouse) = draw(&mut app, &mut terminal);
+        assert_eq!(app.workspace.page_limit, Some(limit));
+        assert!(mouse.tiles.len() <= limit);
+        if limit == 1 {
+            assert_eq!(mouse.tiles[0].0, Panel::Session);
+            app.key(KeyCode::Char('<'));
+            draw(&mut app, &mut terminal);
+            assert_eq!(
+                app.workspace.pages(focused_panel(&app)),
+                Some((total - 1, total))
+            );
+            app.key(KeyCode::Char('>'));
+        }
+    }
+    app.key(KeyCode::F(5));
+    assert_eq!(draw(&mut app, &mut terminal).1.tiles.len(), total);
+    assert_eq!(app.workspace.page_limit, None);
+}
+
+#[test]
 fn workspace_grows_in_both_directions_and_restores_tiles_after_resize() {
     let mut app = app();
     let panels = [
@@ -724,9 +756,12 @@ fn layout_catalog_uses_shared_builtin_and_mirror_titles() {
     let terminal = layout_catalog(&app);
 
     for (tab, title) in shared {
-        let terminal_panel = terminal
-            .iter()
-            .find(|(id, _, _)| *id == LayoutPanel::Tab(tab.clone()));
+        let key = if tab == PanelTab::RequestHistory {
+            LayoutPanel::RequestHistory
+        } else {
+            LayoutPanel::Tab(tab.clone())
+        };
+        let terminal_panel = terminal.iter().find(|(id, _, _)| *id == key);
         if tab == PanelTab::FitsInspection {
             assert!(terminal_panel.is_none());
         } else {

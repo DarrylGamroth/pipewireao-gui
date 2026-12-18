@@ -11,10 +11,11 @@ PipeWire nodes and ports, and the Event log.
 cargo run --locked -p pipewireao-tui
 ```
 
-The TUI opens on **RTC → Session** and stays there when you attach or reconnect.
-Click a session and **Attach**, or select with the arrow keys and press Enter.
-Press `r` to discover sessions again, `f` to refresh RTC status, and `d` to
-disconnect. The **Graph** page shows PipeWire nodes and ports for troubleshooting.
+The TUI opens on **RTC → Session**. Open **Connection** with F4 to
+select a session. Click **Attach** or press Enter on the selected row.
+Press `r` to discover sessions again, `C` to reconnect, `d` to disconnect,
+or Esc to return to the panels. Use `f` in Session to refresh RTC status.
+The **Graph** page shows PipeWire nodes and ports for troubleshooting.
 
 With a view configuration that declares correction loops, **Session** shows
 the loop state once the attached RTC is verified and running. Click **Open**
@@ -54,16 +55,18 @@ show or hide it. `[x]` includes a panel in the layout, even on another page.
 `[ ]` hides it. On a narrow terminal, Workspace overlays the grid, and Esc
 returns to the panels.
 
-When the layout needs more room, the TUI divides it into pages in layout
-order. For example, nine panels at four per page give pages of four, four
-and one. Use `<` and `>` or click the arrows around **Page 1/3** to move
+The TUI divides the layout into pages in panel order. Click **Per page**
+or press F5 to cycle through Auto, 1, 2, 4 and 6 panels. Auto fits as many
+panels as the terminal allows. A smaller terminal can show fewer than the
+chosen limit. The limit applies to the current run. Nine panels at four per
+page give pages of four, four and one. Use `<` and `>` or click the arrows
+around **Page 1/3** to move
 between pages. Moving past either end wraps around. Enter on a Workspace
 row jumps to that panel. Resizing keeps the focused panel on screen and
 recalculates the pages. Save Workspace keeps the whole layout. Only the
 current page requests images and mirror maps. Enable background history
 for charts that should continue collecting on other pages.
 
-Use **RTC → Session** for **Attach** and **Disconnect**.
 Use [Arrange and save layouts](#arrange-and-save-layouts) to place panels
 and keep an arrangement for the next launch.
 
@@ -332,12 +335,15 @@ Origins are shown as zero-based `(x, y)` pixels.
 Use the up and down arrows or the mouse to scroll the rows. The left and
 right arrows switch between WFS panels.
 
-The connection and RTC status appear above the workspace. The session list
-shows the result of verification. Use **Reconnect** or `C` to verify and
-attach to the last connected session again. Open **Request history** from
-**RTC > Session** with `i` to inspect the request, its issued session, and the
-RTC outcome. Use the arrow keys to select a request and Page Up or Page Down
-to scroll its details.
+**RTC → Session** shows the session state, lifecycle and loop controls,
+session ID, and current counts for owned nodes, links and discarded buffers.
+Open **Connection** to choose or verify a session. PipeWire observation can
+continue while RTC control is disconnected in the browser.
+
+Open **RTC → Request history** in Workspace to inspect local requests,
+their targets and outcomes. In the TUI, `i` opens this panel from Session.
+Use the arrow keys to select a request and Page Up or Page Down to scroll
+its details.
 
 Open **Event log** under **Diagnostics** to inspect timestamped events and
 errors. Scroll with the arrow keys, Page Up or Page Down, or the mouse wheel.
@@ -400,12 +406,20 @@ write access and lifecycle rules still apply.
 **Acquisition** describes the last acknowledged source snapshot. Use Refresh
 to request RTC status. **Sequence** counts completed steps in the current
 generation. Model time equals sequence times model period. Model rate is the
-reciprocal of that period. Exposure is shown independently. An estimate of
-wall-clock progress uses the change in sequence between distinct successful
-running replies 0.1 to 10 seconds apart. The real-time factor is the estimated
-number of simulated seconds per wall-clock second. Query delays affect these
-estimates. They disappear after 10 seconds without a new reply, on a pause,
-or when the source or generation changes.
+reciprocal of that period. Exposure is shown independently. **Est. progress**
+reports frames per wall-clock second. **Est. real time** multiplies that
+rate by the model period. Both fields show a dash until a rate is available,
+after 10 seconds without updates, on pause or when the source changes.
+
+For live progress, put one simulator and one unfiltered Wavefront RMS
+time series in the same configured group. Its schema must be
+`pipewireao/pupil-opd-rms-nm-f32/1` and its sample period must match the
+model period. While visible, Simulator observes this stream even when
+the chart is closed. The estimate uses frame sequence differences and
+elapsed receipt time, so delivery delays can affect it. Sequence and
+Model time still describe the last source reply. Without a matching source,
+the estimate uses successive successful running replies 0.1 to 10 seconds
+apart. No extra RTC queries are needed.
 
 Expand **Source diagnostics** for control and report details. Configuration
 and identity are in Settings. In the TUI scroll with the arrows or Page Up and

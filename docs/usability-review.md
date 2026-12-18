@@ -118,3 +118,32 @@ The native suite, including the private PipeWire fixtures, passed with **90.76%
 line coverage** (79,381 of 87,464 lines). LCOV recorded hits on 510 of the 526
 changed executable lines. Native and WASM Clippy passed, as did the browser
 release build. The Chromium runs used isolated fixture data.
+
+### RTC session, simulator progress and TUI pages
+
+The `codex/session-parity` worktree started clean at `9c9d093` after the
+display changes merged into main. The separate satellite-spot edits in
+the main checkout stayed outside this test.
+
+The [operator guide](gui-guide.md#terminal-client) describes Connection,
+Request history and page selection. On Classic CPU, F4 opened session
+selection. With Session and Simulator visible, F5 split the display into
+two pages. Moving back to Session released the simulator observation.
+The terminal showed 7.6 frames/s with the RMS chart closed and a configured
+model rate of 500 Hz.
+
+In Chromium, two readings twelve seconds apart showed 6.7 and 5.2 frames/s
+while the last acknowledged sequence stayed at 179666. This exercised the
+live frame estimate past the ten-second expiry of a single reply. The
+browser used a temporary observation-only bridge on loopback. RTC control
+remained disconnected. The existing service on port 8081 stayed up.
+These readings verify presentation under load and do not measure qualified
+real-time performance.
+
+The native coverage script with private PipeWire fixtures passed at **92.16%**
+(90,451 of 98,141 executable lines). LCOV recorded hits on 370 of 388 changed
+lines (95.36%). Native and WASM Clippy, browser dependency checks, the release
+browser review build and the Chromium keyboard and accessibility checks
+passed. The docking test now compares the unordered set of hidden tile IDs
+independently of serialization order and still checks ordered children and
+geometry.

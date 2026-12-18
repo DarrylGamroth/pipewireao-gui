@@ -28,6 +28,18 @@ fn fresh_direct_session_status_establishes_exact_identity_and_lifecycle() {
     assert!(snapshot.connected && snapshot.fresh_status);
     assert_eq!(snapshot.session_id.as_deref(), Some("native-session"));
     assert_eq!(snapshot.state, Some(RtcState::Configuring));
+    assert_eq!(snapshot.session_status(), "Configuring");
+    assert_eq!(snapshot.session_rows().len(), 4);
+    let mut stale = snapshot.clone();
+    stale.fresh_status = false;
+    assert_eq!(stale.session_status(), "Status stale · Refresh required");
+    assert_eq!(
+        stale.session_rows(),
+        [("Session", "native-session".to_owned())]
+    );
+    stale.connected = false;
+    assert_eq!(stale.session_status(), "Disconnected");
+    assert_eq!(stale.session_rows().len(), 1);
     assert!(model.request(RtcCommand::SessionStart).is_ok());
 }
 
