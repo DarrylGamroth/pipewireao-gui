@@ -1,9 +1,6 @@
 //! Read-only expansion of RTC-owned filter graphs embedded in PipeWire nodes.
 use crate::{
-    client::{
-        ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot,
-        PortDirection, PortSnapshot,
-    },
+    client::{ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot},
     rtc::RtcSnapshot,
 };
 use serde::Deserialize;
@@ -28,6 +25,15 @@ pub(crate) struct Graph {
     pub(crate) links: Vec<Link>,
     pub(crate) inputs: Vec<Boundary>,
     pub(crate) outputs: Vec<Boundary>,
+    #[serde(default)]
+    feedback: Vec<Feedback>,
+}
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Feedback {
+    output: String,
+    input: String,
+    delay_frames: u32,
 }
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -62,68 +68,30 @@ pub struct Details {
 }
 
 impl Graph {
-    // The Julia host retains one constraint vector between successful frames.
-    // Its two private endpoints are omitted from the PipeWire boundary. Check
-    // the entire unfiltered boundary so hiding ports cannot create a loop.
-    fn retained_feedback(&self, id: u64, ports: &[PortSnapshot]) -> Option<(usize, usize)> {
-        if self.backend != "Julia" {
+    fn into_details(mut self) -> Option<Details> {
+        // A v2 binding is already resolved to stage endpoints by the RTC.
+        // Keep a single edge list for the text and graphical renderers.
+        if self.feedback.len() > 1 {
             return None;
         }
-        let missing = |side, declared: &[Boundary], name: &str, algorithm: &str| {
-            let mut observed = BTreeSet::new();
-            for port in ports
-                .iter()
-                .filter(|p| p.node_id == id && p.direction == side)
-            {
-                if !observed.insert(port.name.as_str()) {
-                    return None;
-                }
-            }
-            if observed.is_empty() || observed.len() + 1 != declared.len() {
-                return None;
-            }
-            let index = declared.iter().position(|b| b.name == name)?;
-            let (stage, port) = declared[index].endpoint.split_once(':')?;
-            if port != name
-                || observed.contains(name)
-                || !self
-                    .nodes
+        let delayed_link = if let Some(binding) = self.feedback.pop() {
+            if binding.delay_frames != 1
+                || self.links.iter().any(|link| link.input == binding.input)
+                || self
+                    .inputs
                     .iter()
-                    .any(|n| n.name == stage && n.label == algorithm)
-                || !declared
-                    .iter()
-                    .enumerate()
-                    .all(|(i, b)| i == index || observed.remove(b.name.as_str()))
+                    .any(|port| port.endpoint == binding.input)
             {
                 return None;
             }
-            Some(index)
-        };
-        Some((
-            missing(
-                PortDirection::Input,
-                &self.inputs,
-                "constraint-feedback",
-                "closed-loop-correction-f32",
-            )?,
-            missing(
-                PortDirection::Output,
-                &self.outputs,
-                "controller-constraint-feedback",
-                "vdm-feedback-to-controller-f32",
-            )?,
-        ))
-    }
-
-    fn into_details(mut self, id: u64, ports: &[PortSnapshot]) -> Option<Details> {
-        let delayed_link = self.retained_feedback(id, ports).map(|(input, output)| {
-            let index = self.links.len();
             self.links.push(Link {
-                output: self.outputs.remove(output).endpoint,
-                input: self.inputs.remove(input).endpoint,
+                output: binding.output,
+                input: binding.input,
             });
-            index
-        });
+            Some(self.links.len() - 1)
+        } else {
+            None
+        };
         if !valid(&self.name)
             || !matches!(self.backend.as_str(), "Julia" | "FGN")
             || self.nodes.is_empty()
@@ -277,7 +245,11 @@ impl GraphExpansion {
         let Ok(publication) = serde_json::from_str::<Publication>(json) else {
             return;
         };
-        if publication.schema_version != 1 {
+        let has_feedback = publication.graphs.iter().any(|g| !g.feedback.is_empty());
+        if !matches!(
+            (publication.schema_version, has_feedback),
+            (1, false) | (2, true)
+        ) {
             return;
         }
         let key = (owner, hash.clone());
@@ -295,7 +267,7 @@ impl GraphExpansion {
             if nodes.next().is_some() || id == owner {
                 continue;
             }
-            let Some(mut info) = graph.into_details(id.object_id, &snapshot.ports) else {
+            let Some(mut info) = graph.into_details() else {
                 return;
             };
             if retain && let Some(previous) = old.remove(&id) {
@@ -395,6 +367,47 @@ pub(crate) mod tests {
         graphs.sync(&snapshot, &rtc, true);
         assert!(graphs.details.is_empty());
     }
+    #[test]
+    fn only_declared_one_frame_feedback_is_displayed() {
+        let mut doc: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        let pair = serde_json::json!({"output":"b:return","input":"a:previous","delay_frames":1});
+        for (version, feedback, valid) in [
+            (2, serde_json::json!([pair]), true),
+            (1, serde_json::json!([pair]), false),
+            (2, serde_json::json!([pair, pair]), false),
+            (
+                2,
+                serde_json::json!([{"output":"b:return","input":"a:previous","delay_frames":2}]),
+                false,
+            ),
+            (
+                2,
+                serde_json::json!([{"output":"c:return","input":"a:previous","delay_frames":1}]),
+                false,
+            ),
+            (
+                2,
+                serde_json::json!([{"output":"b:return","input":"a:raw","delay_frames":1}]),
+                false,
+            ),
+        ] {
+            doc["schema_version"] = version.into();
+            doc["graphs"][0]["feedback"] = feedback;
+            let (snapshot, rtc) = fixture(&doc.to_string(), "compute");
+            let mut graphs = GraphExpansion::default();
+            graphs.sync(&snapshot, &rtc, true);
+            let details = graphs.view(&snapshot.nodes[1]);
+            assert_eq!(details.is_some(), valid);
+            if let Some(info) = details {
+                assert!(
+                    info.rows
+                        .iter()
+                        .any(|row| row.trim() == "b:return ─ z⁻¹ → a:previous")
+                );
+            }
+        }
+    }
+
     #[test]
     fn invalid_and_unverified_publications_do_not_attach() {
         for json in [

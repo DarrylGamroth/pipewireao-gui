@@ -674,13 +674,14 @@ mod tests {
     }
 
     #[test]
-    fn retained_pair_uses_the_full_controller_boundary_even_when_ports_are_filtered() {
+    fn declared_feedback_survives_connected_port_filtering() {
         let graph = json!({
-            "schema_version":1,"graphs":[{"name":"compute","backend":"Julia",
-            "nodes":[{"name":"a","label":"closed-loop-correction-f32"},{"name":"b","label":"vdm-feedback-to-controller-f32"}],
+            "schema_version":2,"graphs":[{"name":"compute","backend":"Julia",
+            "nodes":[{"name":"a","label":"Gain"},{"name":"b","label":"Sink"}],
             "links":[{"output":"a:x","input":"b:y"}],
-            "inputs":[{"name":"raw","endpoint":"a:raw"},{"name":"constraint-feedback","endpoint":"a:constraint-feedback"}],
-            "outputs":[{"name":"result","endpoint":"b:out"},{"name":"controller-constraint-feedback","endpoint":"b:controller-constraint-feedback"}]}]
+            "feedback":[{"output":"b:return","input":"a:previous","delay_frames":1}],
+            "inputs":[{"name":"raw","endpoint":"a:raw"}],
+            "outputs":[{"name":"result","endpoint":"b:out"}]}]
         });
         let (mut snapshot, rtc) = fixture(&graph.to_string(), "compute");
         let port = |id, direction, name: &str| PortSnapshot {
@@ -693,14 +694,6 @@ mod tests {
         let mut graphs = GraphExpansion::default();
         let owner = snapshot.nodes[1].identity.unwrap();
         snapshot.ports = vec![port(1, PortDirection::Input, "raw")];
-        graphs.sync(&snapshot, &rtc, true);
-        assert!(
-            graphs
-                .view(&snapshot.nodes[1])
-                .unwrap()
-                .delayed_link
-                .is_none()
-        );
         snapshot
             .ports
             .push(port(2, PortDirection::Output, "result"));
@@ -729,18 +722,6 @@ mod tests {
                 flow.show(ui, node.rect, &ty);
             }
         });
-        snapshot
-            .ports
-            .push(port(3, PortDirection::Input, "constraint-feedback"));
-        snapshot.graph_revision += 1;
-        graphs.sync(&snapshot, &rtc, true);
-        assert!(
-            graphs
-                .view(&snapshot.nodes[1])
-                .unwrap()
-                .delayed_link
-                .is_none()
-        );
     }
 
     #[test]

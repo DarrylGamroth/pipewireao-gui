@@ -64,16 +64,17 @@ Classic pairs the last two endpoints internally using the runtime’s
 successful publication. The graph shows the return path inside the controller
 with a z⁻¹ marker. It requires no external PipeWire link.
 
-The version 1 publication omits the host’s delay binding. The reader
-recognizes the Julia host convention only when the two canonical endpoints
-belong to the expected algorithms and all other declared inputs and outputs
-match the observed ports. It checks the complete snapshot before applying
-**Connected ports only**. With incomplete or ambiguous evidence the view
-keeps the published boundary labels.
+The RTC publishes retained connections in version 2 as a per-graph
+`feedback` array. Each binding names its internal output and input and
+sets `delay_frames` to 1. The shared reader draws the declared return
+even when **Connected ports only** hides external ports. The TUI shows
+the same z⁻¹ annotation in its link list. Version 1 graphs show their
+declared boundaries unchanged. Neither missing PipeWire ports nor names
+imply feedback.
 
 The [shared reader](../crates/client/src/filter_graph.rs) checks the selected
 session, its NodeInfo publication and SHA-256, unique node names, object
-serials and connection generation. The RTC supplies a version 1 JSON document
+serials and connection generation. The RTC supplies a versioned JSON document
 in `pipewireao.rtc.session.graphs`, with the hex digest in
 `pipewireao.rtc.session.graphs.sha256`. Missing or ambiguous data leaves the
 ordinary PipeWire graph usable. Replacing the session, controller or

@@ -94,3 +94,31 @@ sample acknowledgement timeouts. The cause of the disconnects was not
 established. The two-second timeout was unchanged.
 The Classic controller stayed running on CPU with the correction loop
 closed. No hardware or timing qualification was performed.
+
+## RTC-declared feedback
+
+The paired `codex/inline-flow` checkouts under `~/.codex/worktrees/inline-flow`
+started this change at GUI `afbb379` and RTC `32f95faa`, both clean.
+The existing RTC main checkout retained its 13 local changes.
+
+The RTC session configuration tests passed on Julia 1.13.5 using the
+installed dependency environment with the RTC package path redirected to
+the checkout. The project requires Julia 1.13. The tests include 22 graph
+publication assertions covering aliases, mixed Julia and FGN owners, digest,
+private data exclusion and invalid bindings.
+
+An offline call to `graph_publication` with Classic's installed CPU owner
+arguments and graph file produced 3,696 bytes of version 2 JSON. The shared
+Rust reader resolved 11 stages, 10 ordinary links, 20 external inputs,
+8 external outputs and one z⁻¹ return from `vdm-feedback-to-controller`
+to `closed-loop-correction`. This replaces the boundary inference above.
+A standalone LLVM coverage run used the reader source with only its test
+snapshot construction adapted for external access. It covered 312 of 325
+lines including tests. This was focused coverage, not workspace coverage.
+
+The GUI library passed 1,251 tests with two external fixture tests ignored.
+The TUI passed 164 tests. The browser passed the locked wasm32 cargo check.
+The flow test retained the delay under connected
+port filtering with unrelated stage names. The installed session and browser
+were left unchanged. Older readers reject version 2 and need updating with
+the publisher to retain graph expansion.
