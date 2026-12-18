@@ -289,6 +289,74 @@ and Ack receipt on the same server clock before changing the deadline.
 Test limiting replay to consumers that need it, including a chart joining
 an existing stream. Preserve generation checks and explicit gaps.
 
+### Classic acknowledgement follow-up, 2026-12-18
+
+Reviewed `codex/disconnected-workspace` from `c092b4c` and fast-forwarded
+`main` to `fa0b22b`. An isolated release build from that commit excluded
+the main checkout's pre-existing satellite-spot work. The production
+browser bundle was unchanged. Classic ran on CPU throughout.
+
+The LAN service logged 36 sample acknowledgement timeouts between
+23:56:09 and 00:02:37 Pacific (Dec 17–18), distinct from ten delivery
+or transfer timeouts. Two later read-only Playwright connections from
+the server to the LAN address on port 8081 produced four additional
+acknowledgement timeouts. Four fresh Chromium connections without network
+tracing succeeded. These trials sample different timings and do not
+measure the failure rate on an operator's workstation.
+
+#### Replay at connection
+
+Run a separate loopback bridge with retained chart history, controls
+disabled and the same browser bundle. Allow 5,000 frames to accumulate.
+Connect fresh headless Chromium 159.0.8154.6 profiles (SwiftShader,
+1680 × 960, nice 10) and leave the default panels open for seven seconds.
+In a temporary build, log socket and sample IDs in
+`crates/bridge/src/async_service.rs`. Time batch availability, completion
+of history and sample writes, and receipt of Ack against the sample
+deadline minus two seconds on the same monotonic clock. Write completion
+is local to the server. Separately time Subscribe to Ack send in the page.
+
+With both history charts closed, the browser requested 5,665,440 bytes
+of DM command history and 7,645,600 bytes of WFS slopes history. The
+raw array subscription in `crates/client/src/browser_adapter/socket.rs`
+requests history even for live displays. The bridge starts the two-second
+timer before preparing and writing those messages. A retry replays them.
+
+First WFS slopes delivery, milliseconds, in trial order. The first three
+timings use the server clock. The last uses the browser clock.
+
+| Driver | Batch ready | Sample written | Ack received | Subscribe to Ack send |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium debugging pipe | 11.6 | 129.3 | 698.1 | 723 |
+| Playwright | 6.9 | 1136.8 | Timeout | 2025 |
+| Debugging pipe with Network enabled | 7.9 | 47.3 | 1221.8 | 1229 |
+| Playwright | 11.5 | 72.1 | Timeout | 2098 |
+
+In both failures the browser sent Ack within 23 ms of the final chunk,
+reported WebSocket 1006 and retried. The bridge received the retry Acks
+in 281 and 345 ms. One write sequence consumed over half the
+budget while the other finished in 72 ms. The data do not isolate the
+remaining delay between transport, browser dispatch and instrumentation.
+The longest browser tasks were 160 and 143 ms in those runs.
+
+#### UI polling during live delivery
+
+With Wavefront RMS open, select Add → X–Y. Three fresh Playwright runs
+timed the 15 × 11 pixel canvas read for the Back arrow at 1.47, 2.60
+and 3.01 seconds, with zero, four and four acknowledgement timeouts.
+The bridge completed the affected sample writes in under 1 ms. Two
+test-only runs using the detached canvas option above had no timeouts
+and longest tasks of 168 and 142 ms. Separately delaying only animation
+frame callbacks for 500 ms and 2350 ms while WebSocket events continued
+produced zero and four timeouts respectively.
+
+First test plain Back or a drawn icon. Request replay only for consumers
+that need it, checking charts added to an existing live stream, hidden
+history, reconnects, generation boundaries and gaps. Repeat on a remote
+GPU browser without tracing. These results explain two reproducible
+failure modes. They do not attribute every earlier disconnect or justify
+changing the timeout. The timing probes ran only in the test build and pages.
+
 ## Optical queue and client polling, 2026-12-15
 
 Both worktrees are on `codex/optical-history` under
