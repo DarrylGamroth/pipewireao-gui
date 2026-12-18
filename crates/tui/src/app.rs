@@ -144,6 +144,8 @@ pub struct App {
     pub session_row: usize,
     pub connection_open: bool,
     pub node_row: usize,
+    pub filter_graphs: pipewireao_gui::filter_graph::GraphExpansion,
+    pub graph_scroll: usize,
     pub loop_row: usize,
     pub page: Page,
     pub workspace: crate::workspace::Workspace,
@@ -198,6 +200,8 @@ impl App {
             session_row: 0,
             connection_open: false,
             node_row: 0,
+            filter_graphs: Default::default(),
+            graph_scroll: 0,
             loop_row: 0,
             page: Page::default(),
             workspace: crate::workspace::Workspace::default(),
@@ -818,6 +822,9 @@ impl App {
             self.disconnect();
             return true;
         }
+        let matches = self.graph_matches();
+        self.filter_graphs
+            .sync(self.graph.snapshot(), self.rtc.snapshot_ref(), matches);
         changed |= self.measurements.expire_spectra(Instant::now());
         changed |= self.wfs.tick_sources();
         for view in &mut self.mirrors.views {
@@ -832,6 +839,9 @@ impl App {
         let now = self.started.elapsed().as_secs_f64();
         for view in &mut self.mirrors.views {
             view.update_dm_control_at(self.rtc.snapshot_ref(), now);
+            if matches {
+                view.sync_dm_settings(self.graph.snapshot());
+            }
         }
         changed |= self.submit_mirror_edit(now);
         changed |= self.update_loops();
@@ -903,7 +913,11 @@ impl App {
         } else {
             Err("The shape-control target changed. Inspect the current offset".into())
         };
-        let result = result.and_then(|(command, file)| {
+        let result = result.and_then(|(command, mut file)| {
+            pipewireao_gui_native::artifact_loader::StagedFile::attach_settings(
+                &mut file,
+                view.dm_control_state().and_then(|c| c.issued_settings()),
+            );
             self.session
                 .submit(
                     &mut self.rtc,
@@ -1077,6 +1091,19 @@ impl App {
         let (settings, view, display) = self.mirrors.settings_parts().expect("Settings are open");
         settings.key(key, view, self.rtc.snapshot_ref(), session_matches, display);
         true
+    }
+
+    pub fn toggle_graph(&mut self) {
+        self.graph_scroll = 0;
+        if let Some(id) = self
+            .graph
+            .snapshot()
+            .nodes
+            .get(self.node_row)
+            .and_then(|node| node.identity)
+        {
+            self.filter_graphs.toggle(id);
+        }
     }
 
     pub fn graph_matches(&self) -> bool {
@@ -2086,6 +2113,23 @@ impl App {
                     self.mirrors.set_actuator(panel, index);
                 }
             }
+            KeyCode::Enter if self.page == Page::Graph && plain_press => self.toggle_graph(),
+            KeyCode::PageDown | KeyCode::PageUp if self.page == Page::Graph => {
+                if let Some(info) = self
+                    .graph
+                    .snapshot()
+                    .nodes
+                    .get(self.node_row)
+                    .and_then(|n| self.filter_graphs.view(n))
+                    .filter(|i| i.expanded)
+                {
+                    self.graph_scroll = if key == KeyCode::PageUp {
+                        self.graph_scroll.saturating_sub(5)
+                    } else {
+                        (self.graph_scroll + 5).min(info.rows.len().saturating_sub(1))
+                    };
+                }
+            }
             KeyCode::Enter if self.page == Page::Measurements => self.toggle_measurement(),
             KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
                 if self.page == Page::Measurements =>
@@ -2118,6 +2162,7 @@ impl App {
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
                 if self.page == Page::Graph =>
             {
+                self.graph_scroll = 0;
                 let (row, count) = (&mut self.node_row, self.graph.snapshot().nodes.len());
                 *row = list_row(*row, count, key).unwrap_or(*row);
             }

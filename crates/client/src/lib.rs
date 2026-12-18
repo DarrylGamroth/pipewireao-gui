@@ -33,6 +33,7 @@ pub mod engineering;
 pub mod event_log;
 pub mod export;
 pub mod file_transfer;
+pub mod filter_graph;
 pub mod fits_export;
 pub mod fits_inspection;
 pub mod graph_panel;

@@ -168,6 +168,15 @@ enum Session {
     Fake(test_support::FakeSession),
 }
 impl Session {
+    fn publish_settings(&self, json: &str) {
+        match self {
+            Self::Selected(c) => c.publish_settings(json),
+            Self::Locator(c) => c.publish_settings(json),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fake(_) => {}
+        }
+    }
+
     fn instrument_definition(&self) -> Option<Result<InstrumentDefinition, String>> {
         match self {
             Self::Selected(c) => c.instrument_definition(),
@@ -192,13 +201,11 @@ impl Session {
         deadline: Instant,
         stopped: impl Fn() -> bool,
     ) -> Result<Reply, ClientError> {
-        match (self, command) {
-            (Self::Selected(c), Command::Status) => c.request_status(deadline, stopped),
-            (Self::Locator(c), Command::Status) => c.request_status(deadline, stopped),
-            (Self::Selected(c), _) => c.request(command, deadline),
-            (Self::Locator(c), _) => c.request(command, deadline),
+        match self {
+            Self::Selected(c) => c.request_with_observation_retry(command, deadline, stopped),
+            Self::Locator(c) => c.request_with_observation_retry(command, deadline, stopped),
             #[cfg(any(test, feature = "test-support"))]
-            (Self::Fake(c), _) => c.request(command, deadline),
+            Self::Fake(c) => c.request(command, deadline),
         }
     }
 
@@ -348,7 +355,7 @@ impl RtcAdapter {
             let binding = Binding::from_locator(&path).map_err(inaccessible)?;
             let mut client = Client::connect(binding.clone(), deadline).map_err(inaccessible)?;
             let reply = client
-                .request_status(deadline, || false)
+                .request_with_observation_retry(&Command::Status, deadline, || false)
                 .map_err(|e| inaccessible(e.to_string()))?;
             let (lifecycle, query_token) = match reply {
                 Reply::SessionCompletion(completion) => {
@@ -651,7 +658,21 @@ impl RtcAdapter {
                         ),
                     };
                     if let Some(file) = &queued.artifact {
-                        let consumed_or_not_sent = matches!(
+                        let submitted = matches!(
+                            &event,
+                            RtcEvent::Reply {
+                                reply: RtcReply {
+                                    accepted: Some(true),
+                                    response: Ok((
+                                        RtcOutcome::Submitted,
+                                        RtcResult::Parameter { .. }
+                                    )),
+                                    ..
+                                },
+                                ..
+                            }
+                        );
+                        let not_sent = matches!(
                             &event,
                             RtcEvent::NotSent { .. }
                                 | RtcEvent::Reply {
@@ -661,19 +682,11 @@ impl RtcAdapter {
                                     },
                                     ..
                                 }
-                                | RtcEvent::Reply {
-                                    reply: RtcReply {
-                                        accepted: Some(true),
-                                        response: Ok((
-                                            RtcOutcome::Submitted,
-                                            RtcResult::Parameter { .. }
-                                        )),
-                                        ..
-                                    },
-                                    ..
-                                }
                         );
-                        file.retain_on_drop(!consumed_or_not_sent);
+                        file.retain_on_drop(!(submitted || not_sent));
+                        if submitted && let Some(json) = &file.settings {
+                            session.publish_settings(json);
+                        }
                     }
                     // A consumer can submit the next operation as soon as it receives the event.
                     // Dispose of the artifact under admission, including on detach.

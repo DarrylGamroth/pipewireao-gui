@@ -514,6 +514,7 @@ fn dm_vector_requires_verified_view_exact_parameter_and_current_native_queue_ide
             unreachable!()
         };
         envelope.action = Action::DmOffset {
+            settings: None,
             request,
             source,
             view_id: "mirror".into(),

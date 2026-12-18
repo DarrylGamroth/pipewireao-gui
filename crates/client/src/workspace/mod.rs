@@ -334,6 +334,11 @@ pub fn show_dock(
 
     let now = ui.input(|input| input.time);
     reconcile_controls(renderer.views, renderer.rtc_snapshot, now);
+    if renderer.session_matches {
+        for view in renderer.views.iter_mut() {
+            view.sync_dm_settings(renderer.snapshot);
+        }
+    }
     let docked_tabs = tiles.docked_visible();
     let update = PanelUpdate {
         rtc: renderer.rtc_snapshot,

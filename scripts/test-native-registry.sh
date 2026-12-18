@@ -29,6 +29,7 @@ context.modules = [
     { name = libpipewire-module-scheduler-v1 }
     { name = libpipewire-module-protocol-native }
     { name = libpipewire-module-access }
+    { name = libpipewire-module-client-node }
     { name = libpipewire-module-spa-node-factory }
 ]
 context.objects = [
@@ -58,6 +59,7 @@ fi
 for test in \
     connects_and_receives_the_initial_registry \
     source_commands_reject_replaced_nodes_and_release_retained_resources \
+    peer_settings_and_rtc_graph_follow_node_info \
     observer_survives_transient_client_globals \
     shared_sources_retire_without_stopping_registry_peers \
     sample_socket_keeps_reading_registry_across_subscription_changes

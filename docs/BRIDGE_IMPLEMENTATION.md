@@ -43,7 +43,17 @@ cancels held edits. A new connection requires fresh enablement and sends no
 prior edit again. Without RTC permission, `/rtc` returns 404. Messages are
 limited to 1 MiB and vectors to 65,536 Float32 values. RTC requests share one
 native operation permit across control clients, independent of `/samples`
-credits. A sample
+credits.
+
+When the host advertises `shape_settings_v1` in `/backend-capabilities`,
+the browser may append one Bytes POD to DmOffset after the Float array.
+It contains up to 16 KiB of UTF-8 JSON describing the issued contributions.
+The adapter checks session and source identity and keeps the existing
+admission and staging path for the vector. Older hosts receive the original
+request. Other clients read the optional controller property through the
+events registry. See [shared shape settings](workstation-design.md#share-shape-settings-across-clients).
+
+A sample
 subscription accepts only a declared `pipewireao.queue` source output. It
 supports gray 8-bit and little-endian gray 16-bit video, plus rank-one and
 rank-two ndarray outputs admitted by the existing PipeWireAO queue formats.

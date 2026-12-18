@@ -612,7 +612,7 @@ struct Resources {
     marker_node: Option<BoundNode>,
     filter_error: Arc<Mutex<Option<(String, Instant)>>>,
     _filter_listener: pw::filter::FilterListenerRc<'static, ()>,
-    _marker: pw::filter::FilterRc,
+    marker: pw::filter::FilterRc,
     _registry_listener: pw::registry::Listener,
     _core_listener: pw::core::Listener,
     registry: pw::registry::RegistryRc,
@@ -861,7 +861,7 @@ impl Resources {
             marker_node: None,
             filter_error,
             _filter_listener: filter_listener,
-            _marker: marker,
+            marker,
             _registry_listener: registry_listener,
             _core_listener: core_listener,
             registry,
@@ -1082,6 +1082,14 @@ impl Client {
         self.observation.borrow().instrument.clone()
     }
 
+    pub(crate) fn publish_settings(&self, json: &str) {
+        if let Some(resources) = &self.resources {
+            let props = properties! {pipewireao_gui::dm_control::SHAPE_PROPERTY=>json};
+            // Optional peer presentation must never change a native outcome.
+            let _ = resources.marker.update_properties(props.dict());
+        }
+    }
+
     /// Immutable live identity from this exact owner binding.
     #[must_use]
     pub fn live_uuid(&self) -> Option<String> {
@@ -1093,14 +1101,15 @@ impl Client {
         state.uuid.clone()
     }
 
-    /// Request fresh Status, retrying only a correlated busy rejection.
-    pub(crate) fn request_status(
+    /// Retry only idempotent observations after a correlated busy rejection.
+    pub(crate) fn request_with_observation_retry(
         &mut self,
+        command: &Command,
         deadline: Instant,
         stopped: impl Fn() -> bool,
     ) -> Result<Reply, ClientError> {
-        retry_busy_status(deadline, stopped, |deadline| {
-            self.request(&Command::Status, deadline)
+        retry_busy_observation(command, deadline, stopped, |deadline| {
+            self.request(command, deadline)
         })
     }
 
@@ -1194,11 +1203,22 @@ impl Client {
     }
 }
 
-fn retry_busy_status(
+fn retry_busy_observation(
+    command: &Command,
     deadline: Instant,
     stopped: impl Fn() -> bool,
     mut request: impl FnMut(Instant) -> Result<Reply, ClientError>,
 ) -> Result<Reply, ClientError> {
+    if !matches!(
+        command,
+        Command::Status
+            | Command::Groups
+            | Command::Properties(_)
+            | Command::PropertyGeneration(..)
+            | Command::ParameterGeneration(..)
+    ) {
+        return request(deadline);
+    }
     let retry_until = deadline.min(Instant::now() + STATUS_RETRY_WINDOW);
     let mut reply = request(deadline)?;
     while matches!(&reply, Reply::SessionRejection(rejection) if rejection.header.result == -libc::EBUSY)

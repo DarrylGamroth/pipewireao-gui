@@ -33,7 +33,7 @@ fn adapter_action(
             Err("Browser parameter updates require a prepared artifact handle; native paths are not accepted".into()),
         (RtcAdapterRequest::Enable(enabled), None) => Ok(Action::Enable(enabled)),
         (RtcAdapterRequest::Command(request), None) => Ok(Action::Command(request)),
-        (RtcAdapterRequest::DmOffset {request,view_id,source,values}, None) => Ok(Action::DmOffset {request,view_id,source,values}),
+        (RtcAdapterRequest::DmOffset {request,view_id,source,values,settings}, None) => Ok(Action::DmOffset {request,view_id,source,values,settings}),
     }
 }
 

@@ -4,7 +4,7 @@ import hashlib
 import json
 import struct
 
-from browser_fixture import Fixture, boolean, fields, long, pod, pod_id, record, registry, text
+from browser_fixture import Fixture, boolean, envelope, fields, long, pod, pod_id, record, registry, text
 from live_review import state, wait_state, connect
 from review import click, text_at
 from rtc_ui_review import edit_numeric
@@ -71,7 +71,12 @@ class DmFixture(Fixture):
             generation=1, session=self.session, json=self.instrument_json,
             sha256=self.instrument_sha256, error=None)))
 
-    def graph_registry(self, extra_nodes=()):
+    def observation_handshake(self, route, path, hello):
+        if path == '/events':
+            self.observer = route
+        super().observation_handshake(route, path, hello)
+
+    def graph_registry(self, extra_nodes=(), revision=1):
         session = self.session
         info = {
             'node.name': session['node_name'],
@@ -89,7 +94,7 @@ class DmFixture(Fixture):
             text('Application/Control'), text('running'), text(''), long(0), long(0),
             text(''), text(''), record(*(record(text(key), text(value)) for key, value in info.items())),
             pod(1), pod(1))
-        return registry(extra_nodes=(endpoint, *extra_nodes))
+        return registry(extra_nodes=(endpoint, *extra_nodes), revision=revision)
 
     def initial_sample(self, route, selection):
         assert not selection, selection
@@ -131,7 +136,11 @@ class DmFixture(Fixture):
                 return
             if opcode == 3:  # DmOffset
                 assert self.enabled and self.held_status
-                _, view, source, vector = body
+                _, view, source, vector, *settings = body
+                if settings:
+                    assert len(settings) == 1 and settings[0][0] == 9
+                    self.settings = json.loads(settings[0][1])
+                    assert self.settings['serial'] == 100 and self.settings['session'] == session['session_id']
                 assert pod(*view) == text('mirror')
                 _, object_id, serial = fields(pod(*source))
                 assert (pod(*object_id), pod(*serial)) == (long(10), long(100))
@@ -173,6 +182,8 @@ def edit_fixture_piston(page):
 def dm_drag(page, url):
     """Keep the final slider position while the first edit awaits verification."""
     fixture = DmFixture(page)
+    page.route('**/backend-capabilities', lambda route: fixture.resource(
+        route, json.dumps(dict(native_parity=fixture.full, shape_settings_v1=True))))
     page.goto(url)
     page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
     connect(page)
@@ -203,7 +214,24 @@ def dm_drag(page, url):
     fixture.sample(fixture.offset_source, 2, shape=(1,), schema=OFFSET_SCHEMA, value=first)
     wait_state(page, 'state.rtc.dm_issued.values[0] > 0.012')
     assert fixture.offsets == [(4, 6, first), (4, 6, latest)], fixture.offsets
-    return dict(first=first, latest=latest)
+    assert abs(fixture.settings['coefficients'][0] - latest) < 1e-7
+    socket.send(fixture.offset_replies[1])
+    fixture.sample(fixture.offset_source, 3, shape=(1,), schema=OFFSET_SCHEMA, value=latest)
+    wait_state(page, "state.rtc.dm_controls[0].acknowledged && !state.rtc.dm_controls[0].awaiting_observation && state.rtc.dm_controls[0].observed[0] > 0.012")
+    # Another UI moves the slider. Its controller metadata arrives after readback.
+    fixture.sample(fixture.offset_source, 4, shape=(1,), schema=OFFSET_SCHEMA, value=-.01)
+    wait_state(page, "state.rtc.dm_controls[0].observed[0] < 0")
+    peer = dict(fixture.settings, coefficients=[-.01])
+    props = record(record(text('pipewireao.rtc-control.profile'), text('pipewireao.rtc.controller/1')),
+                   record(text('pipewireao.ui.shape.v1'), text(json.dumps(peer))))
+    marker = record(pod_id(70), long(700), text('second-client'), text('Control'),
+                    text('running'), text(''), long(0), long(0), text(''), text(''),
+                    props, pod(1), pod(1))
+    fixture.observer.send(envelope(2, fixture.graph_registry((marker,), revision=2)))
+    wait_state(page, "state.rtc.dm_controls[0].coefficients[0] < -0.009")
+    control = state(page)['rtc']['dm_controls'][0]
+    assert not control['queued'] and not control['error'] and len(fixture.offsets) == 2
+    return dict(first=first, latest=latest, peer=control['coefficients'][0])
 
 
 def dm_deadline(page, url, elapsed_ms):

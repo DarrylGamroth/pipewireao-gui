@@ -67,6 +67,10 @@ pub enum InitialStatus {
 }
 
 impl Connection {
+    pub(crate) fn publish_settings(&self, json: &str) {
+        self.client.publish_settings(json);
+    }
+
     pub fn instrument_definition(
         &self,
     ) -> Option<Result<pipewireao_gui::operator_view::instrument::InstrumentDefinition, String>>
@@ -86,12 +90,14 @@ impl Connection {
         self.client.request(command, deadline)
     }
 
-    pub(crate) fn request_status(
+    pub(crate) fn request_with_observation_retry(
         &mut self,
+        command: &Command,
         deadline: Instant,
         stopped: impl Fn() -> bool,
     ) -> Result<Reply, ClientError> {
-        self.client.request_status(deadline, stopped)
+        self.client
+            .request_with_observation_retry(command, deadline, stopped)
     }
 }
 
@@ -166,7 +172,7 @@ fn finish_status(
     deadline: Instant,
 ) -> Result<Connection, DiscoveryEntry> {
     let reply = client
-        .request_status(deadline, || false)
+        .request_with_observation_retry(&Command::Status, deadline, || false)
         .map_err(|e| inaccessible(record, e.to_string()))?;
     let (initial_status, lifecycle, token) = match reply {
         Reply::SessionCompletion(completion) => {

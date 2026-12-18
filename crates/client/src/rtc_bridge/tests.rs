@@ -55,6 +55,7 @@ fn parameters() -> RtcCommand {
 }
 fn dm(values: Vec<f32>) -> Request {
     wire(Action::DmOffset {
+        settings: None,
         request: native(parameters()),
         view_id: "mirror".into(),
         source: NodeIdentity::with_object_serial(
@@ -64,6 +65,21 @@ fn dm(values: Vec<f32>) -> Request {
         ),
         values,
     })
+}
+#[test]
+fn dm_peer_settings_roundtrip_is_bound_to_offset_source_and_session() {
+    let mut r = dm(vec![0.01, 0.02]);
+    if let Action::DmOffset { settings, .. } = &mut r.action {
+        let json = r#"{"session":"session","serial":18446744073709551615,"binding":"test","manual":[0.01,0.02],"coefficients":[],"fourier":[]}"#;
+        *settings = Some(Box::new(
+            crate::dm_control::ShapeSettings::decode(json).unwrap(),
+        ));
+    }
+    roundtrip(r.clone());
+    if let Action::DmOffset { source, .. } = &mut r.action {
+        source.object_serial = Some(10);
+    }
+    assert!(encode_request(&r).is_err());
 }
 #[test]
 fn request_widths_commands_and_identity_roundtrip() {

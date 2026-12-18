@@ -607,6 +607,8 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("q", "Quit"),
         ],
         (_, Page::Graph) => &[
+            ("Enter", "Expand/collapse"),
+            ("PgUp/PgDn", "Scroll graph"),
             ("↑↓", "Node"),
             ("c", "Session"),
             ("m", "Mirrors"),
@@ -1313,14 +1315,47 @@ fn draw_graph(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let area = inner;
+    let graph = app.graph.snapshot();
+    let area = if let Some(info) = graph
+        .nodes
+        .get(app.node_row)
+        .and_then(|node| app.filter_graphs.view(node))
+        .filter(|info| info.expanded)
+    {
+        let [top, detail] =
+            Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(area);
+        let offset = app.graph_scroll.min(
+            info.rows
+                .len()
+                .saturating_sub(detail.height.saturating_sub(2) as usize),
+        );
+        frame.render_widget(
+            List::new(
+                info.rows
+                    .iter()
+                    .skip(offset)
+                    .map(|s| ListItem::new(s.as_str())),
+            )
+            .block(Block::bordered().title(info.title.as_str())),
+            detail,
+        );
+        top
+    } else {
+        area
+    };
     let [nodes, ports] =
         Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)]).areas(area);
-
-    let graph = app.graph.snapshot();
     let rows = graph
         .nodes
         .iter()
-        .map(|node| ListItem::new(node.name.as_str()))
+        .map(|node| match app.filter_graphs.view(node) {
+            Some(info) => ListItem::new(format!(
+                "[{}] {}",
+                if info.expanded { "−" } else { "+" },
+                node.name
+            )),
+            None => ListItem::new(node.name.as_str()),
+        })
         .collect();
     draw_list(
         frame,

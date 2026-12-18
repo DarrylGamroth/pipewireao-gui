@@ -42,6 +42,7 @@ pub struct GraphPanel {
     property_filter: String,
     visibility: visibility::Visibility,
     connected_ports_only: bool,
+    filter_graphs: crate::filter_graph::GraphExpansion,
     layout_cache: topology::Cache,
     property_editor: PropertyEditor,
     port_observation: Option<PortObservation>,
@@ -137,6 +138,12 @@ impl GraphPanel {
         mut rtc: Option<GraphRtcControls<'_>>,
     ) {
         self.update(snapshot);
+        if let Some(controls) = &rtc {
+            self.filter_graphs
+                .sync(snapshot, controls.snapshot, controls.session_matches);
+        } else {
+            self.filter_graphs = Default::default();
+        }
         show_panel_content(
             ui,
             egui::vec2(900.0, 600.0),
@@ -222,6 +229,7 @@ impl GraphPanel {
             )),
             !self.connected_ports_only,
             &mut self.layout_cache,
+            &mut self.filter_graphs,
         );
         self.port_menu_opened = port_menu_opened;
         if self.selected_node() != previous {

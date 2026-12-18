@@ -465,6 +465,7 @@ impl Attachment {
                 (browser, None)
             }
             Action::DmOffset {
+                settings,
                 mut request,
                 view_id,
                 source,
@@ -479,7 +480,8 @@ impl Attachment {
                 // Admission precedes both staging and native submission. Its lifetime
                 // transfers to the native worker, including detached/retiring work.
                 let operation = OperationPermit::reserve(Arc::clone(&self.control.busy))?;
-                let artifact = stage_parameter_values(&binding, &values)?;
+                let mut artifact = stage_parameter_values(&binding, &values)?;
+                crate::artifact_loader::StagedFile::attach_settings(&mut artifact, settings);
                 if let RtcCommand::Parameter { path, .. } = &mut request.command {
                     *path = artifact.path().to_string_lossy().into_owned();
                 }

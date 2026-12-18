@@ -53,11 +53,28 @@ impl Request {
     }
 }
 
+#[cfg(test)]
 pub(super) fn measure(
     snapshot: &ClientSnapshot,
     blocks: &[Block<'_>],
     typography: &Typography,
     show_all_ports: bool,
+) -> Request {
+    measure_with_graphs(
+        snapshot,
+        blocks,
+        typography,
+        show_all_ports,
+        &Default::default(),
+    )
+}
+
+pub(super) fn measure_with_graphs(
+    snapshot: &ClientSnapshot,
+    blocks: &[Block<'_>],
+    typography: &Typography,
+    show_all_ports: bool,
+    graphs: &crate::filter_graph::GraphExpansion,
 ) -> Request {
     let visible_nodes = blocks
         .iter()
@@ -84,7 +101,25 @@ pub(super) fn measure(
         sort_ports(&mut input_ports);
         sort_ports(&mut output_ports);
         let rows = input_ports.len().max(output_ports.len()).max(1);
-        let height = typography.header_height()
+        let mut extra_height = 0.0;
+        let mut detail_width = 0.0_f32;
+        for info in block.nodes().filter_map(|node| graphs.view(node)) {
+            extra_height += typography.port_row_height();
+            detail_width = detail_width.max(
+                typography.text_width(&format!("Collapse {}", info.title), &typography.body)
+                    + 4.0 * typography.padding,
+            );
+            if info.expanded {
+                extra_height += info.rows.len() as f32 * typography.port_row_height();
+                for row in &info.rows {
+                    detail_width = detail_width.max(
+                        typography.text_width(row, &typography.body) + 2.0 * typography.padding,
+                    );
+                }
+            }
+        }
+        let height = extra_height
+            + typography.header_height()
             + PORT_TOP_PADDING
             + rows as f32 * typography.port_row_height()
             + NODE_BOTTOM_PADDING;
@@ -114,10 +149,13 @@ pub(super) fn measure(
                 typography.text_width(&block.class(), &typography.body) + typography.padding * 2.0,
             );
         let width = header_width
+            .max(detail_width)
             .max(port_width)
             .clamp(typography.node_width, typography.node_width.max(720.0));
-        let port_start_y =
-            typography.header_height() + PORT_TOP_PADDING + typography.port_row_height() * 0.5;
+        let port_start_y = extra_height
+            + typography.header_height()
+            + PORT_TOP_PADDING
+            + typography.port_row_height() * 0.5;
         for (ports, x) in [(&input_ports, 0.0), (&output_ports, width)] {
             for (row, port) in ports.iter().enumerate() {
                 port_positions.insert(

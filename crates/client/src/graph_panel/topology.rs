@@ -110,13 +110,15 @@ pub(super) fn show(
     scroll_id: egui::Id,
     show_all_ports: bool,
     cache: &mut Cache,
+    graphs: &mut crate::filter_graph::GraphExpansion,
 ) -> bool {
     let typography = Typography::new(ui);
-    let layout = match cache.get(layout::measure(
+    let layout = match cache.get(layout::measure_with_graphs(
         snapshot,
         blocks,
         &typography,
         show_all_ports,
+        graphs,
     )) {
         Ok(layout) => layout,
         Err(error) => {
@@ -135,6 +137,7 @@ pub(super) fn show(
         return false;
     }
 
+    let mut toggle = None;
     let mut port_menu_opened = false;
     let viewport_height = viewport_height(ui.available_height());
     egui::Frame::canvas(ui.style()).show(ui, |ui| {
@@ -273,6 +276,9 @@ pub(super) fn show(
                         ui.visuals().weak_text_color(),
                     );
 
+                    if let Some(id) = show_filter_graphs(ui, block, rect, &typography, graphs) {
+                        toggle = Some(id);
+                    }
                     paint_ports(
                         &painter,
                         geometry,
@@ -324,7 +330,63 @@ pub(super) fn show(
                 }
             });
     });
+    if let Some(id) = toggle {
+        graphs.toggle(id);
+        ui.ctx().request_repaint();
+    }
     port_menu_opened
+}
+
+fn show_filter_graphs(
+    ui: &mut egui::Ui,
+    block: &Block<'_>,
+    rect: egui::Rect,
+    typography: &Typography,
+    graphs: &crate::filter_graph::GraphExpansion,
+) -> Option<crate::client::NodeIdentity> {
+    let mut toggle = None;
+    let height = typography.port_row_height();
+    let mut y = rect.top() + typography.header_height() + height * 0.5;
+    for node in block.nodes() {
+        let Some(details) = graphs.view(node) else {
+            continue;
+        };
+        let label = format!(
+            "{} {}",
+            if details.expanded {
+                "Collapse"
+            } else {
+                "Expand"
+            },
+            details.title
+        );
+        let bounds = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, y),
+            egui::vec2(rect.width() - 2.0 * typography.padding, height),
+        );
+        if ui
+            .put(bounds, egui::Button::new(label).truncate())
+            .on_hover_text(&details.title)
+            .clicked()
+        {
+            toggle = node.identity;
+        }
+        y += height;
+        if details.expanded {
+            for row in &details.rows {
+                let bounds = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, y),
+                    egui::vec2(rect.width() - 2.0 * typography.padding, height),
+                );
+                ui.put(
+                    bounds,
+                    egui::Label::new(row).truncate().halign(egui::Align::Min),
+                );
+                y += height;
+            }
+        }
+    }
+    toggle
 }
 
 fn viewport_height(available_height: f32) -> f32 {
@@ -430,6 +492,72 @@ fn paint_ports(
 mod tests {
     use super::*;
     use crate::client::{ConnectionGeneration, LinkSnapshot, NodeSnapshot, PortSnapshot};
+
+    #[test]
+    fn filter_graph_expands_inside_its_node_and_collapses() {
+        use crate::filter_graph::{
+            GraphExpansion,
+            tests::{SAMPLE, fixture},
+        };
+        let (snapshot, rtc) = fixture(SAMPLE, "compute");
+        let mut graphs = GraphExpansion::default();
+        graphs.sync(&snapshot, &rtc, true);
+        let context = egui::Context::default();
+        let mut cache = Cache::default();
+        let mut frame = |events| {
+            context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        &snapshot,
+                        &blocks(&snapshot),
+                        &mut None,
+                        &mut None,
+                        egui::Id::unique("graph"),
+                        true,
+                        &mut cache,
+                        &mut graphs,
+                    );
+                },
+            )
+        };
+        let find = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().contains(label) => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let mut click = |label: &str| {
+            let before = frame(vec![]);
+            let pos = find(&before, label).expect("visible expansion button");
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            frame(vec![])
+        };
+        let expanded = click("Expand compute");
+        assert!(find(&expanded, "a:x → b:y").is_some());
+        assert!(find(&expanded, "b:out → result").is_some());
+        let collapsed = click("Collapse compute");
+        assert!(find(&collapsed, "a:x → b:y").is_none());
+        assert!(find(&collapsed, "Expand compute").is_some());
+    }
 
     #[test]
     fn layout_cache_reuses_geometry_until_topology_or_measurements_change() {
@@ -772,6 +900,7 @@ mod tests {
                     egui::Id::unique("test-topology"),
                     true,
                     &mut Cache::default(),
+                    &mut Default::default(),
                 );
                 *selected = selection.and_then(Selection::node);
             },
@@ -830,6 +959,7 @@ mod tests {
                         egui::Id::unique("drag-pan"),
                         true,
                         &mut cache,
+                        &mut Default::default(),
                     );
                 },
             )
@@ -1291,6 +1421,7 @@ mod tests {
                         egui::Id::unique("select-objects"),
                         true,
                         &mut Cache::default(),
+                        &mut Default::default(),
                     );
                 },
             )

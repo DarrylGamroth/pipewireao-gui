@@ -457,7 +457,13 @@ impl PipeWireAoApp {
             crate::artifact_loader::stage_parameter_command(binding, &values)
         };
         match result {
-            Ok((command, file)) => {
+            Ok((command, mut file)) => {
+                let settings = self
+                    .views
+                    .iter()
+                    .find(|v| v.id() == view_id)
+                    .and_then(|v| v.dm_control_state()?.issued_settings());
+                crate::artifact_loader::StagedFile::attach_settings(&mut file, settings);
                 self.submit_rtc_command_for_view(command, Some(file), Some(&view_id), false);
             }
             Err(error) => {

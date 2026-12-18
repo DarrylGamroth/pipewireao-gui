@@ -19,14 +19,27 @@ pub struct StagedFile {
     file: Option<NamedTempFile>,
     path: PathBuf,
     retain: AtomicBool,
+    pub(crate) settings: Option<String>,
 }
 
 impl StagedFile {
+    /// The file always contains just the raw ndarray. Editor metadata stays
+    /// with this one operation until the native response is known.
+    pub fn attach_settings(
+        file: &mut Arc<Self>,
+        settings: Option<Box<pipewireao_gui::dm_control::ShapeSettings>>,
+    ) {
+        if let Some(staged) = Arc::get_mut(file) {
+            staged.settings = settings.and_then(|settings| settings.encode());
+        }
+    }
+
     pub(super) fn persistent(path: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             file: None,
             path,
             retain: AtomicBool::new(false),
+            settings: None,
         })
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -163,6 +176,7 @@ pub(super) fn finish_staging(file: NamedTempFile) -> Result<Arc<StagedFile>, Str
         file: Some(file),
         path,
         retain: AtomicBool::new(false),
+        settings: None,
     }))
 }
 

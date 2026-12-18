@@ -77,6 +77,7 @@ pub enum RtcAdapterRequest {
     Enable(bool),
     Command(RtcRequest),
     DmOffset {
+        settings: Option<Box<crate::dm_control::ShapeSettings>>,
         request: RtcRequest,
         view_id: String,
         source: NodeIdentity,

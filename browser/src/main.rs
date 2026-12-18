@@ -61,6 +61,7 @@ use workspace::PanelTab;
 #[derive(Default)]
 struct BridgeCapabilities {
     full_observation: bool,
+    shape_settings: bool,
     rtc_controls: bool,
     engineering_controls: bool,
 }
@@ -95,6 +96,7 @@ struct PipeWireAoApp {
     rtc_auto_attach: bool,
     rtc_full_profile: bool,
     rtc_controls_available: bool,
+    shape_settings: bool,
     rtc_after_enable: Option<pipewireao_gui::view_panel::RtcPanelAction>,
     rtc_after_status: Option<pipewireao_gui::view_panel::RtcPanelAction>,
     rtc_scalar_binding: Option<(pipewireao_gui::client::NodeIdentity, u64)>,
@@ -175,6 +177,7 @@ impl PipeWireAoApp {
             rtc_auto_attach: false,
             rtc_full_profile: false,
             rtc_controls_available: false,
+            shape_settings: false,
             rtc_after_enable: None,
             rtc_after_status: None,
             rtc_scalar_binding: None,
@@ -361,6 +364,7 @@ impl PipeWireAoApp {
         let full = capabilities.full_observation;
         self.rtc_full_profile = full;
         self.rtc_controls_available = capabilities.rtc_controls;
+        self.shape_settings = capabilities.shape_settings;
         if full
             && self.attachment.is_some()
             && let Some(adapter) = self.adapter.as_mut()
@@ -1371,8 +1375,14 @@ impl PipeWireAoApp {
                 match self.rtc_model.request(command) {
                     Ok(request) => {
                         let issued = values.clone();
+                        let settings = if self.shape_settings {
+                            self.views.iter().find(|view| view.id() == view_id)
+                                .and_then(|view| view.dm_control_state()?.issued_settings())
+                        } else {
+                            None
+                        };
                         let result = self.rtc_adapter.as_mut().ok_or_else(|| "RTC controls disconnected".to_owned())
-                            .and_then(|adapter| adapter.submit(RtcAdapterRequest::DmOffset { request: request.clone(), view_id: view_id.clone(), source, values }, None));
+                            .and_then(|adapter| adapter.submit(RtcAdapterRequest::DmOffset { request: request.clone(), view_id: view_id.clone(), source, values, settings }, None));
                         match result {
                             Ok(()) => {
                                 self.rtc_dm_issued = Some((view_id.clone(), issued));
@@ -1499,7 +1509,7 @@ impl PipeWireAoApp {
             "properties": snapshot.properties.iter().map(|(graph, values)| serde_json::json!({"graph":graph,"values":values.iter().map(|(name,value)|(name,value.value_text())).collect::<BTreeMap<_,_>>()})).collect::<Vec<_>>(),
             "property_generations": snapshot.property_generations.iter().map(|((graph,node),generation)|serde_json::json!({"graph":graph,"node":node,"requested":generation.requested,"active":generation.active})).collect::<Vec<_>>(),
             "parameter_generations": snapshot.parameter_generations.iter().map(|((graph,node),generation)|serde_json::json!({"graph":graph,"node":node,"requested":generation.requested,"active":generation.active})).collect::<Vec<_>>(),
-            "dm_controls": self.views.iter().filter_map(|view|view.dm_control_state().map(|control|serde_json::json!({"view":view.id(),"draft":control.draft(),"queued":control.has_queued_edit(),"observed":control.observed(),"awaiting_observation":control.awaiting_observation(),"acknowledged":control.observed_acknowledged(),"error":control.error()}))).collect::<Vec<_>>(),
+            "dm_controls": self.views.iter().filter_map(|view|view.dm_control_state().map(|control|serde_json::json!({"view":view.id(),"draft":control.draft(),"coefficients":control.coefficients(),"queued":control.has_queued_edit(),"observed":control.observed(),"awaiting_observation":control.awaiting_observation(),"acknowledged":control.observed_acknowledged(),"error":control.error()}))).collect::<Vec<_>>(),
             "dm_issued": self.rtc_dm_issued.as_ref().map(|(view,values)|serde_json::json!({"view":view,"values":values})),
             "diagnostic": self.rtc_diagnostic,
         })
@@ -1776,6 +1786,7 @@ async fn load_config(
                 .ok_or("Backend omitted its observation capabilities")?;
             BridgeCapabilities {
                 full_observation: full,
+                shape_settings: read("shape_settings_v1").unwrap_or(false),
                 rtc_controls: read("rtc_controls").unwrap_or(true),
                 engineering_controls: read("engineering_controls").unwrap_or(full),
             }

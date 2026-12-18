@@ -349,6 +349,59 @@ fn compact_session_tiles_keep_the_session_and_loop_state_visible() {
 }
 
 #[test]
+fn graph_keyboard_expansion_shows_filter_stages_and_boundary() {
+    let (mut app, _peer) = app();
+    let generation = ConnectionGeneration(1);
+    let mut nodes = app.graph.snapshot().nodes.clone();
+    let owner=NodeSnapshot{
+        identity: Some(NodeIdentity::with_object_serial(generation,10,Some(42))),
+        name:"fixture-session".into(),
+        info_properties:std::sync::Arc::new(std::collections::BTreeMap::from([
+            ("pipewireao.rtc-control.profile".into(),"pipewireao.rtc.session/1".into()),
+            ("pipewireao.rtc.session.session-uuid".into(),"fixture-id".into()),
+            ("pipewireao.rtc.session.graphs".into(),r#"{"schema_version":1,"graphs":[{"name":"fixture-graph","backend":"FGN","nodes":[{"name":"mixer","label":"Gain"}],"links":[],"inputs":[{"name":"raw","endpoint":"mixer:x"}],"outputs":[]}]}"#.into()),
+            ("pipewireao.rtc.session.graphs.sha256".into(),"186dce7cd2fbf9754f21d657a767252af1f5e54e30a587501b57ac26d3e98085".into()),
+        ])),..Default::default()
+    };
+    nodes.push(owner);
+    app.graph.reduce_event(AdapterEvent::Graph {
+        generation,
+        revision: 2,
+        snapshot: GraphSnapshot {
+            connection_status: ConnectionStatus::Connected,
+            nodes,
+            ..Default::default()
+        },
+    });
+    app.show_page(Page::Graph);
+    app.poll();
+    let mut terminal = Terminal::new(TestBackend::new(130, 35)).unwrap();
+    let mut screen = |app: &mut App| {
+        terminal
+            .draw(|frame| {
+                crate::view::draw(frame, app);
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(screen(&mut app).contains("[+] fixture-graph"));
+    app.key(KeyCode::Enter);
+    let text = screen(&mut app);
+    assert!(text.contains("mixer · Gain"), "{text}");
+    assert!(text.contains("raw → mixer:x"));
+    app.key(KeyCode::PageDown);
+    app.key(KeyCode::PageUp);
+    app.key(KeyCode::Enter);
+    assert!(!screen(&mut app).contains("mixer · Gain"));
+}
+
+#[test]
 fn lifecycle_controls_use_fresh_owner_state_and_refresh_after_acceptance() {
     use crate::mouse::Button;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

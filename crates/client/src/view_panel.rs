@@ -1391,6 +1391,15 @@ impl ViewPanel {
         }
     }
 
+    pub fn sync_dm_settings(&mut self, graph: &crate::client::ClientSnapshot) {
+        if let Some(control) = self
+            .dm_mut()
+            .and_then(|panel| panel.native_control.as_mut())
+        {
+            control.sync_settings(graph);
+        }
+    }
+
     /// Read-only shared shape-control state for host admission and inspection.
     pub fn dm_control_state(&self) -> Option<&crate::dm_control::ShapeControl> {
         self.dm().and_then(|panel| panel.control_state())

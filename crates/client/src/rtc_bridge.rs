@@ -5,7 +5,8 @@
 //! 64-bit identities preserve all bits in signed POD Longs. Optional fields use
 //! None; maps are Structs of `[String key, value]` Structs with unique keys.
 //! Requests: 1 Enable(Bool), 2 Command(request), 3 DmOffset(request, view_id,
-//! source, Float array). Responses: 1 Selected(session), 2 Enabled(Bool),
+//! source, Float array[, Bytes settings]). The optional UTF-8 JSON field
+//! requires shape_settings_v1 from the host. Responses: 1 Selected(session), 2 Enabled(Bool),
 //! 3 Rtc(event), 4 Rejected(String). Nested command/result tags are 1 Status,
 //! 2 Groups, 3 Properties, 4 PropertyGeneration, 5 ParameterGeneration,
 //! 6 PropertiesSet, 7 Parameter. Lifecycle commands and host paths are absent.
@@ -102,6 +103,7 @@ pub enum Action {
     Enable(bool),
     Command(RtcRequest),
     DmOffset {
+        settings: Option<Box<crate::dm_control::ShapeSettings>>,
         request: RtcRequest,
         view_id: String,
         source: NodeIdentity,
@@ -716,11 +718,12 @@ pub fn encode_request_for(profile: Profile, v: &Request) -> Result<Vec<u8>, Stri
             view_id,
             source: identity,
             values,
+            settings,
         } => {
             if values.len() > MAX_VALUES {
                 return Err("RTC vector limit exceeded".into());
             }
-            vec![
+            let mut fields = vec![
                 tag(DM_OFFSET),
                 request(v)?,
                 t(view_id),
@@ -730,7 +733,14 @@ pub fn encode_request_for(profile: Profile, v: &Request) -> Result<Vec<u8>, Stri
                     child_size: 4,
                     values: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
                 },
-            ]
+            ];
+            if let Some(settings) = settings {
+                let json = settings
+                    .encode()
+                    .ok_or("Shape settings exceed the publication limit")?;
+                fields.push(Value::Bytes(json.into_bytes()));
+            }
+            fields
         }
     });
     let bytes = encode(s(fields))?;
@@ -800,7 +810,26 @@ pub fn decode_request_for(profile: Profile, bytes: &[u8]) -> Result<Request, Str
             if values.iter().any(|v| !v.is_finite()) {
                 return Err("nonfinite RTC vector".into());
             }
+            let settings = match f.0.next() {
+                None => None,
+                Some(Value::Bytes(bytes)) => {
+                    let settings = std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(crate::dm_control::ShapeSettings::decode)
+                        .ok_or("Invalid shape settings")?;
+                    if !request
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|session| settings.targets(session, source.object_serial))
+                    {
+                        return Err("Shape settings identity changed".into());
+                    }
+                    Some(Box::new(settings))
+                }
+                _ => return Err("Invalid shape settings field".into()),
+            };
             Action::DmOffset {
+                settings,
                 request,
                 view_id,
                 source,

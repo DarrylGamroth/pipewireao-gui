@@ -44,7 +44,8 @@ fn status_retries_a_busy_rejection_until_a_terminal_result() {
     let completion =
         Reply::SessionCompletion(session::decode_completion(&status_reply("owner")).unwrap());
     let mut replies = [rejected_status(-libc::EBUSY), completion].into_iter();
-    let reply = retry_busy_status(
+    let reply = retry_busy_observation(
+        &Command::Status,
         Instant::now() + STATUS_RETRY_WINDOW,
         || false,
         |_| Ok(replies.next().unwrap()),
@@ -52,6 +53,30 @@ fn status_retries_a_busy_rejection_until_a_terminal_result() {
     .unwrap();
     assert!(matches!(reply, Reply::SessionCompletion(_)));
     assert!(replies.next().is_none());
+}
+
+#[test]
+fn competing_clients_can_refresh_properties_but_never_repeat_mutations() {
+    for (command, count) in [
+        (Command::Properties("graph".into()), 2),
+        (Command::Reset, 1),
+    ] {
+        let mut calls = 0;
+        let _ = retry_busy_observation(
+            &command,
+            Instant::now() + STATUS_RETRY_WINDOW,
+            || false,
+            |_| {
+                calls += 1;
+                Ok(rejected_status(if calls == 1 {
+                    -libc::EBUSY
+                } else {
+                    -libc::ESTALE
+                }))
+            },
+        );
+        assert_eq!(calls, count);
+    }
 }
 
 #[test]
@@ -75,7 +100,12 @@ fn status_stops_on_other_rejections_unknown_outcome_deadline_and_cancellation() 
         ),
     ] {
         let mut response = Some(response);
-        let _ = retry_busy_status(deadline, || stopped, |_| response.take().unwrap());
+        let _ = retry_busy_observation(
+            &Command::Status,
+            deadline,
+            || stopped,
+            |_| response.take().unwrap(),
+        );
         assert!(response.is_none());
     }
 }

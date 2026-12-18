@@ -325,7 +325,10 @@ impl MouseTargets {
                     match list {
                         List::Sessions => app.session_row = index,
                         List::History => app.history.select(app.rtc.snapshot_ref(), index),
-                        List::Nodes => app.node_row = index,
+                        List::Nodes => {
+                            app.node_row = index;
+                            app.toggle_graph();
+                        }
                         List::WfsRows => app.wfs.select_row(index),
                         List::Transaction => app.transaction.row = index,
                         List::TransactionTargets | List::TransactionArtifacts => return false,

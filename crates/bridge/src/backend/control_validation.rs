@@ -70,8 +70,19 @@ pub(super) fn rtc(profile: Profile, request: &rtc_bridge::Request) -> Result<(),
             request,
             view_id,
             values,
-            ..
+            settings,
+            source,
         } => {
+            if let Some(settings) = settings {
+                if !request
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|session| settings.targets(session, source.object_serial))
+                {
+                    return Err("Shape settings identity changed".into());
+                }
+                budget.take(settings.encode().ok_or("Excess shape settings")?.len())?;
+            }
             if !matches!(request.command, RtcCommand::Parameter { .. }) {
                 return Err("DM offset requires a parameter request".into());
             }
@@ -364,6 +375,7 @@ mod tests {
             .is_err()
         );
         let dm = |values| Action::DmOffset {
+            settings: None,
             request: parameter(),
             view_id: "dm".into(),
             source: NodeIdentity::with_object_serial(ConnectionGeneration(7), 3, Some(9)),
@@ -371,6 +383,18 @@ mod tests {
         };
         assert!(validate(Profile::Restricted, dm(vec![0.0, 1.0])).is_ok());
         assert!(validate(Profile::Restricted, dm(vec![f32::NAN])).is_err());
+        let mut peer = dm(vec![0.0, 1.0]);
+        let json = r#"{"session":"selected-session","serial":9,"binding":"test","manual":[0,1],"coefficients":[],"fourier":[]}"#;
+        if let Action::DmOffset { settings, .. } = &mut peer {
+            *settings = Some(Box::new(
+                pipewireao_gui::dm_control::ShapeSettings::decode(json).unwrap(),
+            ));
+        }
+        assert!(validate(Profile::Restricted, peer.clone()).is_ok());
+        if let Action::DmOffset { source, .. } = &mut peer {
+            source.object_serial = Some(10);
+        }
+        assert!(validate(Profile::Restricted, peer).is_err());
         assert!(
             validate(
                 Profile::Restricted,

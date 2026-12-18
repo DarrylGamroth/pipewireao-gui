@@ -652,6 +652,7 @@ async fn request(State(state): State<Arc<WebState>>, request: Request) -> Respon
             let bytes = if path == "/backend-capabilities" {
                 serde_json::to_vec(&serde_json::json!({
                     "full_observation": true,
+                    "shape_settings_v1": true,
                     "rtc_controls": service.backend.config.allow_rtc_controls,
                     "engineering_controls": service.backend.config.allow_engineering_controls,
                     // Earlier browser builds use this field for wire protocol selection.

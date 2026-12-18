@@ -2,6 +2,8 @@
 use crate::{artifact::ParameterBinding, rtc::RtcSnapshot};
 use serde::{Deserialize, Serialize};
 mod basis;
+mod settings;
+pub use settings::{MAX_SETTINGS, SHAPE_PROPERTY, ShapeSettings};
 mod zernike;
 pub use basis::{FourierControlBinding, ShapeBasis};
 pub use zernike::{ZernikeControlBinding, ZernikeMode};
@@ -272,6 +274,7 @@ fn prepare_controlled_modes(
 
 /// One immutable issued vector, kept independently from the moving editor.
 struct IssuedOffset {
+    settings: Option<Box<ShapeSettings>>,
     values: Vec<f32>,
     request: Option<crate::rtc::RtcRequest>,
     accepted: bool,
@@ -288,7 +291,8 @@ fn same_offset(left: &[f32], right: &[f32]) -> bool {
 }
 
 /// One selected owner-declared spatial frequency with signed RMS amplitude.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FourierContribution {
     pub frequency: [i32; 2],
     pub phase_degrees: f32,
@@ -355,6 +359,7 @@ impl<'a> ShapeEdit<'a> {
 }
 
 pub struct ShapeControl {
+    binding_digest: String,
     binding: ShapeControlBinding,
     manual: Vec<f32>,
     coefficients: Vec<f32>,
@@ -365,6 +370,8 @@ pub struct ShapeControl {
     draft: Vec<f32>,
     error: Option<String>,
     needs_rebase: bool,
+    awaiting_settings: bool,
+    settings_revision: Option<u64>,
     observed: Vec<f32>,
     identity: Option<(u64, String)>,
     source: Option<crate::client::NodeIdentity>,
@@ -408,6 +415,7 @@ impl ShapeControl {
             ranges,
             fourier,
             presentation: Vec::new(),
+            binding_digest: settings::binding_digest(&binding)?,
             binding,
             observed: Vec::new(),
             identity: None,
@@ -417,6 +425,8 @@ impl ShapeControl {
             last_issue_at: None,
             acknowledged: false,
             needs_rebase: false,
+            awaiting_settings: false,
+            settings_revision: None,
             error: None,
         })
     }
@@ -561,23 +571,27 @@ impl ShapeControl {
                 }
             }
         } else if changed {
+            let queued = self.latest.is_some();
             self.latest = None;
             self.acknowledged = false;
             self.needs_rebase = true;
             if let Some(issue) = &mut self.issued {
                 issue.conflicted = true;
             }
-            self.error = Some(if self.issued.is_some() {
-                "Offset changed externally; queued edit discarded. Waiting for the issued offset sample.".into()
-            } else {
-                "Offset changed externally; editor adopted the current offset. Edit again to submit.".into()
-            });
+            if self.issued.is_some() {
+                self.error =
+                    Some("Offset changed externally. Waiting for the issued offset sample.".into());
+            } else if queued {
+                self.error = Some("Offset changed externally. Queued edit discarded.".into());
+            }
         }
         self.observed.clear();
         self.observed.extend_from_slice(values);
         if self.needs_rebase {
             // Adopting observed state is never a user edit and never queues a mutation.
             self.adopt_current();
+            self.awaiting_settings = true;
+            self.settings_revision = None;
         }
         self.finish_issue();
     }
@@ -716,6 +730,7 @@ impl ShapeControl {
             self.latest = None;
             return;
         }
+        self.awaiting_settings = false;
         self.error = None;
         self.acknowledged = false;
         self.latest = if self.issued.is_none() && self.draft == self.observed {
@@ -753,6 +768,7 @@ impl ShapeControl {
             return None;
         }
         self.issued = Some(IssuedOffset {
+            settings: self.capture_settings(),
             values: values.clone(),
             request: None,
             accepted: false,
@@ -1163,6 +1179,90 @@ mod tests {
             control.take_live_edit(&snapshot, true, 0.04),
             Some(vec![0.04, 0.02])
         );
+    }
+
+    #[test]
+    fn idle_peer_recovers_contributions_only_for_exact_readback_without_writing() {
+        use crate::client::{ClientSnapshot, ConnectionStatus, NodeSnapshot};
+        let (mut sender, rtc) = super::encapsulation_tests::fourier_control();
+        let (mut receiver, _) = super::encapsulation_tests::fourier_control();
+        let id = crate::client::NodeIdentity {
+            object_serial: Some(17),
+            ..source(7)
+        };
+        for control in [&mut sender, &mut receiver] {
+            control.reconcile_source(Some(id));
+            control.reconcile(&rtc, Some(&[0.01, 0.02, -0.0, 0.04]));
+        }
+        sender.edit(&rtc, true, |edit| {
+            edit.coefficients[0] = 0.025;
+            edit.fourier[1] = Some(FourierContribution {
+                frequency: [1, 1],
+                phase_degrees: -30.0,
+                amplitude: 0.02,
+            });
+            true
+        });
+        let values = sender.take_live_edit(&rtc, true, 0.0).unwrap();
+        let settings = sender.issued_settings().unwrap();
+        let mut graph = ClientSnapshot {
+            connection_generation: Some(id.connection_generation),
+            connection_status: ConnectionStatus::Connected,
+            ..Default::default()
+        };
+        receiver.reconcile(&rtc, Some(&values));
+        receiver.sync_settings(&graph);
+        assert!(receiver.error().is_none());
+        assert_eq!(receiver.manual(), values);
+        graph.nodes.push(NodeSnapshot {
+            identity: Some(crate::client::NodeIdentity {
+                object_id: 9,
+                object_serial: Some(25),
+                ..id
+            }),
+            info_properties: std::sync::Arc::new(std::collections::BTreeMap::from([
+                (
+                    "pipewireao.rtc-control.profile".into(),
+                    "pipewireao.rtc.controller/1".into(),
+                ),
+                (SHAPE_PROPERTY.into(), settings.encode().unwrap()),
+            ])),
+            ..Default::default()
+        });
+        // An untrusted marker cannot change the controlled channels, the mask,
+        // or the number of slider contributions.
+        let original = serde_json::to_value(&settings).unwrap();
+        for (key, value) in [
+            ("binding", serde_json::json!("wrong")),
+            ("coefficients", serde_json::json!([])),
+            ("coefficients", serde_json::json!([50.0])),
+            ("fourier", serde_json::json!([null, null])),
+            ("manual", serde_json::json!([0.01, 0.02, 1.0, 0.04])),
+        ] {
+            let mut invalid = original.clone();
+            invalid[key] = value;
+            std::sync::Arc::make_mut(&mut graph.nodes[0].info_properties)
+                .insert(SHAPE_PROPERTY.into(), invalid.to_string());
+            graph.graph_revision += 1;
+            receiver.sync_settings(&graph);
+            assert_eq!(receiver.manual(), values);
+            assert_eq!(receiver.coefficients(), [0.0]);
+            assert!(!receiver.has_queued_edit());
+        }
+        std::sync::Arc::make_mut(&mut graph.nodes[0].info_properties)
+            .insert(SHAPE_PROPERTY.into(), settings.encode().unwrap());
+        graph.graph_revision += 1;
+        receiver.sync_settings(&graph);
+        assert_eq!(receiver.coefficients(), [0.025]);
+        assert_eq!(receiver.manual(), sender.manual());
+        assert_eq!(receiver.fourier, sender.fourier);
+        assert_eq!(receiver.draft()[2].to_bits(), (-0.0_f32).to_bits());
+        assert!(receiver.take_live_edit(&rtc, true, 1.0).is_none());
+        receiver.reconcile(&rtc, Some(&[0.04, 0.03, -0.0, 0.01]));
+        receiver.sync_settings(&graph);
+        assert_eq!(receiver.coefficients(), [0.0]);
+        assert_eq!(receiver.manual(), [0.04, 0.03, -0.0, 0.01]);
+        assert!(receiver.take_live_edit(&rtc, true, 2.0).is_none());
     }
 
     #[test]

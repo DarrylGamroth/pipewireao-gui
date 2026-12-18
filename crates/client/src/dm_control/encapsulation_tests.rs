@@ -97,7 +97,7 @@ fn analytic_modes_normalize_over_controlled_actuators_only() {
     assert_eq!(&control.draft()[2..], &[0.0, 0.0]);
 }
 
-fn fourier_control() -> (ShapeControl, RtcSnapshot) {
+pub(super) fn fourier_control() -> (ShapeControl, RtcSnapshot) {
     let (_, snapshot) = ready();
     let mut declared = binding();
     declared.parameter.shape = vec![4];
