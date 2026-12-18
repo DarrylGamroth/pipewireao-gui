@@ -716,7 +716,7 @@ fn only_display_content_counts_as_presented_for_streams() {
 }
 
 #[test]
-fn background_chart_is_opt_in_and_explicit_hide_stops_it() {
+fn open_chart_collects_offscreen_unless_disabled_and_explicit_hide_stops_it() {
     use crate::operator_view::{ConfigLimits, parse_and_validate};
     use crate::view_panel::ViewPresentation;
     use std::{collections::HashSet, num::NonZeroUsize};
@@ -749,16 +749,12 @@ view:
         &mut views,
         &mut intents,
     );
-    assert!(
-        !intents
-            .iter()
-            .any(|i| matches!(i, ClientIntent::RequestObservation { .. }))
-    );
+    assert!(intents.iter().any(|i|matches!(i,ClientIntent::RequestObservation{observation,..} if observation.view_id=="chart")));
     let mut presentation = views[0].presentation().unwrap();
     let ViewPresentation::TimeSeries { display, .. } = &mut presentation else {
         panic!()
     };
-    display.background_history = true;
+    display.background_history = false;
     assert!(views[0].restore_presentation(&presentation));
     intents.clear();
     crate::workspace::release_undisplayed_observations(
@@ -768,7 +764,11 @@ view:
         &mut views,
         &mut intents,
     );
-    assert!(intents.iter().any(|i|matches!(i,ClientIntent::RequestObservation{observation,..} if observation.view_id=="chart")));
+    assert!(
+        !intents
+            .iter()
+            .any(|i| matches!(i, ClientIntent::RequestObservation { .. }))
+    );
     intents.clear();
     crate::workspace::release_undisplayed_observations(
         |_| false,

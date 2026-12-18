@@ -286,7 +286,7 @@ view:
                 pixels: std::sync::Arc::new(SampleBytes::new(vec![7])),
             }),
         });
-        let monitor = ObservationId::new("monitor", ViewBinding::Source);
+        let monitor = ObservationId::new("monitor", ViewBinding::Chart);
         let mirror = ObservationId::new("dm", ViewBinding::Demanded);
         let pending = ObservationId::new("dm", ViewBinding::EngineeringOffset);
         let kind = ObservationKind::NdArray;

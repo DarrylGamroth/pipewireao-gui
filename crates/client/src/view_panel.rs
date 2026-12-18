@@ -1176,17 +1176,17 @@ impl ViewPanel {
         {
             panel.request_progress(self.id(), intents);
         }
-        if let ViewState::TimeSeries { panel, .. } = &self.state {
+        if let ViewState::TimeSeries { spec, panel } = &self.state {
             intents.push(match panel.source {
                 Some(source) => request_observation_intent(
                     self.id(),
-                    ViewBinding::Source,
+                    chart_binding(spec),
                     ObservationKind::NdArray,
                     source,
                 ),
                 None => stop_observation_intent(
                     self.id(),
-                    ViewBinding::Source,
+                    chart_binding(spec),
                     ObservationKind::NdArray,
                 ),
             });
@@ -1616,7 +1616,7 @@ impl ViewPanel {
                 if !self.panel_preview {
                     intents.push(stop_observation_intent(
                         &spec.id,
-                        ViewBinding::Source,
+                        chart_binding(spec),
                         ObservationKind::NdArray,
                     ));
                 }
@@ -1651,6 +1651,14 @@ fn resolve_source_match<'a>(
         .filter(|node| eligible(node) && selection.matches(node));
     let selected = matches.next()?;
     matches.next().is_none().then_some(selected)
+}
+
+fn chart_binding(spec: &crate::operator_view::TimeSeriesView) -> ViewBinding {
+    if spec.indicator().is_some() || spec.is_spectrum() {
+        ViewBinding::Source
+    } else {
+        ViewBinding::Chart
+    }
 }
 
 fn request_observation_intent(

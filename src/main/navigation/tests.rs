@@ -548,7 +548,7 @@ fn runtime_chart_creation_registers_a_removable_tile_and_retains_the_configured_
     let xy = label(root, "X–Y…");
     draw(pointer_click(xy));
     draw(Default::default());
-    let back = label(draw(Default::default()).1, "← Back");
+    let back = label(draw(Default::default()).1, "Back");
     draw(pointer_click(back));
     let xy = label(draw(Default::default()).1, "X–Y…");
     draw(pointer_click(xy));

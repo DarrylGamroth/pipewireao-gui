@@ -313,7 +313,7 @@ fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
         model.snapshot(),
         "Keep history in background",
     );
-    assert_eq!(measurements.observed_plots(Vec::new()), [1]);
+    assert_eq!(measurements.observed_plots(Vec::new()), [0]);
     choose_setting(&mut measurements, model.snapshot(), "Clear history");
     measurements.ingest(model.snapshot(), &[1]);
     assert_eq!(
@@ -325,7 +325,41 @@ fn chart_settings_edit_xy_bounds_and_history_with_shared_validation() {
         0
     );
     measurements.toggle_selected();
-    assert!(measurements.observed_plots(Vec::new()).is_empty());
+    assert_eq!(measurements.observed_plots(Vec::new()), [0]);
+}
+
+#[test]
+fn off_page_charts_keep_samples_without_starting_closed_charts() {
+    let mut charts = measurements();
+    let (mut model, [rms, slopes]) =
+        model_with_sources([("rms", "measurements"), ("slopes", "measurements")]);
+    observe(&mut charts, &mut model);
+    for seq in 1..=2 {
+        sample(&mut model, rms, seq, &[1., 2.]);
+        sample(&mut model, slopes, seq, &[0.25, -0.5]);
+        let active = charts.observed_plots(if seq == 1 { vec![0] } else { vec![] });
+        assert_eq!(active, [0, 1]);
+        charts.ingest(model.snapshot(), &active);
+    }
+    for index in 0..2 {
+        assert_eq!(
+            charts
+                .chart_mut(index)
+                .chart_settings()
+                .unwrap()
+                .retained_frames()
+                .0,
+            2
+        );
+    }
+    charts.set_open(0, false);
+    assert_eq!(charts.observed_plots(vec![]), [1]);
+    charts
+        .chart_mut(0)
+        .chart_settings()
+        .unwrap()
+        .activate(pipewireao_gui::view_panel::ChartSetting::RecordHidden);
+    assert_eq!(charts.observed_plots(vec![]), [0, 1]);
 }
 
 #[test]
@@ -1346,7 +1380,7 @@ fn analysis_renders_both_column_layouts_and_hidden_recording_is_opt_in() {
         .chart_settings()
         .unwrap()
         .activate(pipewireao_gui::view_panel::ChartSetting::RecordHidden);
-    assert_eq!(ms.observed_plots(vec![]), [index]);
+    assert_eq!(ms.observed_plots(vec![]), [0, 1, index]);
 }
 
 #[test]

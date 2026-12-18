@@ -6,6 +6,22 @@ pub(super) type ActiveStream<'a> = (NodeIdentity, ObservationKind, &'a BTreeSet<
 pub(super) const DEFAULT_SOURCE_LIMIT: usize = 16;
 pub(super) const MAX_SOURCE_LIMIT: usize = 16;
 
+/// Replay is a property of the consumers sharing this route. Never infer it
+/// from the node name, the order of requests or the current page.
+pub(super) fn wants_history(
+    kind: ObservationKind,
+    selection: crate::client::NdArraySelection,
+    exact_port: bool,
+    observations: &BTreeSet<ObservationId>,
+) -> bool {
+    kind == ObservationKind::NdArray
+        && selection.is_raw()
+        && !exact_port
+        && observations
+            .iter()
+            .any(|id| id.binding == crate::client::ViewBinding::Chart)
+}
+
 /// Return an existing source/kind stream to share, or admit one new socket.
 /// Bindings name view roles, so two different views can both use Source.
 pub(super) fn admit(
@@ -63,4 +79,42 @@ pub(super) fn check_budget(
         return Err("browser observation budget exhausted; reconnect manually".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{NdArraySelection, ViewBinding};
+
+    #[test]
+    fn replay_follows_the_first_and_last_chart_on_a_shared_route() {
+        let live = ObservationId::new("display", ViewBinding::Source);
+        let a = ObservationId::new("a", ViewBinding::Chart);
+        let b = ObservationId::new("b", ViewBinding::Chart);
+        let mut ids = BTreeSet::from([live]);
+        let raw = NdArraySelection::default();
+        let wants = |ids: &BTreeSet<ObservationId>| {
+            wants_history(ObservationKind::NdArray, raw, false, ids)
+        };
+        assert!(!wants(&ids));
+        ids.insert(a.clone());
+        assert!(wants(&ids));
+        ids.insert(b.clone());
+        ids.remove(&a);
+        assert!(wants(&ids));
+        assert!(!wants_history(ObservationKind::Video, raw, false, &ids));
+        assert!(!wants_history(ObservationKind::NdArray, raw, true, &ids));
+        let filtered = NdArraySelection {
+            trigger_state: Some(crate::operator_view::TriggerState::High),
+            ..raw
+        };
+        assert!(!wants_history(
+            ObservationKind::NdArray,
+            filtered,
+            false,
+            &ids
+        ));
+        ids.remove(&b);
+        assert!(!wants(&ids));
+    }
 }

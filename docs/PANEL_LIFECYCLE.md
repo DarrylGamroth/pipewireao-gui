@@ -69,7 +69,8 @@ existing 1/30 s interval and are requested by the host, not the painter.
 
 The Offset/Shape consumer union and issued-offset retention remain in the
 release policy. Display/Combined visits retain observations; inactive open tabs
-release them unless a chart explicitly enables background history. Hidden pending
+release them unless background history is enabled (the default for new time
+and X–Y charts). Unchecked charts require **Record when hidden**. Hidden pending
 requests keep their required Offset observation until adoption, invalidation or
 deadline.
 No hidden unsent edit is dispatched, no stale identity is rebound, and no unknown

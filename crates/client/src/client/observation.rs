@@ -9,6 +9,8 @@ pub enum ObservationKind {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ViewBinding {
     Source,
+    /// A scalar time or X–Y chart that consumes retained samples.
+    Chart,
     Layout,
     Slopes,
     Flux,
@@ -27,6 +29,7 @@ impl ViewBinding {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::Chart => "chart",
             Self::Layout => "layout",
             Self::Slopes => "slopes",
             Self::Flux => "flux",

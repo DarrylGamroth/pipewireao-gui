@@ -300,6 +300,14 @@ unknown fields and classified video requests are rejected. Subscriptions sharing
 an exact source and route share one native reader, whose demand is the union of
 active selectors. Each subscriber receives its latest matching sample. Closing
 the last subscriber for a selection retires that retained class.
+
+The browser requests replay only when a time or X–Y chart is observing
+the source. Live displays, indicators and spectra alone request the latest
+sample. Charts sharing a raw source share one subscription. When the first
+chart joins a live display or the last chart leaves, the browser verifies
+a new sample socket with the updated replay setting. Background and hidden
+recording count as chart demand. This does not change bridge retention.
+
 A raw ndarray subscriber without an exact port proof may append Int 2
 to request acquisition-aware history or Bool true to request legacy
 history. The browser tries these in order, then latest-only delivery

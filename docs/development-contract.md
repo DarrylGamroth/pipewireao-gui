@@ -55,8 +55,9 @@ opt-in for writes. RTC and direct engineering permissions are independent.
 ## Workspace layout and presentation
 
 Share panel behavior and labels across desktop and browser. Stream visible
-images and DM panels only while displayed. Charts can keep background history
-when explicitly enabled. Preserve user presentation state during disconnect,
+images and DM panels only while displayed. New time and X–Y charts keep background history
+while open by default. Honor saved settings and require explicit recording
+for unchecked charts. Preserve user presentation state during disconnect,
 hide, and restore.
 
 ## Change and validation discipline

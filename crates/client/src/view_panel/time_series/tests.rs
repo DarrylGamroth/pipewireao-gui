@@ -616,7 +616,7 @@ fn config_is_bounded_and_rejects_ambiguous_or_nonfinite_declarations() {
 }
 
 #[test]
-fn view_ingests_without_paint_requests_ordinary_observation_and_renders_all_content_modes() {
+fn view_ingests_without_paint_requests_chart_observation_and_renders_all_content_modes() {
     let spec = spec();
     let mut view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
     let snapshot = snapshot(frame(1, 100, 1000));
@@ -625,7 +625,7 @@ fn view_ingests_without_paint_requests_ordinary_observation_and_renders_all_cont
     let mut intents = Vec::new();
     view.request_observations(&mut intents);
     assert!(
-        matches!(&intents[0], crate::client::ClientIntent::RequestObservation { observation, kind: crate::client::ObservationKind::NdArray, .. } if observation.binding == crate::client::ViewBinding::Source)
+        matches!(&intents[0], crate::client::ClientIntent::RequestObservation { observation, kind: crate::client::ObservationKind::NdArray, .. } if observation.binding == crate::client::ViewBinding::Chart)
     );
     let ctx = egui::Context::default();
     for content in [
@@ -714,12 +714,12 @@ fn chart_source_combobox_switches_and_restores_the_configured_binding() {
 }
 
 #[test]
-fn background_history_requires_explicit_saved_opt_in_for_both_chart_modes() {
+fn open_charts_default_to_background_history_and_honor_saved_preferences() {
     use egui_kittest::{Harness, kittest::Queryable as _};
 
     for spec in [spec(), xy_spec()] {
         let mut view = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone()));
-        assert!(!view.background_history_enabled());
+        assert!(view.background_history_enabled());
         let mut legacy = serde_json::to_value(view.presentation().unwrap()).unwrap();
         legacy["display"]
             .as_object_mut()
@@ -782,6 +782,12 @@ fn chart_copies_share_one_feed_but_collect_and_clear_history_per_view() {
 
     let mut views = [ViewPanel::new(OperatorViewSpec::TimeSeries(spec()))];
     let copy = views[0].add_view(ViewRole::Primary).unwrap();
+    let mut presentation = views[0].presentation().unwrap();
+    let ViewPresentation::TimeSeries { display, .. } = &mut presentation else {
+        panic!()
+    };
+    display.background_history = false;
+    assert!(views[0].restore_presentation(&presentation));
     let mut presentation = views[0].presentation().unwrap();
     let ViewPresentation::TimeSeries { display, .. } = &mut presentation else {
         panic!()
@@ -860,7 +866,7 @@ fn inactive_chart_pause_retains_history_and_source_boundaries_while_hide_clears_
         assert!(matches!(
             stopped.as_slice(),
             [crate::client::ClientIntent::StopObservation { observation, kind: crate::client::ObservationKind::NdArray }]
-                if observation.binding == crate::client::ViewBinding::Source
+                if observation.binding == crate::client::ViewBinding::Chart
         ));
         assert_eq!(view.time_series().history.len(), 1);
         view.update_sources(&snapshot(frame(2, 11, 1_500_000)));
@@ -3084,6 +3090,14 @@ fn replay_prefix_is_ordered_bounded_and_only_admitted_to_the_matching_chart() {
     let mut snap = snapshot(live.clone());
     snap.history.insert(live.source, Arc::new(local));
     let mut panel = TimeSeriesPanel::new(&spec());
+    // A newly opened chart can see the live display's cached frame before
+    // the shared subscription is upgraded and the sparse cache invalidated.
+    panel.update(&snapshot(frame(4, 4, 4_000_000_000)), &spec());
+    let mut invalidated = snap.clone();
+    invalidated.ndarray_frames.clear();
+    invalidated.history.clear();
+    panel.update(&invalidated, &spec());
+    assert!(panel.history.is_empty());
     panel.update(&snap, &spec());
     panel.update(&snap, &spec());
     assert_eq!(

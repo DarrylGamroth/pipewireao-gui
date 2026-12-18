@@ -357,6 +357,57 @@ GPU browser without tracing. These results explain two reproducible
 failure modes. They do not attribute every earlier disconnect or justify
 changing the timeout. The timing probes ran only in the test build and pages.
 
+#### Chart replay and picker follow-up (2026-12-18)
+
+Started from `e3c0a0e` on `codex/chart-replay` in the clean
+`~/.codex/worktrees/chart-replay/pipewireao-gui-public` checkout.
+The separate satellite-spot edits in the main checkout were excluded.
+
+Keep the two-second Ack deadline. The picker now draws the arrow, and
+the browser requests replay for the union of time and X–Y chart readers
+on a raw stream. Live displays alone need only the current sample.
+Keep collecting for open charts by default, including on other pages.
+Honor saved background preferences and the separate recording option
+for unchecked charts.
+
+Two late-join cases required retiring sparse display state. In the first
+DM test, the browser received the replay but showed only 0.054 s. The
+panel had kept a revision across invalidation. The regression test
+returned sequence 5 alone before the fix and 2, 4, 5 after it. In the WFS
+case the detector had already closed. Its last raw sequence remained in
+the source cache and suppressed older records in the new subscription.
+Resetting that cache on every release also removed a sample the native TUI
+expects when reopening a chart. Keep native retention and retire the stale
+watermark when the browser sends its first acquisition-aware Subscribe.
+
+On CPU Classic at port 8081, two fresh Chromium sessions with the
+release preview requested under 0.5 MB of history apiece at startup.
+Opening Add → X–Y showed Back without the arrow glyph readback. Adding
+WFS slope history and DM command history in separate sessions showed
+9.998 s and 10.000 s respectively, both with zero gaps. Both continued
+to acknowledge samples across a simulated page visibility change and
+showed 9.998 s with zero gaps on return. Unchecking each chart released
+its replay subscription. This check simulates a visibility event in
+headless Chromium on the server. It does not test OS suspension or a
+remote GPU workstation.
+
+The native coverage run passed at 92.19% lines (68 of 71 instrumented
+changed lines). The browser socket path is WASM-only. Two timeouts
+appeared during the isolated two-browser coverage fixture and five
+together during an intermediate preview test at 01:35 Pacific while
+other builds were running. Another occurred at 01:39:30 during the
+final preview's shared-source test. The test stopped with 5.77 MB
+received and no Ack yet on that stream. Repeating after compilation
+and waiting for Ack showed 9.998 s with zero gaps. Adding or removing
+a second chart on a shared feed left the socket count unchanged at
+nine. Both picker runs had no arrow glyph readback. These checks do
+not establish the cause of the remaining timeouts.
+
+The final native workspace run passed 1,947 tests with 26 ignored.
+The browser deadline and selection fixtures, WASM checks, formatting,
+dependency checks and Clippy passed. The five existing warnings in
+vendored smithay-client-toolkit remain.
+
 ## Optical queue and client polling, 2026-12-15
 
 Both worktrees are on `codex/optical-history` under

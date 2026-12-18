@@ -233,6 +233,8 @@ struct Stream {
     subscription: Subscription,
     rate_request: Option<PendingReply>,
     assembler: Assembler,
+    // Keep demand distinct from the negotiated legacy fallback (possibly None).
+    wants_history: bool,
     history: Option<Replay>,
     prefix: Option<(u64, Vec<u8>)>,
     retry_delay: std::time::Duration,
@@ -994,7 +996,32 @@ impl BrowserAdapter {
         selection: NdArraySelection,
         retry_delay: std::time::Duration,
     ) -> Result<(), String> {
-        let socket = Socket::open(
+        let wants_history =
+            super::admission::wants_history(kind, selection, port.is_some(), &observations);
+        let socket = self.sample_socket()?;
+        self.streams.push(Stream {
+            socket,
+            source,
+            kind,
+            observations,
+            port,
+            selection,
+            subscription: Subscription::AwaitingRegistry {
+                deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
+            },
+            rate_request: None,
+            assembler: Assembler::for_profile(self.full_profile),
+            wants_history,
+            history: wants_history.then_some(Replay::Acquired),
+            prefix: None,
+            retry_delay,
+        });
+        self.configure_groups();
+        Ok(())
+    }
+
+    fn sample_socket(&self) -> Result<Socket, String> {
+        Socket::open(
             &format!(
                 "{}/samples{}",
                 self.base_url,
@@ -1005,27 +1032,39 @@ impl BrowserAdapter {
             &self.token,
             self.full_profile,
             Rc::clone(&self.notifier),
-        )?;
-        self.streams.push(Stream {
-            socket,
-            source,
-            kind,
-            observations,
-            port: port.clone(),
-            selection,
-            subscription: Subscription::AwaitingRegistry {
+        )
+    }
+
+    // Reconcile once after a batch of panel requests. A chart joining a live
+    // display needs a new Subscribe, but two charts still share one cursor.
+    fn reconcile_history(&mut self, index: usize) -> Result<(), String> {
+        let stream = &self.streams[index];
+        let wanted = super::admission::wants_history(
+            stream.kind,
+            stream.selection,
+            stream.port.is_some(),
+            &stream.observations,
+        );
+        if wanted == stream.wants_history {
+            return Ok(());
+        }
+        if stream.subscription.request_sent() {
+            let socket = self.sample_socket()?;
+            let stream = &mut self.streams[index];
+            stream.socket = socket;
+            stream.subscription = Subscription::AwaitingRegistry {
                 deadline: web_time::Instant::now() + SAMPLE_REQUEST_TIMEOUT,
-            },
-            rate_request: None,
-            assembler: Assembler::for_profile(self.full_profile),
-            history: (kind == ObservationKind::NdArray && selection.is_raw() && port.is_none())
-                .then_some(Replay::Acquired),
-            prefix: None,
-            retry_delay,
-        });
-        self.configure_groups();
+            };
+            stream.rate_request = None;
+            stream.assembler = Assembler::for_profile(self.full_profile);
+            stream.prefix = None;
+        }
+        let stream = &mut self.streams[index];
+        stream.wants_history = wanted;
+        stream.history = wanted.then_some(Replay::Acquired);
         Ok(())
     }
+
     fn poll_recoveries(&mut self) {
         let Some(registry) = self
             .events
@@ -1086,6 +1125,7 @@ impl BrowserAdapter {
         let kind = self.streams[index].kind;
         self.current(source)?
             .verify_source_for(source, kind, self.full_profile)?;
+        self.reconcile_history(index)?;
         let (frames, failure) = self.streams[index].socket.inbox.borrow_mut().take();
         if let Some(error) = failure {
             return Err(error);
@@ -1311,6 +1351,21 @@ impl BrowserAdapter {
                 .socket
                 .send(Kind::Subscribe, Value::Struct(fields), None)?;
             stream.subscription = Subscription::AwaitingReply(PendingReply { deadline, request });
+            if matches!(stream.history, Some(Replay::Acquired)) {
+                // A display-only watermark can outlive its socket and suppress
+                // older replay records. Retire it before the first history
+                // response, including when a chart joins an existing display.
+                self.groups
+                    .invalidate_source(stream.source, self.generation, &mut self.pending);
+                self.pending
+                    .push(AdapterEvent::ObservationSelectionInvalidated {
+                        generation: self.generation,
+                        source: stream.source,
+                        kind: stream.kind,
+                        selection: stream.selection,
+                        diagnostic: None,
+                    });
+            }
         }
         Ok(())
     }

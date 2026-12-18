@@ -43,8 +43,9 @@ selection.
 Press `z` or click **Maximize** to give the active panel the full work area.
 Press `z` again, click **Restore**, or press Esc in the panel to return to
 the grid. The saved layout stays intact. Use `s` to bring up Settings
-while maximized. Only the displayed panel is visible for observation purposes,
-so enable background history on charts that should keep collecting.
+while maximized. Open charts keep collecting by default while another panel
+is maximized. Turn off **Keep history in background** for a chart to pause
+collection while it is off screen.
 
 The **Workspace** shows the configured panels with their authored groups.
 Press `h` or click **Workspace** to show or hide it. Press `F2` to move
@@ -64,8 +65,8 @@ around **Page 1/3** to move
 between pages. Moving past either end wraps around. Enter on a Workspace
 row jumps to that panel. Resizing keeps the focused panel on screen and
 recalculates the pages. Save Workspace keeps the whole layout. Only the
-current page requests images and mirror maps. Enable background history
-for charts that should continue collecting on other pages.
+current page requests images and mirror maps. Open charts on other pages
+follow the same background history setting as maximized panels.
 
 Use [Arrange and save layouts](#arrange-and-save-layouts) to place panels
 and keep an arrangement for the next launch.
@@ -229,9 +230,11 @@ and press Enter or click the row to apply. Page Up and Page Down move by
 a page. Home and End jump to the first and last match. Esc or a click
 outside the list cancels the selection.
 
-**Keep history in background** continues collecting for open charts off
-screen. **Record when hidden** also keeps a chart collecting when its
-Workspace box is unchecked. Both are off by default. **Pause history** holds
+**Keep history in background** is on by default for new time and X–Y
+charts. It keeps open charts collecting on inactive tabs, on other pages
+and behind maximized panels. Saved workspaces retain their settings.
+**Record when hidden** also keeps a chart collecting when its Workspace
+box is unchecked. It is off by default. **Pause history** holds
 the display. A pause, flagged discontinuity or missing sequence breaks
 the trace and resets moving operations. A source clock regression or
 new acquisition epoch starts a new history.

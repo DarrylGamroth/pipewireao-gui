@@ -90,7 +90,22 @@ fn add_menu(
             if let Some(menu) = &mut picker {
                 let back = ui
                     .horizontal(|ui| {
-                        let back = ui.button("← Back").clicked();
+                        // Draw the arrow without triggering web font fallback and canvas readback.
+                        let icon = egui::IdSalt::new("back-arrow");
+                        let button = egui::Button::new((
+                            egui::Atom::custom(icon, egui::Vec2::splat(14.0)),
+                            "Back",
+                        ))
+                        .atom_ui(ui);
+                        if let Some(rect) = button.rect(icon) {
+                            let stroke = ui.style().interact(&button.response).fg_stroke;
+                            ui.painter().arrow(
+                                rect.right_center(),
+                                -egui::Vec2::X * rect.width(),
+                                stroke,
+                            );
+                        }
+                        let back = button.response.clicked();
                         ui.strong(menu.kind.label());
                         back
                     })

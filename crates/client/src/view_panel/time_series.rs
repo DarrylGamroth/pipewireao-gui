@@ -584,7 +584,7 @@ impl TimeSeriesPanel {
                 selected_channels: vec![true; spec.channel_count()],
                 time_window_seconds: 10.0,
                 persistence: default_persistence(),
-                background_history: false,
+                background_history: spec.indicator().is_none() && !spec.is_spectrum(),
                 record_hidden: false,
                 selected_source: None,
                 channels: None,
@@ -686,12 +686,9 @@ impl TimeSeriesPanel {
             // Keep retained history on resuming an inactive tab until a new
             // sample can be admitted. A bound source may publish later.
             if !self.awaiting_resume {
-                if spec.indicator().is_some() {
-                    self.clear();
-                } else {
-                    self.clear_history();
-                    self.error = None;
-                }
+                // Invalidation retires the display-only revision too. Keeping it
+                // would suppress the first replay when a chart joins that feed.
+                self.clear();
             }
             return;
         };
