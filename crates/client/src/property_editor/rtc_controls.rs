@@ -524,7 +524,15 @@ impl RtcPropertyEditor {
         let target = self
             .single
             .get_or_insert_with(|| Target::new(graph, controls));
-        if target.graph != graph || target.controls.source != controls.source {
+        // A filter stage can change without changing its parent node or revision.
+        // Never carry a hidden edit into the newly selected stage.
+        if target.graph != graph
+            || target.controls.source != controls.source
+            || target
+                .drafts
+                .changes()
+                .any(|(key, _, _)| !controls.properties.iter().any(|p| &p.info.key == key))
+        {
             *target = Target::new(graph, controls);
         }
         target.update(controls, session.snapshot, session.matches);

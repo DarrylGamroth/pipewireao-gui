@@ -2589,3 +2589,60 @@ fn artifact_popup_requests_catalog_only_after_opening_and_waits_for_host_result(
         "an empty response must not restart catalogue reads"
     );
 }
+
+#[test]
+fn graph_controls_follow_stage_identity_and_preserve_write_keys() {
+    let (mut controls, _, _) = fixture();
+    let source = controls.source;
+    for name in ["loop2:count", "other:limit", "global"] {
+        let mut extra = controls.properties[0].clone();
+        extra.info.name = name.into();
+        extra.info.key = PropertyKey::Name(name.into());
+        controls.properties.push(extra);
+    }
+    let client = ClientSnapshot {
+        controls: BTreeMap::from([(source, controls.clone())]),
+        ..Default::default()
+    };
+    let selected = client.graph_controls_for(source, Some("loop")).unwrap();
+    assert_eq!(selected.properties, controls.properties[..2]);
+    assert_eq!(
+        client
+            .graph_controls_for(source, Some("other"))
+            .unwrap()
+            .properties,
+        controls.properties[3..4]
+    );
+    assert!(
+        client
+            .graph_controls_for(source, Some("missing"))
+            .unwrap()
+            .properties
+            .is_empty()
+    );
+    assert_eq!(
+        client.graph_controls_for(source, None).as_deref(),
+        Some(&controls)
+    );
+}
+
+#[test]
+fn switching_stages_discards_hidden_edits_without_submitting() {
+    let (mut controls, rtc, mut editor) = fixture();
+    let context = egui::Context::default();
+    let mut widgets = PropertyEditor::default();
+    single_frame(&context, &mut editor, &mut widgets, &controls, &rtc, vec![]);
+    let key = controls.properties[0].info.key.clone();
+    let target = editor.single.as_mut().unwrap();
+    target
+        .drafts
+        .stage(&key, PropertyValue::Integer(42), &controls, &rtc)
+        .unwrap();
+    target.completed.insert(key);
+    controls.properties.clear();
+    let (_, actions) = single_frame(&context, &mut editor, &mut widgets, &controls, &rtc, vec![]);
+    assert!(actions.is_empty());
+    let target = editor.single.as_ref().unwrap();
+    assert!(!target.drafts.has_drafts());
+    assert!(target.completed.is_empty());
+}

@@ -159,6 +159,36 @@ impl ClientSnapshot {
         self.controls.get(&source)
     }
 
+    /// Keep advertised keys intact for RTC writes. Display groups can span stages.
+    pub fn graph_controls_for(
+        &self,
+        source: NodeIdentity,
+        stage: Option<&str>,
+    ) -> Option<std::borrow::Cow<'_, SourceControlSnapshot>> {
+        use std::borrow::Cow;
+        let controls = self.controls_for(source)?;
+        let Some(stage) = stage else {
+            return Some(Cow::Borrowed(controls));
+        };
+        let properties = controls
+            .properties
+            .iter()
+            .filter(|property| {
+                property
+                    .info
+                    .name
+                    .split_once(':')
+                    .is_some_and(|(owner, _)| owner == stage)
+            })
+            .cloned()
+            .collect();
+        Some(Cow::Owned(SourceControlSnapshot {
+            properties,
+            diagnostic: controls.diagnostic.clone(),
+            ..*controls
+        }))
+    }
+
     pub fn video_frame(&self, source: NodeIdentity) -> Option<&VideoFrameSnapshot> {
         self.video_frames.get(&source)
     }

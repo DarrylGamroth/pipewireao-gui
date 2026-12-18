@@ -164,3 +164,44 @@ Line coverage was 88.88% overall, 96.62% for filter_graph/settings.rs and
 after setting the native SDK paths in the GUI guide. Formatting, workspace
 Clippy, the shared WASM check and release builds of the browser and TUI
 passed. These checks cover software behavior only.
+
+## Stage controls and Classic stop investigation
+
+The clean `codex/node-controls` worktree at
+`/var/tmp/ao-node-controls-d57ba1c/pipewireao-gui-public` started at
+`d57ba1c`. The main checkout had 14 unrelated status entries. A live
+Classic CPU PropInfo read confirmed the key `closed-loop-correction:gain`.
+The selection filter uses the exact stage component of each advertised
+key and preserves the full key for writes. Selecting the parent restores
+the complete set.
+
+The 18 December user journal recorded the last Classic bridge sample
+acknowledgement timeout before shutdown at 03:12:33 PST. At 11:13:25.753
+the Events WebSocket hit its binary write deadline. At 11:13:47.861 the
+RTC logged an expired mutation with unknown outcome and a source rejection
+of −16 during cleanup. The simulator subsequently reported bootstrap
+revocation. The TUI uses native RTC control. Browser sample credit is not
+a prerequisite for Stop.
+
+In deployed PipeWireAORTC (`waX94`), `media_session/machine.jl` bounds
+Stop by the earlier of the caller deadline and five seconds. It holds
+sources before graphs. Recovery requests another source hold.
+`control/source_control.jl` rejects a new run-state request with EBUSY
+when the mailbox is occupied. AdaptiveOpticsSimPipeWireHIL (`AIHYw`)
+consumes requests between exchanges in `lockstep.jl`. The evidence
+supports an outstanding source operation at recovery. The journal lacks
+the token and timestamps to identify the delayed step or establish a
+shared stall. For an isolated reproduction, record the effect ticket,
+source token, mailbox receipt, frame boundary, apply and publication
+times alongside the bridge route and sample deadline. No live Stop was
+issued during this investigation.
+
+Workspace coverage with the pinned 4.0.2 SDK reached 88.87% of lines.
+All test suites passed with 27 ignored after rerunning with umask 077
+and three test threads. The first run failed the temporary management
+socket permission check. Formatting, Clippy, shared WASM and Trunk
+release builds passed. Chromium on port 8081 with startup panels disabled
+verified Controls switched from pixel-calibration to shack-hartmann
+without showing the other stage. A larger headless run lost its graph
+when the Events connection hit a binary delivery timeout while Classic
+continued running. No sample acknowledgement timeout was logged then.

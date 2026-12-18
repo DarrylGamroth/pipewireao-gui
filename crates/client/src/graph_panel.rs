@@ -269,15 +269,17 @@ impl GraphPanel {
                             settings_checkbox(ui, &mut self.connected_ports_only, "Connected ports only");
                         });
                     });
-                if let Some(Selection::Node(id)) = self.selection
+                let stage = if let Some(Selection::Node(id)) = self.selection
                     && let Some((owner, index)) = self.filter_graphs.selected_stage
                     && id == owner
                     && let Some(node) = snapshot.nodes.iter().find(|n| n.identity == Some(id))
                     && let Some(info) = self.filter_graphs.view(node).filter(|d| d.expanded)
+                    && let Some(stage) = info.graph.nodes.get(index)
                     && let Some(context) = rtc.as_ref()
                 {
                     details::show_stage(ui, node, info, index, context.snapshot);
-                }
+                    Some(stage.name.as_str())
+                } else { None };
                 let selected_node = match self.selection {
                     Some(Selection::Node(identity)) => snapshot.nodes.iter().find(|node| node.identity == Some(identity) && node.has_controls),
                     _ => None,
@@ -285,8 +287,10 @@ impl GraphPanel {
                 let rtc_node = selected_node.filter(|node| rtc.as_ref().is_some_and(|context| context.graphs.contains(&node.name)));
                 if let Some(node) = rtc_node {
                     let identity = node.identity.unwrap();
+                    let scoped = snapshot.graph_controls_for(identity, stage);
+                    let controls = scoped.as_deref();
                     Section::new("Controls").keywords("Advertised properties Visibility")
-                        .matching_child(self.property_editor.matches_settings(ui, snapshot.controls_for(identity)))
+                        .matching_child(self.property_editor.matches_settings(ui, controls))
                         .id_salt(("pipewire-graph-controls-section", identity))
                         .default_open(false)
                         .show(ui, |ui| {
@@ -294,7 +298,7 @@ impl GraphPanel {
                             context.panel.properties.show_single(
                                 ui,
                                 &mut self.property_editor,
-                                snapshot.controls_for(identity),
+                                controls,
                                 options.show_tooltips,
                                 &node.name,
                                 crate::property_editor::rtc_controls::RtcPropertySession {
@@ -304,7 +308,7 @@ impl GraphPanel {
                                 },
                             );
                         })
-                        .map(|section| section.header_response.on_hover_text("Advertised properties of the selected RTC graph. Edits use the selected session when editing finishes."));
+                        .map(|section| section.header_response.on_hover_text("Advertised properties of the selected graph or filter stage. Edits use the selected session when editing finishes."));
                 }
                 if self.engineering_access.is_some() || (selected_node.is_some() && rtc_node.is_none()) {
                     Section::new("Advanced").keywords("Enable direct PipeWire controls Direct node properties Visibility")
