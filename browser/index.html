@@ -19,6 +19,11 @@
       background: transparent; color: transparent; caret-color: transparent;
       overflow: hidden; white-space: nowrap; pointer-events: none;
     }
+    /* egui paints the slider. Keep its HTML peer focusable without a second thumb or track. */
+    #gui-accessibility input[type="range"]::-webkit-slider-thumb { appearance: none; }
+    #gui-accessibility input[type="range"]::-moz-range-thumb { opacity: 0; }
+    #gui-accessibility input[type="range"]::-moz-range-track { opacity: 0; }
+    #gui-accessibility input[type="range"]::-moz-range-progress { opacity: 0; }
     #gui-accessibility [data-widget]::selection { background: transparent; color: transparent; }
     #gui-accessibility [data-widget]::placeholder { color: transparent; }
     #gui-accessibility [data-widget]:focus {

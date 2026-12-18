@@ -31,8 +31,8 @@ pub use deformable_mirror::{
     OBSERVED_OFFSET_LABEL,
 };
 pub use layout::{
-    AWAITING_DATA, DATA_UNAVAILABLE, PanelArea, PanelContent, SettingsLayout, ShelfArea,
-    ShelfLayout, ShelfOptions, ShelfOrientation, ShelfSide,
+    AWAITING_DATA, DATA_STALE, DATA_UNAVAILABLE, PanelArea, PanelContent, SettingsLayout,
+    ShelfArea, ShelfLayout, ShelfOptions, ShelfOrientation, ShelfSide,
 };
 pub use meters::{Level as MeterLevel, MirrorMeters, ShackHartmannMeters};
 pub use rtc::{RtcPanel, RtcPanelAction, show_connection_status};

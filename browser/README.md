@@ -36,7 +36,12 @@ submitting the operation. Reconnection starts read-only.
 
 At `http://127.0.0.1:8080`, choose **Connect…**. If the bridge requires a
 token, expand **Bridge token (if required)** and enter the token from the private
-file. Choose **Connect**. The same HTTP port serves assets,
+file. Choose **Connect**. If the connection fails, open **Reconnect…**.
+The token field is visible there. Paste the 64 hexadecimal characters from
+the bridge's token file and choose **Reconnect**. A WebSocket close code of
+1006 can also indicate an interrupted connection.
+
+The same HTTP port serves assets,
 view configuration and the WebSockets. SSH forwarding uses the same origin/port setup described in
 the bridge guide. For direct access on a trusted network, use an explicit
 network address, for example `--listen 192.0.2.10:8080 --allow-insecure-network`,

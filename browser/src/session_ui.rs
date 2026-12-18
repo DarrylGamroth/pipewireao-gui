@@ -424,7 +424,16 @@ impl PipeWireAoApp {
                             .fill(selection.bg_fill),
                     )
                     .clicked();
-                bridge_token(ui, &mut self.token);
+                if self.connection_failed {
+                    // A rejected WebSocket handshake can surface as an opaque close.
+                    // Keep the original diagnostic and make the retry field visible.
+                    ui.label(
+                        "If the bridge requires a token, enter all 64 hexadecimal characters.",
+                    );
+                    token_input(ui, &mut self.token);
+                } else {
+                    bridge_token(ui, &mut self.token);
+                }
             } else if let Some(client) = self.session_client.as_mut() {
                 if self.choosing_replacement {
                     ui.label("Select a session to reconnect.");
@@ -477,6 +486,9 @@ impl PipeWireAoApp {
             self.disconnect();
             self.connection_dialog = false;
         } else if connect {
+            if self.token.trim().len() != self.token.len() {
+                self.token = self.token.trim().to_owned();
+            }
             self.reconnect_bridge(context);
         } else if let Some(action) = action {
             self.session_action(action);
@@ -486,19 +498,23 @@ impl PipeWireAoApp {
 
 fn bridge_token(ui: &mut egui::Ui, token: &mut String) {
     ui.collapsing("Bridge token (if required)", |ui| {
-        ui.add(
-            egui::TextEdit::singleline(token)
-                .password(true)
-                .hint_text("Bridge token"),
-        )
-        .accessible_name("Bridge token");
-        if !token.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label("Token set");
-                if ui.button("Clear token").clicked() {
-                    token.clear();
-                }
-            });
-        }
+        token_input(ui, token);
     });
+}
+
+fn token_input(ui: &mut egui::Ui, token: &mut String) {
+    ui.add(
+        egui::TextEdit::singleline(token)
+            .password(true)
+            .hint_text("Bridge token"),
+    )
+    .accessible_name("Bridge token");
+    if !token.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label("Token set");
+            if ui.button("Clear token").clicked() {
+                token.clear();
+            }
+        });
+    }
 }

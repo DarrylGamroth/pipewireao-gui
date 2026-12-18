@@ -33,7 +33,10 @@ pub fn draw_panel(
     index: usize,
     style: PanelStyle,
 ) -> Option<Grid> {
-    let block = style.block(mirrors.title(index));
+    let block = style.data_block(
+        mirrors.title(index),
+        mirrors.status(index) == pipewireao_gui::view_panel::DATA_STALE,
+    );
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 

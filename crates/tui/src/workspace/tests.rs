@@ -193,6 +193,27 @@ fn search(app: &mut App, query: &str) {
 }
 
 #[test]
+fn choosing_one_chart_does_not_reveal_other_startup_charts() {
+    for action in [
+        Action::Reveal(Panel::Chart(0)),
+        Action::SetVisibility(Panel::Chart(0), true),
+    ] {
+        let mut app = app();
+        assert!(app.measurements.panel_open(0) && app.measurements.panel_open(1));
+        assert_eq!(layout_panels(&app), [Panel::Session]);
+        apply(&mut app, action);
+        assert_eq!(layout_panels(&app), [Panel::Session, Panel::Chart(0)]);
+        apply(&mut app, Action::Reveal(Panel::Chart(1)));
+        assert_eq!(
+            layout_panels(&app),
+            [Panel::Session, Panel::Chart(0), Panel::Chart(1)]
+        );
+        apply(&mut app, Action::SetVisibility(Panel::Chart(1), false));
+        assert_eq!(layout_panels(&app), [Panel::Session, Panel::Chart(0)]);
+    }
+}
+
+#[test]
 fn keyboard_finds_bindings_and_toggles_the_selected_chart() {
     let mut app = app();
     let mut terminal = Terminal::new(TestBackend::new(130, 42)).unwrap();

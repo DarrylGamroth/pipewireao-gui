@@ -391,14 +391,18 @@ impl TimeSeriesPanel {
         panel_id: egui::Id,
     ) {
         let Some(data) = self.spectrum_plot(spec) else {
-            if self.status() == DATA_STALE {
-                ui.colored_label(ui.visuals().warn_fg_color, DATA_STALE);
-            } else {
-                ui.weak(self.status());
-            }
+            let status = self.status();
+            ui.colored_label(
+                crate::view_panel::layout::data_status_color(ui, status),
+                status,
+            );
             return;
         };
-        ui.weak(&data.caption);
+        if self.spectrum_stale() {
+            ui.colored_label(ui.visuals().warn_fg_color, &data.caption);
+        } else {
+            ui.weak(&data.caption);
+        }
         let [log_x, log_y] = data.logarithmic;
         ui.horizontal_wrapped(|ui| {
             for trace in &data.traces {

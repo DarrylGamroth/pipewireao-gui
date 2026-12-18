@@ -897,12 +897,7 @@ impl Wfs {
         let sensor = &mut self.sensors[index];
         sensor.sync_row();
         let label = sensor.label();
-        let block = style.block(&label);
-        let block = if sensor.health.stale() {
-            block.title_top(Line::from("Stale").yellow().right_aligned())
-        } else {
-            block
-        };
+        let block = style.data_block(&label, sensor.health.stale());
         if sensor.image
             && let Some(pixels) = pipewireao_gui::view_panel::WfsDetector::scalar(
                 snapshot,

@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from review import click, painted, text_at
 from live_review import state, wait_state, connect, disconnect, open_menu, open_event_log
 from browser_fixture import PIXELS, Fixture, install_browser_clock
-from dm_deadline_case import dm_deadline
+from dm_deadline_case import dm_deadline, dm_drag
 
 CONFIGURED_KEY = 'pipewireao-gui-workspace'
 GRAPH_ONLY_KEY = CONFIGURED_KEY + '-graph-only'
@@ -255,6 +255,9 @@ def main():
             report['arrange_layout'] = arranged_layout(page, args.url, attach, reconnect)
             context.close()
         if args.case in ('all', 'dm-deadline'):
+            context, page = new()
+            report['dm_drag'] = dm_drag(page, args.url)
+            context.close()
             report['dm_deadline'] = []
             for elapsed_ms in (29999, 30000, 30001):
                 context, page = new()

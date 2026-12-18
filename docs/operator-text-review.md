@@ -70,3 +70,29 @@ Rust lines (194 of 213 against `e741d87`). The baseline also emitted five
 `smithay-client-toolkit` warnings. The private fixtures logged D-Bus and
 buffer or port negotiation warnings. All lifecycle assertions passed.
 These checks cover software behavior with test sources.
+
+## Panel status follow-up, 2026-12-18
+
+Reviewed the GUI, browser and TUI from `c092b4c` on
+`codex/disconnected-workspace` in `disconnected-workspace/pipewireao-gui-public`.
+The worktree already contained browser session, resource and accessibility
+changes and TUI workspace, application and launcher changes.
+
+The browser chart fixture retained two samples and the Observed measurements
+heading after manual disconnect. Routing that event through the observation
+reducer cleared the trace and produced one centered Disconnected message.
+The native test also clears inactive chart copies. Missing sources no longer
+produce duplicate Settings warnings. Stale data retains its warning colour.
+See [panel states](language.md#panel-states-and-formatting).
+
+Chromium passed the chart analysis, DM drag and deadline, accessibility and
+keyboard checks. The simulated RTC received the first and final drag values
+in order after acknowledgement and readback. The live browser connected to
+Classic on CPU. Bridge timeouts seen during development remain unexplained.
+
+Formatting, Clippy, WASM and browser dependency checks passed. The workspace
+passed with three test threads after an initial failure in the missing
+connection test. Native coverage including isolated registry and engineering
+tests was 86,551 of 95,146 lines (90.97%) and 123 of 125 changed instrumented
+lines (98.4%) in the edited client and TUI files. This run excluded the live
+module fixture. Five existing smithay-client-toolkit warnings remain.

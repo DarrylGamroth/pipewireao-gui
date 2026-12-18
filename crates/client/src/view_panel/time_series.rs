@@ -678,7 +678,8 @@ impl TimeSeriesPanel {
             self.resolved_axes = None;
         }
         let Some(source) = source else {
-            self.error = Some("Measurement source unavailable".into());
+            // Keep the failure for consumers, but report it only once on the canvas.
+            self.error = Some(DATA_UNAVAILABLE.into());
             return;
         };
         let Some(frame) = snapshot.ndarray_frame(source) else {
@@ -1207,7 +1208,9 @@ impl TimeSeriesPanel {
                                 }
                                 (label, ui.visuals().text_color())
                             }
-                            Some(IndicatorState::Stale) => ("Stale", ui.visuals().warn_fg_color),
+                            Some(IndicatorState::Stale) => {
+                                (DATA_STALE, super::layout::data_status_color(ui, DATA_STALE))
+                            }
                             None => {
                                 paint_data_status(
                                     ui,
@@ -1232,7 +1235,8 @@ impl TimeSeriesPanel {
                     } else {
                         if self.awaiting_resume || self.error.is_some() || self.stale || self.paused
                         {
-                            ui.weak(self.status())
+                            let status = self.status();
+                            ui.colored_label(super::layout::data_status_color(ui, status), status)
                                 .on_hover_text("Showing retained history");
                         }
                         if self.presentation.channel_names.is_none()
@@ -1267,21 +1271,16 @@ impl TimeSeriesPanel {
                                     }
                                 });
                             }
-                            if spec.is_spectrum() {
-                                if let Some(error) = &self.error {
-                                    ui.colored_label(ui.visuals().warn_fg_color, error);
-                                }
-                                self.spectrum_settings(ui, spec);
-                                details.show(ui);
-                                return;
-                            }
-                            if spec.indicator().is_none() {
+                            if !spec.is_spectrum() && spec.indicator().is_none() {
                                 self.source_settings(ui, spec, snapshot);
                             }
                             if let Some(error) = self.error.as_deref().filter(|error| *error != DATA_UNAVAILABLE) {
                                 ui.colored_label(ui.visuals().warn_fg_color, error);
                             }
-                            if spec.indicator().is_some() {
+                            if spec.is_spectrum() {
+                                self.spectrum_settings(ui, spec);
+                            }
+                            if spec.is_spectrum() || spec.indicator().is_some() {
                                 details.show(ui);
                                 return;
                             }
@@ -1335,9 +1334,6 @@ impl TimeSeriesPanel {
                                                     ui.label(field.label());
                                                     let (retained, capacity) = settings.retained_frames();
                                                     settings_value(ui, &format!("{retained} / {capacity}"));
-                                                    ui.end_row();
-                                                    ui.label("Observed span");
-                                                    ui.add(egui::Label::new(egui::RichText::new(settings.coverage()).weak()).wrap());
                                                     ui.end_row();
                                                 }
                                                 ChartSetting::Clear => {

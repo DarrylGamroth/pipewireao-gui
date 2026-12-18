@@ -315,15 +315,7 @@ impl Mirrors {
     pub fn title(&self, panel: usize) -> String {
         let (index, role) = self.panels[panel];
         let view = &self.views[index];
-        let title = role.title(view);
-        if view
-            .product_health(mirror_product(view, role))
-            .is_some_and(|h| h.stale())
-        {
-            format!("{title} · Stale")
-        } else {
-            title
-        }
+        role.title(view)
     }
 
     pub fn panel_count(&self) -> usize {

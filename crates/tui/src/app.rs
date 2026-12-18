@@ -117,7 +117,18 @@ pub enum Page {
     Empty,
 }
 
+// Keep the configuration and its layout together while the bound RTC is absent.
+// The disconnected workspace has its own built-ins and cannot overwrite that layout.
+struct SessionViews {
+    mirrors: Mirrors,
+    simulators: Vec<pipewireao_gui::view_panel::ViewPanel>,
+    measurements: crate::measurements::Measurements,
+    wfs: crate::wfs::Wfs,
+    workspace: crate::workspace::Workspace,
+}
+
 pub struct App {
+    detached_views: Option<Box<SessionViews>>,
     pub entries: Vec<RtcSessionEntry>,
     pub selected: Option<RtcSelectedSession>,
     pub rtc: RtcModel,
@@ -171,6 +182,7 @@ impl App {
             .into_iter()
             .collect();
         Self {
+            detached_views: None,
             entries: Vec::new(),
             selected: None,
             rtc: RtcModel::new(),
@@ -215,6 +227,43 @@ impl App {
         }
     }
 
+    pub fn detach_views(&mut self) {
+        if self.binding.is_none() || self.detached_views.is_some() {
+            return;
+        }
+        use std::mem::take;
+        self.detached_views = Some(Box::new(SessionViews {
+            mirrors: take(&mut self.mirrors),
+            simulators: take(&mut self.simulators),
+            measurements: take(&mut self.measurements),
+            wfs: take(&mut self.wfs),
+            workspace: self.workspace.replace_layout(Default::default()),
+        }));
+        if !matches!(self.page, Page::EventLog | Page::RequestHistory) {
+            self.show_page(Page::Sessions);
+        }
+    }
+
+    fn attach_views(&mut self) {
+        if let Some(binding) = &self.binding
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.record.label == binding.label)
+            && let Some(views) = self.detached_views.take()
+        {
+            self.mirrors = views.mirrors;
+            self.simulators = views.simulators;
+            self.measurements = views.measurements;
+            self.wfs = views.wfs;
+            self.workspace.replace_layout(views.workspace);
+            crate::workspace::reconcile_arrangement(self);
+            if self.target.is_some() {
+                self.show_page(Page::Sessions);
+            }
+        }
+    }
+
     pub fn configure_simulators(&mut self) {
         use pipewireao_gui::view_panel::ViewPanel;
         self.simulators = self
@@ -241,6 +290,9 @@ impl App {
     pub fn show_page(&mut self, page: Page) {
         self.cancel_release_confirmation();
         self.workspace.clear_retained_tiles();
+        if page == Page::Measurements {
+            self.workspace.retain_charts(&self.measurements);
+        }
         if self.page != page {
             self.settings_focus = false;
             self.simulator_scroll = 0;
@@ -558,6 +610,7 @@ impl App {
         if let Some(batch) = self.transaction_batch.take() {
             self.status = batch.disconnected_status(self.rtc.snapshot_ref());
         }
+        self.detach_views();
     }
 
     fn submit(&mut self, command: RtcCommand) -> Result<RtcRequest, String> {
@@ -632,6 +685,7 @@ impl App {
                         RtcSessionEntry::verified(&selected),
                     );
                     self.selected = Some(selected);
+                    self.attach_views();
                     self.log
                         .observe_rtc(self.rtc.snapshot_ref(), self.selected.as_ref());
                     self.status.clear();
@@ -1056,7 +1110,11 @@ impl App {
     }
 
     pub fn correction_loops(&self) -> &[CorrectionLoopBinding] {
-        self.loops.bindings()
+        if self.detached_views.is_some() {
+            &[]
+        } else {
+            self.loops.bindings()
+        }
     }
 
     pub fn loop_closed(&self, row: usize) -> Option<bool> {

@@ -3162,6 +3162,49 @@ view:
 }
 
 #[test]
+fn only_the_bound_session_restores_its_workspace() {
+    use crate::workspace::{apply, layout_panels};
+    use pipewireao_gui::workspace_navigation::Action;
+
+    let (mut app, _peer) = simulator_app();
+    app.binding
+        .as_mut()
+        .unwrap()
+        .correction_loops
+        .push(CorrectionLoopBinding {
+            id: "correction".into(),
+            title: "Correction".into(),
+            graph: GRAPH.into(),
+            property: BOOLEAN_PROPERTY.into(),
+        });
+    app.update_loops();
+    assert_eq!(app.correction_loops().len(), 1);
+    let simulator = Panel::Simulator(0);
+    apply(&mut app, Action::Reveal(simulator));
+    let mut selected = app.selected.clone().unwrap();
+    app.disconnect();
+    let builtins = |app: &App| {
+        assert_eq!(layout_panels(app), [Panel::Session]);
+        let catalog = crate::workspace::layout_catalog(app);
+        assert!(catalog.iter().any(|(_, p, _)| *p == Panel::Graph));
+        assert!(!catalog.iter().any(|(_, p, _)| *p == simulator));
+        assert!(app.correction_loops().is_empty());
+    };
+    builtins(&app);
+    app.workspace.cycle_page_limit();
+    selected.record.label = "another".into();
+    app.selected = Some(selected);
+    app.attach_views();
+    builtins(&app);
+    app.selected.as_mut().unwrap().record.label = "fixture".into();
+    app.attach_views();
+    assert_eq!(app.workspace.page_limit, Some(1));
+    assert!(layout_panels(&app).contains(&simulator));
+    assert_eq!(app.simulators.len(), 1);
+    assert_eq!(app.correction_loops().len(), 1);
+}
+
+#[test]
 fn simulator_buttons_use_their_own_graph_check_when_session_is_focused() {
     use crate::mouse::{Button, MouseTargets};
     let (mut app, _peer) = simulator_app();

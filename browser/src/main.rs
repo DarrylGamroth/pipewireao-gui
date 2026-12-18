@@ -447,10 +447,17 @@ impl PipeWireAoApp {
                 }
             }
         }
-        self.client_model.reduce_event(AdapterEvent::Disconnected {
-            generation: ConnectionGeneration(self.generation),
-            diagnostic: None,
-        });
+        // A deliberate disconnect must retire chart history just like a lost bridge.
+        workspace::reduce_observation_event(
+            &mut self.client_model,
+            AdapterEvent::Disconnected {
+                generation: ConnectionGeneration(self.generation),
+                diagnostic: None,
+            },
+            self.tiles_workspace.as_ref(),
+            self.page_visible,
+            &mut self.views,
+        );
         self.event_log
             .observe_pipewire(self.client_model.snapshot());
         self.retire_stale_port_inspectors();
@@ -700,9 +707,18 @@ impl PipeWireAoApp {
     }
 
     fn native_shape_session_matches(&self) -> bool {
+        // Verification of an issued offset must not interrupt the active drag.
+        // ShapeControl retains only the latest follow-up and waits for both
+        // the exact reply and matching readback before issuing it.
+        let verifying = self
+            .rtc_after_enable
+            .as_ref()
+            .or(self.rtc_after_status.as_ref());
         self.verified_graph_session_matches()
-            && self.rtc_after_enable.is_none()
-            && self.rtc_after_status.is_none()
+            && matches!(
+                verifying,
+                None | Some(pipewireao_gui::view_panel::RtcPanelAction::ApplyDmOffset { .. })
+            )
             && self.rtc_selected.as_ref().is_some_and(|selected| {
                 self.instrument.as_ref().is_some_and(|instrument| {
                     instrument.session.as_ref().is_some_and(|session| {
@@ -1483,7 +1499,7 @@ impl PipeWireAoApp {
             "properties": snapshot.properties.iter().map(|(graph, values)| serde_json::json!({"graph":graph,"values":values.iter().map(|(name,value)|(name,value.value_text())).collect::<BTreeMap<_,_>>()})).collect::<Vec<_>>(),
             "property_generations": snapshot.property_generations.iter().map(|((graph,node),generation)|serde_json::json!({"graph":graph,"node":node,"requested":generation.requested,"active":generation.active})).collect::<Vec<_>>(),
             "parameter_generations": snapshot.parameter_generations.iter().map(|((graph,node),generation)|serde_json::json!({"graph":graph,"node":node,"requested":generation.requested,"active":generation.active})).collect::<Vec<_>>(),
-            "dm_controls": self.views.iter().filter_map(|view|view.dm_control_state().map(|control|serde_json::json!({"view":view.id(),"draft":control.draft(),"observed":control.observed(),"awaiting_observation":control.awaiting_observation(),"acknowledged":control.observed_acknowledged(),"error":control.error()}))).collect::<Vec<_>>(),
+            "dm_controls": self.views.iter().filter_map(|view|view.dm_control_state().map(|control|serde_json::json!({"view":view.id(),"draft":control.draft(),"queued":control.has_queued_edit(),"observed":control.observed(),"awaiting_observation":control.awaiting_observation(),"acknowledged":control.observed_acknowledged(),"error":control.error()}))).collect::<Vec<_>>(),
             "dm_issued": self.rtc_dm_issued.as_ref().map(|(view,values)|serde_json::json!({"view":view,"values":values})),
             "diagnostic": self.rtc_diagnostic,
         })

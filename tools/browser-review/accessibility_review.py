@@ -238,6 +238,32 @@ def run(page, url):
     connection.press('Enter')
     expect(select).to_be_enabled(timeout=15000)
     assert authorization and all(value is None for value in authorization)
+
+    # A denied capabilities request should expose the masked input directly.
+    dialog.get_by_role('button', name='Disconnect', exact=True).press('Enter')
+    page.route('**/backend-capabilities', lambda route: route.fulfill(status=403), times=1)
+    connect.press('Enter')
+    if token_details.get_attribute('aria-expanded') == 'true':
+        token_details.press('Space')
+    expect(token).to_have_count(0)
+    confirm.press('Enter')
+    button('Reconnect…').press('Enter')
+    expect(token).to_be_visible()
+    expect(token).to_have_attribute('type', 'password')
+    assert 'Bridge access denied' in dialog.aria_snapshot()
+    token.focus()
+    page.keyboard.insert_text(f'  {fixture_token}  ')
+    expect(token).to_have_value(f'  {fixture_token}  ')
+    assert fixture_token not in str(ax_tree(cdp))
+    authorization.clear()
+    # The denied attempt opened only the first socket of the fixture's
+    # restricted/full pair. Reconnect starts a fresh pair.
+    fixture.events = 0
+    dialog.get_by_role('button', name='Reconnect', exact=True).press('Enter')
+    expect(connection).to_be_visible(timeout=15000)
+    connection.press('Enter')
+    expect(select).to_be_enabled(timeout=15000)
+    assert f'Bearer {fixture_token}' in authorization
     assert fixture.writes == [], fixture.writes
 
 

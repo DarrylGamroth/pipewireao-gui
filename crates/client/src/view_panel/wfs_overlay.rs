@@ -521,7 +521,6 @@ impl WfsOverlay {
         }
         if let Some(native) = &self.native {
             if let Some(input) = native.input(frame) {
-                self.show_shack_hartmann_summary(ui, frame, strip, input.statistics());
                 if let (
                     Some(readout),
                     WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers),
@@ -529,6 +528,7 @@ impl WfsOverlay {
                 {
                     products::show_compact(ui, readout, &input, layers);
                 }
+                self.show_shack_hartmann_summary(ui, frame, strip, input.statistics());
             } else {
                 self.show_shack_hartmann_summary(ui, frame, strip, None);
             }

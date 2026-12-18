@@ -22,7 +22,7 @@ const READOUT_CONTENT_WIDTH: f32 = 104.0;
 pub const AWAITING_DATA: &str = "Awaiting data";
 pub const DATA_UNAVAILABLE: &str = "Data unavailable";
 pub(crate) const DATA_AVAILABLE: &str = "Data available";
-pub(crate) const DATA_STALE: &str = "Data stale";
+pub const DATA_STALE: &str = "Data stale";
 pub(crate) const DATA_INCOMPATIBLE: &str = "Incompatible data";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -366,6 +366,15 @@ pub(crate) fn show_panel_content(
     }
 }
 
+/// Missing data is an empty state. Retained stale or incompatible data needs attention.
+pub(super) fn data_status_color(ui: &egui::Ui, status: &str) -> egui::Color32 {
+    match status {
+        DATA_STALE | DATA_INCOMPATIBLE => ui.visuals().warn_fg_color,
+        AWAITING_DATA | DATA_UNAVAILABLE | "Disconnected" => ui.visuals().weak_text_color(),
+        _ => ui.visuals().strong_text_color(),
+    }
+}
+
 /// Compact body-style status row, independent of dock title and settings visibility.
 pub(crate) fn show_panel_header(
     ui: &mut egui::Ui,
@@ -377,7 +386,10 @@ pub(crate) fn show_panel_header(
         // remain available through the callers' status and authority tooltips.
         ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        ui.add(egui::Label::new(egui::RichText::new(status).strong()).truncate());
+        ui.add(
+            egui::Label::new(egui::RichText::new(status).color(data_status_color(ui, status)))
+                .truncate(),
+        );
         show_authority(ui);
     })
     .response
@@ -397,7 +409,7 @@ pub(crate) fn paint_data_status(
         egui::Align2::CENTER_CENTER,
         status,
         egui::TextStyle::Body.resolve(ui.style()),
-        ui.visuals().weak_text_color(),
+        data_status_color(ui, status),
     );
 }
 

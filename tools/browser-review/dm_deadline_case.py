@@ -51,6 +51,7 @@ class DmFixture(Fixture):
         self.hold_selection = False
         self.selection = None
         self.offsets = []
+        self.offset_replies = []
         definition = dict(
             schema_version=2, id='owner', calibration_identity='sha256:' + 64 * 'a',
             scientific_identity='sha256:' + 64 * 'b', wavefront_sensors={},
@@ -92,6 +93,7 @@ class DmFixture(Fixture):
 
     def initial_sample(self, route, selection):
         assert not selection, selection
+        self.offset_source = route
         self.sample(route, 1, shape=(1,), schema=OFFSET_SCHEMA, value=0.0)
 
     def rtc_socket(self, route):
@@ -135,6 +137,9 @@ class DmFixture(Fixture):
                 assert (pod(*object_id), pod(*serial)) == (long(10), long(100))
                 assert vector[0] == 13  # Array of Float POD bodies
                 self.offsets.append(struct.unpack('<IIf', vector[1]))
+                request_id = fields(pod(*body[0]))[0]
+                result = record(pod_id(7), text('dm'), text('offset'), pod(1), boolean(True))
+                self.offset_replies.append(reply(correlation, request_id, 5, result))
                 return
             assert opcode == 2, (opcode, body)
             request_id, _, _, command = fields(pod(*body[0]))
@@ -163,6 +168,42 @@ def edit_fixture_piston(page):
     # Enter 1 nm OPD and verify the resulting 0.001 µm OPD on the wire.
     text_at(page, 'Piston (nm OPD)', side='settings')
     edit_numeric(page, 'Piston', 1)
+
+
+def dm_drag(page, url):
+    """Keep the final slider position while the first edit awaits verification."""
+    fixture = DmFixture(page)
+    page.goto(url)
+    page.wait_for_function("document.getElementById('paint-evidence')?.textContent", timeout=60000)
+    connect(page)
+    wait_state(page, 'state.instrument_verified && state.rtc.graph_session_matches && !state.rtc.pending')
+    click(page, 'Shape control', side='tree')
+    wait_state(page, "state.rtc.dm_controls.some(c => c.observed.length === 1 && c.observed[0] === 0)")
+    slider = page.get_by_role('slider').first
+    rect = slider.bounding_box()
+    y = rect['y'] + rect['height'] / 2
+    page.mouse.move(rect['x'] + rect['width'] / 2, y)
+    page.mouse.down()
+    page.mouse.move(rect['x'] + rect['width'] * 0.64, y)
+    wait_state(page, 'state.rtc.preflight_pending')
+    first = state(page)['rtc']['dm_controls'][0]['draft'][0]
+    assert slider.is_enabled(), 'RTC verification interrupted the active slider'
+    page.mouse.move(rect['x'] + rect['width'] - 2, y, steps=4)
+    page.mouse.up()
+    wait_state(page, 'state.rtc.dm_controls[0].queued && state.rtc.dm_controls[0].draft[0] > 0.012')
+    assert not fixture.offsets
+    socket, reply = fixture.held_status
+    socket.send(reply)
+    wait_state(page, 'state.rtc.dm_issued && state.rtc.dm_controls[0].queued')
+    assert fixture.offsets == [(4, 6, first)], fixture.offsets
+    latest = state(page)['rtc']['dm_controls'][0]['draft'][0]
+    socket.send(fixture.offset_replies[0])
+    wait_state(page, '!state.rtc.pending && state.rtc.dm_controls[0].awaiting_observation')
+    assert len(fixture.offsets) == 1
+    fixture.sample(fixture.offset_source, 2, shape=(1,), schema=OFFSET_SCHEMA, value=first)
+    wait_state(page, 'state.rtc.dm_issued.values[0] > 0.012')
+    assert fixture.offsets == [(4, 6, first), (4, 6, latest)], fixture.offsets
+    return dict(first=first, latest=latest)
 
 
 def dm_deadline(page, url, elapsed_ms):

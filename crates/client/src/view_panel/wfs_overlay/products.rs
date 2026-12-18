@@ -62,9 +62,10 @@ impl ViewPanel {
         {
             health.schedule(ui);
             if health.stale() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    crate::view_panel::layout::DATA_STALE,
+                crate::view_panel::layout::show_panel_header(
+                    ui,
+                    crate::view_panel::DATA_STALE,
+                    |_| {},
                 );
             }
         }
@@ -81,7 +82,12 @@ impl ViewPanel {
             WfsOverlayPresentation::ShackHartmannWavefrontSensor(layers),
         ) = (&overlay.readout, &overlay.native, &mut overlay.presentation)
         else {
-            ui.weak(DATA_UNAVAILABLE);
+            if content == PanelContent::Settings {
+                ui.weak(DATA_UNAVAILABLE);
+            } else {
+                let (canvas, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                crate::view_panel::layout::paint_data_status(ui, canvas, 4.0, DATA_UNAVAILABLE);
+            }
             return;
         };
         if content != PanelContent::Display {
@@ -248,17 +254,34 @@ pub(super) fn show_compact(
 ) {
     let i = readout.selected();
     let count = format!("{} / {}", i + 1, readout.origins().len());
+    let (validity, color) = match data.validity(i) {
+        Some(false) => ("Invalid", ui.visuals().warn_fg_color),
+        Some(true) => ("Valid", ui.visuals().text_color()),
+        None => ("—", ui.visuals().weak_text_color()),
+    };
+    let text = |label: &str, color| {
+        ui.painter().layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            color,
+        )
+    };
+    let label = text("Subaperture", ui.visuals().text_color());
+    let count = text(&count, ui.visuals().text_color());
+    let state = text(validity, color);
+    let gap = ui.spacing().item_spacing.x;
+    let width = count.size().x + gap + state.size().x;
+    let full = width + gap + label.size().x;
     let response = ui
         .horizontal(|ui| {
-            if ui.available_width() > 220.0 {
-                ui.label("Subaperture");
+            let show_label = full <= ui.available_width();
+            let used = if show_label { full } else { width };
+            ui.add_space(((ui.available_width() - used) * 0.5).max(0.0));
+            if show_label {
+                ui.label(label);
             }
             ui.label(count);
-            match data.validity(i) {
-                Some(false) => ui.colored_label(ui.visuals().warn_fg_color, "Invalid"),
-                Some(true) => ui.label("Valid"),
-                None => ui.weak("—"),
-            }
+            ui.label(state);
         })
         .response;
     response.on_hover_ui(|ui| {

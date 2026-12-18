@@ -103,7 +103,11 @@ can show the instrument layout while its measurements are missing. The configure
 panel title and Metadata identify the product and source.
 An available sample needs no additional Live or observation-established label.
 Keep stale data, incompatible data, connection failures and control outcomes
-distinct and visible where relevant. These presentation rules do not rename
+distinct and visible where relevant. Use neutral text for missing data on an
+empty canvas. Use the theme warning colour for **Data stale** while retaining
+the last sample. The terminal uses yellow for the same warning. Keep detailed
+validation failures in Settings and omit duplicate source availability notices.
+These presentation rules do not rename
 native observation states or change scientific admission.
 
 | Identifier / label | Meaning | Authority / scope |
@@ -111,7 +115,7 @@ native observation states or change scientific admission.
 | `AWAITING_DATA` / Awaiting data | The sources are present and no usable sample is ready | Shared panel presentation |
 | `DATA_UNAVAILABLE` / Data unavailable | No source is available for the display | Shared panel presentation |
 | `DATA_AVAILABLE` / Data available | Presentation status for admitted owned data; healthy header text is omitted | Existing sample availability; private GUI presentation |
-| `DATA_STALE` / Data stale | Existing observation is stale | Existing `ObservationState::Stale`; private GUI presentation |
+| `DATA_STALE` / Data stale | Existing observation is stale | Existing `ObservationState::Stale`; shared panel presentation |
 | `DATA_INCOMPATIBLE` / Incompatible data | Scientific sample validation failed | Existing scientific validation; private GUI presentation |
 | `paint_data_status` | Shared empty-canvas background and centered body text; caller owns geometry | Existing panel layout/rendering boundary |
 

@@ -80,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.mirrors = mirrors::Mirrors::new(document);
     app.configure_simulators();
     arrange::restore(&mut app, arrange::storage_path(config.as_deref()));
+    app.detach_views();
     ratatui::run(|terminal| {
         let _capture = TerminalEvents;
         // Report clicks and wheel events using SGR coordinates.

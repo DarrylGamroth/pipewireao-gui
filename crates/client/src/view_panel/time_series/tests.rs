@@ -807,6 +807,21 @@ fn chart_copies_share_one_feed_but_collect_and_clear_history_per_view() {
     update_chart_histories(Some(&tiles), false, &mut views, &next);
     assert_eq!(lengths(&views), [1, 2]);
 
+    let disconnected = ClientSnapshot {
+        connection_status: ConnectionStatus::Disconnected,
+        ..Default::default()
+    };
+    update_chart_histories(Some(&tiles), false, &mut views, &disconnected);
+    assert_eq!(lengths(&views), [0, 0]);
+    for index in [0, 1] {
+        assert_eq!(
+            views[0].chart(index).unwrap().measurement_status(),
+            "Disconnected"
+        );
+    }
+    update_chart_histories(Some(&tiles), true, &mut views, &first);
+    update_chart_histories(Some(&tiles), false, &mut views, &next);
+
     let inactive = |tiles: &crate::workspace::tiles::TileWorkspace, views: &mut [ViewPanel]| {
         let mut intents = Vec::new();
         release_undisplayed_observations(
@@ -1106,6 +1121,43 @@ fn interaction_frame(
             )
         },
     )
+}
+
+#[test]
+fn missing_measurement_source_uses_one_canvas_message() {
+    let (spec, mut panel, details) = interaction_fixture();
+    let context = egui::Context::default();
+    let id = egui::Id::unique("missing-measurement-source");
+    panel.update(&snapshot(frame(1, 1, 200)), &spec);
+    assert!(panel.source.is_some());
+    assert!(panel.expire_history(panel.deadline().unwrap()));
+    let stale = interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+    assert!(stale.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text() == DATA_STALE && t.galley.job.sections[0].format.color == context.global_style().visuals.warn_fg_color)));
+    let mut snapshot = ClientSnapshot::default();
+    for (connection, expected) in [
+        (ConnectionStatus::Disconnected, "Disconnected"),
+        (ConnectionStatus::Connected, DATA_UNAVAILABLE),
+    ] {
+        snapshot.connection_status = connection;
+        panel.update(&snapshot, &spec);
+        let output = interaction_frame(&context, &mut panel, &spec, &details, id, vec![]);
+        let labels = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        });
+        assert_eq!(labels.collect::<Vec<_>>(), [expected]);
+        let settings = context.run_test_ui(Default::default(), |ui| {
+            panel.show(ui, &spec, &snapshot, &details, PanelContent::Settings, id);
+        });
+        assert!(
+            !settings
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("unavailable") || t.galley.text() == "Observed span"))
+        );
+    }
 }
 
 #[test]
@@ -2732,6 +2784,18 @@ fn frozen_spectrum_remains_exportable_but_resume_does_not_rejuvenate_a_stopped_s
     assert!(panel.expire_spectrum(panel.spectrum_deadline().unwrap()));
     let frozen = panel.spectrum_plot(&spec).unwrap();
     assert!(frozen.caption.starts_with("Frozen · Data stale"));
+    let context = egui::Context::default();
+    let details = ViewPanel::new(OperatorViewSpec::TimeSeries(spec.clone())).details();
+    let output = interaction_frame(
+        &context,
+        &mut panel,
+        &spec,
+        &details,
+        egui::Id::unique("frozen"),
+        vec![],
+    );
+    assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text() == frozen.caption && t.galley.job.sections[0].format.color == context.global_style().visuals.warn_fg_color)));
     assert_eq!(frozen.traces[0].peak.unwrap().0, 4.);
     let mut chart = ChartSettings {
         spec: &spec,

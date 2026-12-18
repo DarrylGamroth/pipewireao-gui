@@ -337,6 +337,17 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
                     .any(|shape| shape_position(&shape.shape, label).is_some())
             };
             assert!(has("Subaperture"));
+            if content == PanelContent::Display {
+                let label = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| shape_position(&shape.shape, "Subaperture"))
+                    .unwrap();
+                assert!(
+                    label.x > 240. && label.x < 380.,
+                    "selection should sit below the map: {label:?}"
+                );
+            }
             assert_eq!(
                 has("Display scale"),
                 content == PanelContent::Settings && product == WfsDisplay::Slopes
@@ -350,6 +361,20 @@ fn shwfs_maps_preserve_geometry_and_selection_controls_without_a_frame_group() {
     }
     snapshot.nodes.clear();
     assert_eq!(panel.wfs_status(&snapshot), DATA_UNAVAILABLE);
+    panel.overlay_mut().unwrap().readout = None;
+    for content in [PanelContent::Display, PanelContent::Settings] {
+        let output = context.run_test_ui(Default::default(), |ui| {
+            panel.show_wfs_product(ui, WfsDisplay::Slopes, &snapshot, content)
+        });
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|s| shape_position(&s.shape, DATA_UNAVAILABLE).is_some())
+                .count(),
+            1
+        );
+    }
 }
 
 #[test]
@@ -1568,11 +1593,10 @@ fn compact_header_keeps_status_and_authority_visible_without_binding_rows() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert!(
-                labels
-                    .iter()
-                    .any(|text| text.galley.text() == crate::view_panel::layout::DATA_STALE)
-            );
+            assert!(labels.iter().any(|text| text.galley.text()
+                == crate::view_panel::layout::DATA_STALE
+                && text.galley.job.sections[0].format.color
+                    == context.global_style().visuals.warn_fg_color));
             assert!(labels.iter().any(|text| text.galley.text() == "Direct engineering access · not RTC control"));
             assert!(
                 !labels

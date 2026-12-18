@@ -243,6 +243,40 @@ impl PanelStyle {
         }
         Block::bordered().title(Line::from(title))
     }
+
+    pub fn data_block<'a>(self, title: impl Into<Cow<'a, str>>, stale: bool) -> Block<'a> {
+        let block = self.block(title);
+        if stale {
+            block.title_top(
+                Line::from(pipewireao_gui::view_panel::DATA_STALE)
+                    .yellow()
+                    .right_aligned(),
+            )
+        } else {
+            block
+        }
+    }
+}
+
+#[test]
+fn stale_panel_warning_is_yellow_and_keeps_the_title() {
+    use ratatui::{buffer::Buffer, widgets::Widget};
+    let area = Rect::new(0, 0, 40, 4);
+    for stale in [true, false] {
+        let mut buffer = Buffer::empty(area);
+        PanelStyle::default()
+            .data_block("Detector", stale)
+            .render(area, &mut buffer);
+        let cells = &buffer.content[..40];
+        let row = cells.iter().map(|c| c.symbol()).collect::<String>();
+        assert!(row.contains("Detector"));
+        let warning = cells
+            .iter()
+            .filter(|c| c.fg == Color::Yellow)
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert_eq!(warning, if stale { "Data stale" } else { "" });
+    }
 }
 
 fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut MouseTargets) {

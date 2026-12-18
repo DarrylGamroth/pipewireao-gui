@@ -127,6 +127,14 @@ pub fn remove_index(indices: &mut Vec<usize>, removed: usize) {
 }
 
 impl Workspace {
+    // Visibility and paging are terminal preferences, independent of the RTC.
+    pub fn replace_layout(&mut self, mut next: Self) -> Self {
+        next.shown = self.shown;
+        next.compact = self.compact;
+        next.page_limit = self.page_limit;
+        std::mem::replace(self, next)
+    }
+
     pub fn cycle_page_limit(&mut self) {
         self.page_limit = match self.page_limit {
             None => Some(1),
@@ -208,6 +216,16 @@ impl Workspace {
     pub fn forget_panel(&mut self, panel: Panel) {
         self.opened.retain(|&tile| tile != panel);
         self.retained_tiles.retain(|&tile| tile != panel);
+    }
+
+    // Entering the charts page directly uses the configured set. Revealing a
+    // single chart in the workspace retains only the tiles already on screen.
+    pub fn retain_charts(&mut self, plots: &crate::measurements::Measurements) {
+        self.retained_tiles.extend(
+            (0..plots.panel_count())
+                .filter(|&i| plots.panel_open(i))
+                .map(Panel::Chart),
+        );
     }
 
     pub fn clear_retained_tiles(&mut self) {
@@ -817,14 +835,10 @@ pub fn layout_panels(app: &App) -> Vec<Panel> {
         }
         return ordered;
     }
-    let charts = (0..app.measurements.panel_count())
-        .filter(|&index| app.page == Page::Measurements && app.measurements.panel_open(index))
-        .map(Panel::Chart);
     let candidates = focused_panel(app)
         .into_iter()
         .chain(app.workspace.retained_tiles.iter().copied())
-        .chain(app.workspace.opened.iter().copied())
-        .chain(charts);
+        .chain(app.workspace.opened.iter().copied());
     let mut panels = Vec::new();
     for panel in candidates {
         let valid = match panel {

@@ -298,7 +298,9 @@ impl TimeSeriesPanel {
             return;
         }
         if self.presentation.xy_channels.is_some() {
-            ui.weak("Source channel descriptions unavailable");
+            if self.source.is_some() {
+                ui.weak("Source channel descriptions unavailable");
+            }
             return;
         }
         let Some(mut axes) = self
@@ -597,7 +599,9 @@ impl TimeSeriesPanel {
             return;
         }
         if self.presentation.channel_names.is_some() {
-            ui.weak("Source channel descriptions unavailable");
+            if self.source.is_some() {
+                ui.weak("Source channel descriptions unavailable");
+            }
             return;
         }
 

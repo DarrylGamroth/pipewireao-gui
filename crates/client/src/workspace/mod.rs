@@ -443,7 +443,9 @@ pub fn update_chart_histories(
         for i in 0..=view.copy_count() {
             let tab = instance_tab(view.id(), i);
             if let Some(chart) = view.chart_mut(i)
-                && (chart.record_hidden()
+                // Invalidation applies to every copy, even with history collection off.
+                && (snapshot.connection_status == crate::client::ConnectionStatus::Disconnected
+                    || chart.record_hidden()
                     || (tiles.admits(&tab)
                         && ((display_active && tiles.displayed(&tab))
                             || chart.background_history_enabled())))

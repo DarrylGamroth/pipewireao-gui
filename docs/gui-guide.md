@@ -110,7 +110,9 @@ affect only the display and are kept separately for each DM panel.
 In **Shape contributions**, the GUI and TUI show the unit once for each modal
 basis. For example, under **Zernike (nm OPD)**, entering `10` for **Tip** means
 10 nm of OPD. Fourier labels **Amplitude** separately because its other controls
-specify cycles and phase.
+specify cycles and phase. With zero amplitude, changing cycles or phase alone
+leaves the mirror unchanged. The editor uses the current offset as its baseline.
+It cannot recover another client’s individual contributions from the actuator values.
 
 Open **Metadata** for the latest observed sample. Shape control shows
 **Observed offset** metadata from RTC readback. **Details** shows the

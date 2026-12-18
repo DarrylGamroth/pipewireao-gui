@@ -434,10 +434,10 @@ impl Measurements {
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
             let status = view.measurement_status();
             frame.render_widget(
-                Line::raw(format!(
-                    "{status} · {}",
-                    view.history_coverage().unwrap_or_default()
-                )),
+                status_line(
+                    status,
+                    format!("{status} · {}", view.history_coverage().unwrap_or_default()),
+                ),
                 summary,
             );
             if inner.width < 100 {
@@ -462,12 +462,22 @@ impl Measurements {
                 );
             }
         } else if let Some(spectrum) = view.spectrum_plot() {
-            draw_spectrum(frame, inner, spectrum);
+            draw_spectrum(frame, inner, spectrum, view.measurement_status());
         } else if let Some(plot) = view.measurement_plot() {
             draw_plot(frame, inner, &plot);
         } else {
-            frame.render_widget(Line::raw(view.measurement_status()), inner);
+            let status = view.measurement_status();
+            frame.render_widget(status_line(status, status.to_owned()), inner);
         }
+    }
+}
+
+fn status_line(status: &str, text: String) -> Line<'static> {
+    let line = Line::raw(text);
+    if status == pipewireao_gui::view_panel::DATA_STALE {
+        line.style(Style::default().fg(Color::Yellow))
+    } else {
+        line
     }
 }
 
@@ -486,7 +496,7 @@ fn draw_plot(frame: &mut Frame<'_>, area: Rect, plot: &MeasurementPlot<'_>) {
     };
     let gaps = plot.gaps();
     let samples = if plot.status != "Observed measurements" {
-        Line::raw(format!("{} · {count} samples", plot.status))
+        status_line(plot.status, format!("{} · {count} samples", plot.status))
     } else if let Some((t, _)) = plot.cursor {
         Line::raw(format!("{count} samples · cursor {t:.6} s"))
     } else if !gaps.is_empty() {
@@ -662,10 +672,11 @@ fn draw_spectrum(
     frame: &mut Frame<'_>,
     area: Rect,
     mut data: pipewireao_gui::view_panel::SpectrumPlot,
+    status: &str,
 ) {
     let [summary, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Line::raw(data.caption), summary);
+    frame.render_widget(status_line(status, data.caption), summary);
     if content.height < 5 || content.width < 16 || data.traces.is_empty() {
         return;
     }

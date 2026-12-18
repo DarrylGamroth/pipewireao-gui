@@ -218,6 +218,7 @@ impl ViewPanel {
                 | DATA_AVAILABLE
                 | DATA_UNAVAILABLE
                 | DATA_INCOMPATIBLE
+                | "Disconnected"
                 | "PipeWire disconnected"
                 | "PipeWire connecting"
                 | "native observation unavailable in preview"

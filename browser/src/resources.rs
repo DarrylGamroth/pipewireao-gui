@@ -130,6 +130,7 @@ impl Resources {
         attachment: Option<&str>,
     ) -> Result<Option<String>, String> {
         self.check()?;
+        let capabilities = path == "/backend-capabilities";
         let path = pipewireao_gui::session_bridge::endpoint(path, attachment)?;
         let init = RequestInit::new();
         init.set_method("GET");
@@ -155,6 +156,9 @@ impl Resources {
                 self.check()?;
             }
             return Ok(None);
+        }
+        if capabilities && matches!(response.status(), 401 | 403) {
+            return Err("Bridge access denied. Check the bridge token.".into());
         }
         if !response.ok() {
             return Err(format!("Resource request rejected ({})", response.status()));

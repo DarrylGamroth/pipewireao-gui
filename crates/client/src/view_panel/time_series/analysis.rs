@@ -44,10 +44,16 @@ impl TimeSeriesPanel {
             ui,
             |ui| ui.label(egui::RichText::new(summary).monospace().weak()),
             |ui| {
-                egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new("Inspect").frame(false),
-                )
-                .ui(ui, |ui| self.inspect_menu(ui, spec));
+                let size = ui.spacing().icon_width;
+                let arrow = egui::Atom::paint(egui::vec2(size * 0.7, size * 0.45), |ui, args| {
+                    ui.painter().add(egui::Shape::rotated_triangle(
+                        args.rect,
+                        0.0,
+                        ui.visuals().text_color(),
+                    ));
+                });
+                egui::containers::menu::MenuButton::new(("Inspect", arrow))
+                    .ui(ui, |ui| self.inspect_menu(ui, spec));
             },
         );
         readout.on_hover_ui(|ui| {
