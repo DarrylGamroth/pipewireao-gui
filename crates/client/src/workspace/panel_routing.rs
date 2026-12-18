@@ -296,6 +296,9 @@ impl PanelRenderer<'_> {
             }
             PanelRoute::Graph => {
                 ui.label("Select a node to inspect its properties in Settings. Right-click a port for its available actions.");
+                ui.label("Expand a controller to see its stages. Expand a stage to see its input ports on the left and output ports on the right. Hover over a link to see its endpoints.");
+                ui.label("Inside a controller, blue lines connect stages. Gray lines connect stages to the controller’s inputs and outputs. These colors show wiring only. A z⁻¹ marker returns feedback from the previous successful frame.");
+                ui.label("Outside the controller, PipeWire reports link state. Blue means active, amber means paused, and red indicates an error.");
             }
             PanelRoute::RtcSession => {
                 self.rtc_panel

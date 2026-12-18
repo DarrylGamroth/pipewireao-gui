@@ -12,12 +12,20 @@ pub(super) struct NodeLayout {
     pub(super) output_ports: Vec<u64>,
     pub(super) port_labels: BTreeMap<u64, String>,
     label_split: Option<f32>,
+    pub(super) flow: std::sync::Arc<super::flow::Flow>,
 }
 
 impl NodeLayout {
     pub(super) fn label_rect(&self, direction: PortDirection) -> egui::Rect {
         let left = self.rect.left() + 6.0;
         let right = self.rect.right() - 6.0;
+        if !self.flow.stages.is_empty() {
+            let (left, right) = match direction {
+                PortDirection::Input => (left, self.rect.left() + self.flow.margins[0]),
+                PortDirection::Output => (self.rect.right() - self.flow.margins[1], right),
+            };
+            return egui::Rect::from_x_y_ranges(left..=right, self.rect.y_range());
+        }
         let (left, right) = match (direction, self.label_split) {
             (PortDirection::Input, Some(split)) => (left, self.rect.left() + split - 4.0),
             (PortDirection::Output, Some(split)) => (self.rect.left() + split + 4.0, right),
@@ -66,6 +74,7 @@ pub(super) fn measure(
         typography,
         show_all_ports,
         &Default::default(),
+        &mut Default::default(),
     )
 }
 
@@ -75,7 +84,9 @@ pub(super) fn measure_with_graphs(
     typography: &Typography,
     show_all_ports: bool,
     graphs: &crate::filter_graph::GraphExpansion,
+    cache: &mut super::flow::Cache,
 ) -> Request {
+    cache.retain(blocks);
     let visible_nodes = blocks
         .iter()
         .flat_map(|block| block.nodes().map(|node| node.object_id()))
@@ -100,29 +111,6 @@ pub(super) fn measure_with_graphs(
         }
         sort_ports(&mut input_ports);
         sort_ports(&mut output_ports);
-        let rows = input_ports.len().max(output_ports.len()).max(1);
-        let mut extra_height = 0.0;
-        let mut detail_width = 0.0_f32;
-        for info in block.nodes().filter_map(|node| graphs.view(node)) {
-            extra_height += typography.port_row_height();
-            detail_width = detail_width.max(
-                typography.text_width(&format!("Collapse {}", info.title), &typography.body)
-                    + 4.0 * typography.padding,
-            );
-            if info.expanded {
-                extra_height += info.rows.len() as f32 * typography.port_row_height();
-                for row in &info.rows {
-                    detail_width = detail_width.max(
-                        typography.text_width(row, &typography.body) + 2.0 * typography.padding,
-                    );
-                }
-            }
-        }
-        let height = extra_height
-            + typography.header_height()
-            + PORT_TOP_PADDING
-            + rows as f32 * typography.port_row_height()
-            + NODE_BOTTOM_PADDING;
         let port_labels = input_ports
             .iter()
             .chain(&output_ports)
@@ -136,6 +124,14 @@ pub(super) fn measure_with_graphs(
         };
         let input_width = label_width(&input_ports);
         let output_width = label_width(&output_ports);
+        let flow = cache.measure(
+            block,
+            graphs,
+            typography,
+            [&input_ports, &output_ports],
+            [input_width, output_width],
+            &snapshot.ports,
+        );
         let both_sides = !input_ports.is_empty() && !output_ports.is_empty();
         let port_width = if both_sides {
             input_width + output_width + 24.0
@@ -144,29 +140,35 @@ pub(super) fn measure_with_graphs(
         };
         let header_width = (typography.text_width(&block.name(), &typography.body)
             + typography.text_width(&block.ids(), &typography.monospace)
+            + flow.header_offset(typography)
             + typography.padding * 3.0)
             .max(
                 typography.text_width(&block.class(), &typography.body) + typography.padding * 2.0,
             );
         let width = header_width
-            .max(detail_width)
             .max(port_width)
-            .clamp(typography.node_width, typography.node_width.max(720.0));
-        let port_start_y = extra_height
-            + typography.header_height()
-            + PORT_TOP_PADDING
-            + typography.port_row_height() * 0.5;
+            .clamp(typography.node_width, typography.node_width.max(720.0))
+            .max(flow.width);
+        let mut height = flow.bottom + PORT_TOP_PADDING;
         for (ports, x) in [(&input_ports, 0.0), (&output_ports, width)] {
-            for (row, port) in ports.iter().enumerate() {
-                port_positions.insert(
-                    port.id,
-                    egui::pos2(x, port_start_y + row as f32 * typography.port_row_height()),
-                );
+            let mut y = flow.bottom + PORT_TOP_PADDING;
+            for port in ports {
+                let center = flow.port_y.get(&port.id).copied().unwrap_or_else(|| {
+                    y += typography.port_row_height();
+                    y - typography.port_row_height() * 0.5
+                });
+                port_positions.insert(port.id, egui::pos2(x, center));
             }
+            height = height.max(y);
         }
+        if input_ports.is_empty() && output_ports.is_empty() && flow.stages.is_empty() {
+            height += typography.port_row_height();
+        }
+        height += NODE_BOTTOM_PADDING;
         nodes.insert(
             block.primary().object_id(),
             NodeLayout {
+                flow,
                 rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
                 input_ports: input_ports.iter().map(|port| port.id).collect(),
                 output_ports: output_ports.iter().map(|port| port.id).collect(),

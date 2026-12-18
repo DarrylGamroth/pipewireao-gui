@@ -48,3 +48,49 @@ The live Classic CPU session and the service on port 8081 kept their existing
 processes. The peer edit was simulated in Chromium. The two-browser live
 fixture tested independent connections and switching. No command was sent
 to a live mirror and no hardware or timing qualification was performed.
+
+## Inline controller flow, 18 December 2026
+
+The clean GUI worktree `~/.codex/worktrees/inline-flow/pipewireao-gui-public`
+on `codex/inline-flow` started at `c5721f59e700d2d5ed61013f4f855c098b107da2`.
+The original checkout retained its 14 existing status entries.
+
+The old text expansion failed the source-stage position check. The egui
+input test now finds the source left of the sink, verifies the input and
+output placement, and collapses via the header icon. Layout tests cover
+branches, feedback, self-links, port filtering and reuse of measured layouts.
+Both graph levels share ELK Layered, conservative spline routing, path
+flattening and painting. The TUI continues to use the same validated
+publication for its paged text view.
+
+The native coverage script passed with three test threads after a bridge
+test initially failed to rebind its local address. This includes the private
+registry, engineering controls, RTC lifecycle, browser streams, switching
+and module unload. LLVM reported 92,069 of 101,289 lines (90.90%).
+The changed Rust lines in LCOV, including tests, covered 825 of 885
+(93.22%). The workspace report warned of 64 function profile mismatches.
+A separate llvm-cov report on the GUI test executable for the topology,
+panel actions, panel routing and graph reader covered 3,427 of 3,606 lines
+(95.04%) without a mismatch warning.
+
+The CPU Classic launch configuration pairs `constraint-feedback` and
+`controller-constraint-feedback` with `--feedback`. The dump matched 20 of
+21 declared inputs and 8 of 9 outputs. Only the private pair was absent.
+The resulting view has 39 connections across 11 stages, including 10
+published internal links, one delayed return and 28 boundary connections.
+Tests cover the full boundary check with port filtering enabled and keep
+a real external feedback port distinct from the delayed return.
+
+Chromium connected to Classic on port 8081 using a disposable profile with
+image panels closed. The screenshot showed the z⁻¹ return inside the
+controller with pixel calibration and Shack–Hartmann port names open.
+Mouse expansion, independent keyboard collapse and the Help color key
+passed. The LAN and loopback HTML and WASM matched release build
+`6ed48dfd57790d1a`. Earlier headless attempts lost the bridge connection
+and one click did not expand the second stage. The successful test
+allowed the layout to settle before clicking the next stage. A separate
+private bridge run with all panels in software-rendered Chromium logged
+sample acknowledgement timeouts. The cause of the disconnects was not
+established. The two-second timeout was unchanged.
+The Classic controller stayed running on CPU with the correction loop
+closed. No hardware or timing qualification was performed.

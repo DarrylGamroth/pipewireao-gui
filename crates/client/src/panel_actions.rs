@@ -39,7 +39,19 @@ pub fn workspace_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Res
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: Icon, label: &str, compact: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+    let (_, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+    paint_button(ui, response, icon, label, compact)
+}
+
+/// Paint an action with a caller-provided hit target, including on graph canvases.
+pub(crate) fn paint_button(
+    ui: &egui::Ui,
+    response: egui::Response,
+    icon: Icon,
+    label: &str,
+    compact: bool,
+) -> egui::Response {
+    let rect = response.rect;
     let mut stroke = ui.style().interact(&response).fg_stroke;
     if compact {
         if response.hovered() {

@@ -51,19 +51,29 @@ pub(super) fn graph(
     })).collect::<Vec<_>>();
     json!({
         "id": "root",
-        "layoutOptions": {
-            "elk.algorithm": "layered", "elk.direction": "RIGHT", "elk.edgeRouting": "SPLINES",
-            "elk.layered.edgeRouting.splines.mode": "CONSERVATIVE",
-            "elk.randomSeed": 1,
+        "layoutOptions": layered(json!({
             "elk.padding": format!("[top={CANVAS_PADDING},left={CANVAS_PADDING},bottom={CANVAS_PADDING},right={CANVAS_PADDING}]"),
             "elk.spacing.nodeNode": ROW_GAP,
             "elk.spacing.nodeSelfLoop": self_loop_spacing,
             "elk.layered.spacing.nodeNodeBetweenLayers": COLUMN_GAP,
             "elk.spacing.edgeNode": 16,
             "elk.layered.spacing.edgeNodeBetweenLayers": 16,
-        },
+        })),
         "children": children, "edges": edges,
     }).to_string()
+}
+
+pub(super) fn layered(mut options: Value) -> Value {
+    let defaults = json!({
+            "elk.algorithm": "layered", "elk.direction": "RIGHT", "elk.edgeRouting": "SPLINES",
+            "elk.layered.edgeRouting.splines.mode": "CONSERVATIVE",
+            "elk.randomSeed": 1,
+    });
+    options
+        .as_object_mut()
+        .expect("ELK layout options")
+        .extend(defaults.as_object().unwrap().clone());
+    options
 }
 
 pub(super) fn layout(request: &Request) -> Result<Layout, String> {
@@ -75,11 +85,13 @@ pub(super) fn layout(request: &Request) -> Result<Layout, String> {
             size: egui::Vec2::splat(CANVAS_PADDING * 2.0),
         });
     }
-    let output = elk_layout::layout_json(&request.graph, "{}")
+    decode(request, &layout_json(&request.graph)?)
+}
+
+pub(super) fn layout_json(graph: &str) -> Result<Value, String> {
+    let output = elk_layout::layout_json(graph, "{}")
         .map_err(|error| format!("ELK layout failed: {error}"))?;
-    let output: Value = serde_json::from_str(&output)
-        .map_err(|error| format!("ELK returned invalid JSON: {error}"))?;
-    decode(request, &output)
+    serde_json::from_str(&output).map_err(|error| format!("ELK returned invalid JSON: {error}"))
 }
 
 fn decode(request: &Request, output: &Value) -> Result<Layout, String> {
@@ -146,23 +158,7 @@ fn decode(request: &Request, output: &Value) -> Result<Layout, String> {
             ));
         }
         let section = &sections[0];
-        let mut controls = vec![point(
-            section
-                .get("startPoint")
-                .ok_or("ELK section has no start point")?,
-        )?];
-        if let Some(bends) = section.get("bendPoints") {
-            for bend in bends.as_array().ok_or("ELK bend points must be an array")? {
-                controls.push(point(bend)?);
-            }
-        }
-        controls.push(point(
-            section
-                .get("endPoint")
-                .ok_or("ELK section has no end point")?,
-        )?);
-        let mut points = super::routing::flatten_spline(&controls)
-            .map_err(|error| format!("ELK link {id}: {error}"))?;
+        let mut points = spline(section).map_err(|error| format!("ELK link {id}: {error}"))?;
         let (output, input) = (port_positions[&source], port_positions[&target]);
         if points[0].distance(output) > 0.1
             || points.last().expect("spline endpoint").distance(input) > 0.1
@@ -204,7 +200,7 @@ fn decode(request: &Request, output: &Value) -> Result<Layout, String> {
     })
 }
 
-fn identifier(value: &Value, prefix: char) -> Result<u64, String> {
+pub(super) fn identifier(value: &Value, prefix: char) -> Result<u64, String> {
     let name = value
         .get("id")
         .and_then(Value::as_str)
@@ -214,7 +210,7 @@ fn identifier(value: &Value, prefix: char) -> Result<u64, String> {
         .ok_or_else(|| format!("Invalid ELK object ID {name}"))
 }
 
-fn number(value: &Value, name: &str) -> Result<f32, String> {
+pub(super) fn number(value: &Value, name: &str) -> Result<f32, String> {
     let number = value
         .get(name)
         .and_then(Value::as_f64)
@@ -226,11 +222,30 @@ fn number(value: &Value, name: &str) -> Result<f32, String> {
     }
 }
 
-fn point(value: &Value) -> Result<Pos2, String> {
+pub(super) fn spline(section: &Value) -> Result<Vec<Pos2>, String> {
+    let mut controls = vec![point(
+        section
+            .get("startPoint")
+            .ok_or("ELK section has no start point")?,
+    )?];
+    if let Some(bends) = section.get("bendPoints") {
+        for bend in bends.as_array().ok_or("ELK bend points must be an array")? {
+            controls.push(point(bend)?);
+        }
+    }
+    controls.push(point(
+        section
+            .get("endPoint")
+            .ok_or("ELK section has no end point")?,
+    )?);
+    super::routing::flatten_spline(&controls)
+}
+
+pub(super) fn point(value: &Value) -> Result<Pos2, String> {
     Ok(egui::pos2(number(value, "x")?, number(value, "y")?))
 }
 
-fn array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
+pub(super) fn array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
     value
         .get(name)
         .and_then(Value::as_array)

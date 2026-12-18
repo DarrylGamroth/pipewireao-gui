@@ -63,11 +63,13 @@ impl Typography {
 }
 
 mod engine;
+mod flow;
 mod layout;
 mod routing;
 /// ELK runs only when the visible topology or measured geometry changes.
 #[derive(Default)]
 pub(super) struct Cache {
+    flows: flow::Cache,
     entry: Option<(layout::Request, Result<Layout, String>)>,
     #[cfg(test)]
     runs: usize,
@@ -113,13 +115,15 @@ pub(super) fn show(
     graphs: &mut crate::filter_graph::GraphExpansion,
 ) -> bool {
     let typography = Typography::new(ui);
-    let layout = match cache.get(layout::measure_with_graphs(
+    let request = layout::measure_with_graphs(
         snapshot,
         blocks,
         &typography,
         show_all_ports,
         graphs,
-    )) {
+        &mut cache.flows,
+    );
+    let layout = match cache.get(request) {
         Ok(layout) => layout,
         Err(error) => {
             ui.colored_label(ui.visuals().error_fg_color, "Graph layout unavailable");
@@ -175,8 +179,7 @@ pub(super) fn show(
                         _ => ui.visuals().weak_text_color(),
                     };
                     let selected = matches!(selected_node, Some(Selection::Link(selected)) if selected.id == link.id && selected.serial == link.object_serial);
-                    let width = if selected { 4.0 } else if distance.is_some_and(|distance| distance <= 6.0) { 3.0 } else { 2.0 };
-                    painter.add(egui::Shape::line(points.iter().map(|point| *point + origin).collect(), egui::Stroke::new(width, color)));
+                    paint_link(&painter, points, origin, color, selected, distance.is_some_and(|d| d <= 6.0));
                 }
                 if let Some((_, id)) = hovered {
                     if response.clicked() { *selected_node = Selection::link(snapshot, id); }
@@ -208,12 +211,12 @@ pub(super) fn show(
                             .or(block.header_node().identity);
                         *selected_node = node.map(Selection::Node);
                     }
-                    node_response.on_hover_text(match block {
+                    if geometry.flow.stages.is_empty() { node_response.on_hover_text(match block {
                         Block::Node(node) => format!("{} · {} · {}", super::blocks::node_name(node), super::blocks::node_class(node), node.state),
                         Block::Group { nodes, .. } | Block::Client { nodes, .. } => nodes.iter().map(|node| format!("{} ({}) · {} · {}", super::blocks::node_name(node), node.object_id(), super::blocks::node_class(node), node.state)).collect::<Vec<_>>().join("\n"),
-                    });
+                    }); }
 
-                    let fill = if selected {
+                    let fill = if selected && geometry.flow.stages.is_empty() {
                         ui.visuals().selection.bg_fill
                     } else {
                         ui.visuals().widgets.noninteractive.bg_fill
@@ -223,8 +226,7 @@ pub(super) fn show(
                     } else {
                         ui.visuals().widgets.noninteractive.bg_stroke
                     };
-                    painter.rect_filled(rect, 5.0, fill);
-                    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+                    paint_node(&painter, rect, fill, stroke);
                     painter.line_segment(
                         [
                             egui::pos2(rect.left(), rect.top() + typography.header_height()),
@@ -234,6 +236,8 @@ pub(super) fn show(
                     );
 
                     let node_painter = painter.with_clip_rect(rect.shrink(typography.padding));
+                    let name_pos = rect.left_top() + egui::vec2(
+                        typography.padding + geometry.flow.header_offset(&typography), typography.padding);
                     let ids = block.ids();
                     let id_width = painter
                         .layout_no_wrap(
@@ -244,14 +248,14 @@ pub(super) fn show(
                         .size()
                         .x;
                     let name_painter = painter.with_clip_rect(egui::Rect::from_min_max(
-                        rect.left_top() + egui::Vec2::splat(typography.padding),
+                        name_pos,
                         egui::pos2(
                             rect.right() - id_width - typography.padding * 2.0,
                             rect.top() + typography.padding + typography.title_height,
                         ),
                     ));
                     name_painter.text(
-                        rect.left_top() + egui::Vec2::splat(typography.padding),
+                        name_pos,
                         egui::Align2::LEFT_TOP,
                         block.name(),
                         typography.body.clone(),
@@ -276,7 +280,7 @@ pub(super) fn show(
                         ui.visuals().weak_text_color(),
                     );
 
-                    if let Some(id) = show_filter_graphs(ui, block, rect, &typography, graphs) {
+                    if let Some(id) = geometry.flow.show(ui, rect, &typography) {
                         toggle = Some(id);
                     }
                     paint_ports(
@@ -330,63 +334,15 @@ pub(super) fn show(
                 }
             });
     });
-    if let Some(id) = toggle {
-        graphs.toggle(id);
+    if let Some((id, stage)) = toggle {
+        if let Some(index) = stage {
+            graphs.toggle_stage(id, index);
+        } else {
+            graphs.toggle(id);
+        }
         ui.ctx().request_repaint();
     }
     port_menu_opened
-}
-
-fn show_filter_graphs(
-    ui: &mut egui::Ui,
-    block: &Block<'_>,
-    rect: egui::Rect,
-    typography: &Typography,
-    graphs: &crate::filter_graph::GraphExpansion,
-) -> Option<crate::client::NodeIdentity> {
-    let mut toggle = None;
-    let height = typography.port_row_height();
-    let mut y = rect.top() + typography.header_height() + height * 0.5;
-    for node in block.nodes() {
-        let Some(details) = graphs.view(node) else {
-            continue;
-        };
-        let label = format!(
-            "{} {}",
-            if details.expanded {
-                "Collapse"
-            } else {
-                "Expand"
-            },
-            details.title
-        );
-        let bounds = egui::Rect::from_center_size(
-            egui::pos2(rect.center().x, y),
-            egui::vec2(rect.width() - 2.0 * typography.padding, height),
-        );
-        if ui
-            .put(bounds, egui::Button::new(label).truncate())
-            .on_hover_text(&details.title)
-            .clicked()
-        {
-            toggle = node.identity;
-        }
-        y += height;
-        if details.expanded {
-            for row in &details.rows {
-                let bounds = egui::Rect::from_center_size(
-                    egui::pos2(rect.center().x, y),
-                    egui::vec2(rect.width() - 2.0 * typography.padding, height),
-                );
-                ui.put(
-                    bounds,
-                    egui::Label::new(row).truncate().halign(egui::Align::Min),
-                );
-                y += height;
-            }
-        }
-    }
-    toggle
 }
 
 fn viewport_height(available_height: f32) -> f32 {
@@ -425,6 +381,54 @@ fn paint_grid(painter: &egui::Painter, rect: egui::Rect, visuals: &egui::Visuals
     }
 }
 
+fn paint_node(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+) {
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+}
+
+fn paint_link(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    origin: egui::Vec2,
+    color: egui::Color32,
+    selected: bool,
+    hovered: bool,
+) {
+    let width = if selected {
+        4.0
+    } else if hovered {
+        3.0
+    } else {
+        2.0
+    };
+    painter.add(egui::Shape::line(
+        points.iter().map(|point| *point + origin).collect(),
+        egui::Stroke::new(width, color),
+    ));
+}
+
+fn paint_socket(
+    painter: &egui::Painter,
+    position: egui::Pos2,
+    linked: bool,
+    visuals: &egui::Visuals,
+) {
+    if linked {
+        painter.circle_filled(position, 4.0, visuals.hyperlink_color);
+    } else {
+        painter.circle_stroke(
+            position,
+            4.0,
+            egui::Stroke::new(1.5, visuals.weak_text_color()),
+        );
+    }
+}
+
 fn paint_ports(
     painter: &egui::Painter,
     node: &NodeLayout,
@@ -445,15 +449,7 @@ fn paint_ports(
             continue;
         };
         let position = *position + origin;
-        if linked_ports.contains(port_id) {
-            painter.circle_filled(position, 4.0, visuals.hyperlink_color);
-        } else {
-            painter.circle_stroke(
-                position,
-                4.0,
-                egui::Stroke::new(1.5, visuals.weak_text_color()),
-            );
-        }
+        paint_socket(painter, position, linked_ports.contains(port_id), visuals);
         input_text.text(
             position + egui::vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
@@ -469,15 +465,7 @@ fn paint_ports(
             continue;
         };
         let position = *position + origin;
-        if linked_ports.contains(port_id) {
-            painter.circle_filled(position, 4.0, visuals.hyperlink_color);
-        } else {
-            painter.circle_stroke(
-                position,
-                4.0,
-                egui::Stroke::new(1.5, visuals.weak_text_color()),
-            );
-        }
+        paint_socket(painter, position, linked_ports.contains(port_id), visuals);
         output_text.text(
             position - egui::vec2(8.0, 0.0),
             egui::Align2::RIGHT_CENTER,
@@ -531,15 +519,25 @@ mod tests {
         };
         let find = |output: &egui::FullOutput, label: &str| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text().contains(label) => {
+                egui::Shape::Text(text) if text.galley.text() == label => {
                     Some(text.pos + text.galley.size() * 0.5)
                 }
                 _ => None,
             })
         };
-        let mut click = |label: &str| {
+        let mut click = |title: &str| {
             let before = frame(vec![]);
-            let pos = find(&before, label).expect("visible expansion button");
+            let pos = before
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == title => Some(egui::pos2(
+                        text.pos.x - 13.,
+                        text.pos.y + text.galley.size().y * 0.5,
+                    )),
+                    _ => None,
+                })
+                .expect("controller header");
             frame(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 frame(vec![egui::Event::PointerButton {
@@ -551,12 +549,30 @@ mod tests {
             }
             frame(vec![])
         };
-        let expanded = click("Expand compute");
-        assert!(find(&expanded, "a:x → b:y").is_some());
-        assert!(find(&expanded, "b:out → result").is_some());
-        let collapsed = click("Collapse compute");
-        assert!(find(&collapsed, "a:x → b:y").is_none());
-        assert!(find(&collapsed, "Expand compute").is_some());
+        let expanded = click("compute");
+        let a = find(&expanded, "a").expect("source stage");
+        let b = find(&expanded, "b").expect("sink stage");
+        assert!(a.x < b.x);
+        assert!(find(&expanded, "raw").unwrap().x < a.x);
+        assert!(find(&expanded, "result").unwrap().x > b.x);
+        assert!(
+            !expanded
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("Collapse") || t.galley.text().contains('→')))
+        );
+        assert!(find(&expanded, "x").is_none());
+        let ports = click("a");
+        assert!(find(&ports, "x").is_some());
+        assert!(find(&ports, "y").is_none());
+        let both = click("b");
+        assert!(find(&both, "x").unwrap().x < find(&both, "y").unwrap().x);
+        assert!(find(&both, "out").is_some());
+        let collapsed = click("compute");
+        assert!(find(&collapsed, "a").is_none());
+        assert!(find(&collapsed, "compute").is_some());
+        assert!(find(&collapsed, "Expand compute · Julia · 2 stages").is_none());
     }
 
     #[test]

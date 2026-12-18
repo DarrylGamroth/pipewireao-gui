@@ -1,6 +1,9 @@
 //! Read-only expansion of RTC-owned filter graphs embedded in PipeWire nodes.
 use crate::{
-    client::{ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot},
+    client::{
+        ClientSnapshot, ConnectionGeneration, ConnectionStatus, NodeIdentity, NodeSnapshot,
+        PortDirection, PortSnapshot,
+    },
     rtc::RtcSnapshot,
 };
 use serde::Deserialize;
@@ -10,39 +13,39 @@ use std::collections::{BTreeMap, BTreeSet};
 const PROPERTY: &str = "pipewireao.rtc.session.graphs";
 const DIGEST: &str = "pipewireao.rtc.session.graphs.sha256";
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Publication {
     schema_version: u32,
     graphs: Vec<Graph>,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Graph {
-    name: String,
-    backend: String,
-    nodes: Vec<Stage>,
-    links: Vec<Link>,
-    inputs: Vec<Boundary>,
-    outputs: Vec<Boundary>,
+pub(crate) struct Graph {
+    pub(crate) name: String,
+    pub(crate) backend: String,
+    pub(crate) nodes: Vec<Stage>,
+    pub(crate) links: Vec<Link>,
+    pub(crate) inputs: Vec<Boundary>,
+    pub(crate) outputs: Vec<Boundary>,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Stage {
-    name: String,
-    label: String,
+pub(crate) struct Stage {
+    pub(crate) name: String,
+    pub(crate) label: String,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Link {
-    output: String,
-    input: String,
+pub(crate) struct Link {
+    pub(crate) output: String,
+    pub(crate) input: String,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Boundary {
-    name: String,
-    endpoint: String,
+pub(crate) struct Boundary {
+    pub(crate) name: String,
+    pub(crate) endpoint: String,
 }
 
 fn valid(s: &str) -> bool {
@@ -50,13 +53,77 @@ fn valid(s: &str) -> bool {
 }
 
 pub struct Details {
+    pub(crate) graph: std::sync::Arc<Graph>,
     pub title: String,
     pub rows: Vec<String>,
     pub expanded: bool,
+    pub(crate) delayed_link: Option<usize>,
+    pub(crate) open_stages: BTreeSet<usize>,
 }
 
 impl Graph {
-    fn details(&self) -> Option<Details> {
+    // The Julia host retains one constraint vector between successful frames.
+    // Its two private endpoints are omitted from the PipeWire boundary. Check
+    // the entire unfiltered boundary so hiding ports cannot create a loop.
+    fn retained_feedback(&self, id: u64, ports: &[PortSnapshot]) -> Option<(usize, usize)> {
+        if self.backend != "Julia" {
+            return None;
+        }
+        let missing = |side, declared: &[Boundary], name: &str, algorithm: &str| {
+            let mut observed = BTreeSet::new();
+            for port in ports
+                .iter()
+                .filter(|p| p.node_id == id && p.direction == side)
+            {
+                if !observed.insert(port.name.as_str()) {
+                    return None;
+                }
+            }
+            if observed.is_empty() || observed.len() + 1 != declared.len() {
+                return None;
+            }
+            let index = declared.iter().position(|b| b.name == name)?;
+            let (stage, port) = declared[index].endpoint.split_once(':')?;
+            if port != name
+                || observed.contains(name)
+                || !self
+                    .nodes
+                    .iter()
+                    .any(|n| n.name == stage && n.label == algorithm)
+                || !declared
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| i == index || observed.remove(b.name.as_str()))
+            {
+                return None;
+            }
+            Some(index)
+        };
+        Some((
+            missing(
+                PortDirection::Input,
+                &self.inputs,
+                "constraint-feedback",
+                "closed-loop-correction-f32",
+            )?,
+            missing(
+                PortDirection::Output,
+                &self.outputs,
+                "controller-constraint-feedback",
+                "vdm-feedback-to-controller-f32",
+            )?,
+        ))
+    }
+
+    fn into_details(mut self, id: u64, ports: &[PortSnapshot]) -> Option<Details> {
+        let delayed_link = self.retained_feedback(id, ports).map(|(input, output)| {
+            let index = self.links.len();
+            self.links.push(Link {
+                output: self.outputs.remove(output).endpoint,
+                input: self.inputs.remove(input).endpoint,
+            });
+            index
+        });
         if !valid(&self.name)
             || !matches!(self.backend.as_str(), "Julia" | "FGN")
             || self.nodes.is_empty()
@@ -81,11 +148,16 @@ impl Graph {
         if !self.links.is_empty() {
             rows.push("Links".into());
         }
-        for link in &self.links {
+        for (index, link) in self.links.iter().enumerate() {
             if !known(&link.output) || !known(&link.input) {
                 return None;
             }
-            rows.push(format!("  {} → {}", link.output, link.input));
+            let arrow = if delayed_link == Some(index) {
+                "─ z⁻¹ →"
+            } else {
+                "→"
+            };
+            rows.push(format!("  {} {arrow} {}", link.output, link.input));
         }
         for (heading, ports) in [("Inputs", &self.inputs), ("Outputs", &self.outputs)] {
             if !ports.is_empty() {
@@ -110,8 +182,11 @@ impl Graph {
                 self.backend,
                 self.nodes.len()
             ),
+            delayed_link,
+            graph: std::sync::Arc::new(self),
             rows,
             expanded: false,
+            open_stages: BTreeSet::new(),
         })
     }
 }
@@ -129,6 +204,15 @@ impl GraphExpansion {
     pub fn toggle(&mut self, id: NodeIdentity) {
         if let Some(info) = self.details.get_mut(&id) {
             info.expanded = !info.expanded;
+        }
+    }
+    pub(crate) fn toggle_stage(&mut self, id: NodeIdentity, index: usize) {
+        if let Some(info) = self.details.get_mut(&id)
+            && info.expanded
+            && index < info.graph.nodes.len()
+            && !info.open_stages.remove(&index)
+        {
+            info.open_stages.insert(index);
         }
     }
     pub fn sync(&mut self, snapshot: &ClientSnapshot, rtc: &RtcSnapshot, session_matches: bool) {
@@ -160,7 +244,7 @@ impl GraphExpansion {
             rtc.generation,
             session.into(),
         ));
-        let old = std::mem::take(&mut self.details);
+        let mut old = std::mem::take(&mut self.details);
         let previous = self.publication.take();
         let mut endpoints = snapshot.nodes.iter().filter(|node| {
             let props = &node.info_properties;
@@ -200,11 +284,8 @@ impl GraphExpansion {
         let retain = same_session && previous.as_ref() == Some(&key);
         let mut details = BTreeMap::new();
         let mut names = BTreeSet::new();
-        for graph in &publication.graphs {
-            let Some(mut info) = graph.details() else {
-                return;
-            };
-            if !names.insert(&graph.name) {
+        for graph in publication.graphs {
+            if !names.insert(graph.name.clone()) {
                 return;
             }
             let mut nodes = snapshot.nodes.iter().filter(|node| node.name == graph.name);
@@ -214,7 +295,13 @@ impl GraphExpansion {
             if nodes.next().is_some() || id == owner {
                 continue;
             }
-            info.expanded = retain && old.get(&id).is_some_and(|d| d.expanded);
+            let Some(mut info) = graph.into_details(id.object_id, &snapshot.ports) else {
+                return;
+            };
+            if retain && let Some(previous) = old.remove(&id) {
+                info.expanded = previous.expanded;
+                info.open_stages = previous.open_stages;
+            }
             details.insert(id, info);
         }
         self.publication = Some(key);
@@ -274,10 +361,15 @@ pub(crate) mod tests {
         let mut graphs = GraphExpansion::default();
         graphs.sync(&snapshot, &rtc, true);
         graphs.toggle(snapshot.nodes[1].identity.unwrap());
+        graphs.toggle_stage(snapshot.nodes[1].identity.unwrap(), 1);
         snapshot.graph_revision += 1;
         graphs.sync(&snapshot, &rtc, true);
         let info = graphs.view(&snapshot.nodes[1]).unwrap();
         assert!(info.expanded);
+        assert!(info.open_stages.contains(&1));
+        graphs.toggle_stage(snapshot.nodes[1].identity.unwrap(), 1);
+        let info = graphs.view(&snapshot.nodes[1]).unwrap();
+        assert!(info.open_stages.is_empty());
         assert_eq!(
             info.rows,
             [

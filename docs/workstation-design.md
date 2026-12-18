@@ -29,10 +29,47 @@ implementation details.
 
 ## Expand a controller in the PipeWire graph
 
-In the desktop or browser, choose **Expand** inside a controller block. In
-the TUI, select a node marked `[+]` and press Enter. Page Up and Page Down
+In the desktop or browser, click the compact Maximize icon beside the
+controller name.
+ELK lays out the stages and routes the published connections from left to
+right inside the controller. Scroll the PipeWire canvas to follow a long
+chain. Stages use the same curved links and port markers as the outer graph.
+Hover over a stage for its implementation label or a wire for its
+endpoints. Only observed PipeWire ports have selectable sockets.
+Expand any stage with the same icon to see its published inputs on the
+left and outputs on the right. Multiple stages can stay open. Click
+Restore to collapse a stage or the controller.
+
+Inside the controller, blue lines connect stages and gray lines connect
+stages to the controller boundary. These colors describe wiring. Outside
+the controller, PipeWire link colors describe the observed state. Blue
+indicates active, amber indicates paused and red indicates an error.
+
+In the TUI, select a node marked `[+]` and press Enter. Page Up and Page Down
 scroll the stages, directed links and external ports. Expansion stays local
 to the view. The outer PipeWire links and port identities remain intact.
+
+Classic publishes offsets and feedback at several stages.
+
+| RTC name | Meaning in Classic |
+| --- | --- |
+| `shape-offset` | DM shape offset. Shape control adds the requested shape in the active virtual mirror coordinates. Extrapolated actuators follow that shape. |
+| `engineering-offset` | DM actuator offset. A separate adjustment in physical actuator order is added after extrapolation and before command limiting. The system flat is separate. |
+| `pdm-command:constraint-feedback` | Requested minus limited command in physical actuator order. |
+| `controller-constraint-feedback` | The same residual projected through the virtual mirror into controller coordinates. |
+| `closed-loop-correction:constraint-feedback` | The previous successful frame’s controller residual, used for anti-windup. |
+
+Classic pairs the last two endpoints internally using the runtime’s
+`--feedback` option. The retained value starts at zero and updates after
+successful publication. The graph shows the return path inside the controller
+with a z⁻¹ marker. It requires no external PipeWire link.
+
+The version 1 publication omits the host’s delay binding. The reader
+recognizes the Julia host convention only when the two canonical endpoints
+belong to the expected algorithms and all other declared inputs and outputs
+match the observed ports. It checks the complete snapshot before applying
+**Connected ports only**. With incomplete or ambiguous evidence the view
+keeps the published boundary labels.
 
 The [shared reader](../crates/client/src/filter_graph.rs) checks the selected
 session, its NodeInfo publication and SHA-256, unique node names, object
