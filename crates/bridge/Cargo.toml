@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-nix = { version = "0.29.0", features = ["time"] }
+nix = { version = "0.32.0", features = ["time"] }
 pipewireao-gui-native = { path = "../native" }
 pipewireao-gui = { path = "../client" }
 serde = { version = "1", features = ["derive"] }

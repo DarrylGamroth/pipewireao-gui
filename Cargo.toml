@@ -13,7 +13,7 @@ default = []
 inspection = ["eframe/inspection"]
 
 [dependencies]
-nix = { version = "0.29.0", features = ["time"] }
+nix = { version = "0.32.0", features = ["time"] }
 pipewireao-gui = { path = "crates/client" }
 pipewireao-gui-native = { path = "crates/native" }
 # egui 0.37 separates the symbol fallback from the base text fonts.
