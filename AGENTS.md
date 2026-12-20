@@ -73,3 +73,14 @@ Run native coverage locally for native changes. Add tests for uncovered
 behavior when changed-line coverage falls below the target. Record the
 coverage totals, then remove generated reports, raw profiles, and coverage
 build output.
+
+## Classic on rtc
+
+Use the [Classic deployment guide](docs/classic-rtc.md) for the CPU simulator
+on host `rtc`. Run `./scripts/classic/deploy` as the login user. Keep deployed
+assets in XDG storage and session sockets under the systemd runtime directory.
+Regenerate installation metadata with the pinned RTC installer when paths change.
+Keep Julia manifests, calibration data, native binaries and generated units out of Git.
+Check both user units, the CPU backend, TUI attachment and a browser WebSocket
+from the workstation. Preserve the old installation until these checks pass.
+The LAN bridge allows unauthenticated control on this trusted network only.

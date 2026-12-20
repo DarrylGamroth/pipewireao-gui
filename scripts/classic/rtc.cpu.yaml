@@ -1,0 +1,64 @@
+# CPU example for offline preparation; select CPUs appropriate to the host.
+# Native loop names are local to each process; worker names select launcher roles.
+scheduling:
+  processes:
+    # Private PipeWire daemon: hosts transport nodes, buffers and queues.
+    core:
+      cpus: [8, 9]
+      # Pin the process main thread to this CPU within its allowed cpus.
+      leader-cpu: 9
+      data-loops:
+        # Native PipeWire loop for control traffic and queue inputs.
+        rtc-data-loop: [8]
+        # Native PipeWire loop serving observation queue outputs.
+        telemetry-loop: [9]
+    # Native FGN controller host; not launched for Classic's JFG controller.
+    rtc:
+      cpus: [8, 9]
+      # Pin the process main thread to this CPU within its allowed cpus.
+      leader-cpu: 9
+      data-loops:
+        # Native PipeWire loop for control traffic and queue inputs.
+        rtc-data-loop: [8]
+    # Headless pipewireao-rtc: owns admission, links, start/stop and fault handling.
+    parameters:
+      cpus: [8, 9]
+      leader-cpu: 9
+    session:
+      cpus: [9]
+      # Pin the process main thread to this CPU within its allowed cpus.
+      leader-cpu: 9
+      data-loops:
+        # Native PipeWire loop for control traffic and queue inputs.
+        rtc-data-loop: [9]
+    # JFG controller process: runs the reconstruction and DM command graph.
+    julia:
+      cpus: [8, 9]
+      # Pin the process main thread to this CPU within its allowed cpus.
+      leader-cpu: 9
+      data-loops:
+        # JFG native PipeWire callbacks; numerical work uses Julia threads below.
+        julia-data-loop: [8]
+      workers:
+        # Ordered Julia controller threads; the first uses the process leader CPU.
+        julia: [9, 8]
+    # AOS optical plant: consumes DM commands and generates simulated camera frames.
+    simulator:
+      cpus: [8, 9]
+      # Pin the process main thread to this CPU within its allowed cpus.
+      leader-cpu: 8
+      workers:
+        # Simulator native PipeWire loop exchanging DM commands and camera frames.
+        pipewire: [8]
+        # Optional PSF/wavefront diagnostics and their image-publishing loop.
+        optical-diagnostics: [9]
+analysis:
+  wfs: [10, 11]
+simulation:
+  backend: cpu
+  device: 0
+  pacing_rate_hz: 10
+environment:
+  simulator:
+    CUDA_VISIBLE_DEVICES: ""
+    ROCR_VISIBLE_DEVICES: ""

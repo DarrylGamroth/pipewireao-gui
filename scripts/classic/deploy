@@ -1,0 +1,97 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+lib=$HOME/.local/lib/pipewireao
+data=${XDG_DATA_HOME:-$HOME/.local/share}/pipewireao
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}/pipewireao
+state=${XDG_STATE_HOME:-$HOME/.local/state}/pipewireao
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+bin=$HOME/.local/bin
+export PATH=$HOME/.juliaup/bin:$PATH JULIA_DEPOT_PATH=$lib/depot:$HOME/.julia: JULIA_NUM_PRECOMPILE_TASKS=4
+export JULIA_LOAD_PATH=@:@stdlib
+export JULIA_PROJECT="$data/site/cddf1a56f8e69ecdf04753f57f0e7d484a8bb9435dc6bde758b75ab416a68a08"
+export PIPEWIREAO_PREFIX=$lib/depot/artifacts/30ecd7c1d808b37cca1b2374d09954e8bcdaf2a6
+export LD_LIBRARY_PATH=$PIPEWIREAO_PREFIX/lib
+
+here=$(dirname "$(realpath "$0")")
+mkdir -p "$state" "$units" "$cfg" "$bin"
+exec 9>"$state/deploy.lock"
+flock -n 9
+unit=pipewireao-session@classic-wfs.service
+app=$data/classic-wfs
+template=pipewireao-session@.service
+browser=classic-browser.service
+if [[ -e "$units/$template" || -L "$units/$template" ]]; then
+    if [[ $(readlink "$units/$template" || true) != "$app/systemd/$template" ]]; then
+        echo "Existing RTC template belongs to another installation: $units/$template" >&2
+        exit 1
+    fi
+fi
+# A trusted input tree can seed a fresh account on the same CPU and Julia ABI.
+if [[ $# == 1 ]]; then
+    inputs=$(realpath "$1")
+    for path in source site browser depot/packages depot/artifacts modules sdk bin/pipewireao-tui bin/pipewireao-bridge; do
+        test -e "$inputs/$path" || { echo "Missing input $path" >&2; exit 1; }
+    done
+    for path in "$data"/{source,site,browser} "$lib"/{modules,sdk,depot} "$bin"/pipewireao-{tui,bridge}; do
+        [[ ! -e "$path" ]] || { echo "Already installed at $path" >&2; exit 1; }
+    done
+    mkdir -p "$data" "$lib/depot"
+    cp -a "$inputs"/{source,site,browser} "$data/"
+    cp -a "$inputs"/depot/{packages,artifacts} "$lib/depot/"
+    cp -a "$inputs"/{modules,sdk} "$lib/"
+    install -m700 "$inputs"/bin/pipewireao-{tui,bridge} "$bin/"
+    printf 'PIPEWIREAORTC_SITE_PROJECT="%s"\n' "$JULIA_PROJECT" > "$data/site/current.env"
+elif [[ $# != 0 ]]; then
+    echo "Usage: deploy [trusted-input-directory]" >&2
+    exit 2
+fi
+[[ -f "$cfg/rtc.cpu.yaml" ]] || install -m600 "$here/rtc.cpu.yaml" "$cfg/"
+for input in "$JULIA_PROJECT/Manifest.toml" "$data/browser/index.html" "$data/source/revolt-classic/instrument.yaml" "$PIPEWIREAO_PREFIX/bin/pipewire-ao" "$lib/modules/libpipewire-module-protocol-web.so" "$bin/pipewireao-bridge" "$bin/pipewireao-tui"; do
+    [[ -s "$input" ]] || { echo "Missing Classic input $input" >&2; exit 1; }
+done
+if [[ ! -f "$app/systemd/session-activation.json" ]]; then
+    [[ ! -e "$app" ]] || { echo "Inspect incomplete installation at $app" >&2; exit 1; }
+    I=$data/source/revolt-classic
+    julia --startup-file=no "$here/install.jl" --instrument "$I" \
+        --profile "$I/profiles/simulator/profile.yaml" --host "$cfg/rtc.cpu.yaml" \
+        --site-runtime "$data/site" --pipewire-prefix "$PIPEWIREAO_PREFIX" --destination "$app"
+fi
+
+test -s "$app/systemd/$template"
+test -s "$app/gui/operator-views.yaml"
+jq -e '.prefix == env.PIPEWIREAO_PREFIX' "$app/systemd/session-activation.json" >/dev/null
+settings=$cfg/classic-browser.json
+input=$settings
+[[ -f "$input" ]] || input=$here/classic-browser.json
+jq -e --arg data "$data" --arg app "$app" '
+    select(."server.origin" | type == "string" and length > 0) |
+    ."assets.path" = ($data+"/browser") |
+    ."view.config" = ($app+"/gui/operator-views.yaml")
+' "$input" > "$settings.new"
+if [[ ! -L "$units/$template" ]]; then
+    ln -s "$app/systemd/$template" "$units/$template"
+fi
+mv "$settings.new" "$settings"
+install -m700 "$here/client" "$bin/classic-web"
+install -m700 "$here/client" "$bin/classic-tui"
+install -m700 "$here/classic-start" "$bin/"
+install -m600 "$here/$browser" "$units/"
+mkdir -p "$units/$unit.d"
+printf '[Service]\nEnvironment="JULIA_DEPOT_PATH=%s"\n' "$JULIA_DEPOT_PATH" > "$units/$unit.d/depot.conf"
+systemctl --user daemon-reload
+systemd-analyze --user verify "$unit" "$browser"
+systemctl --user enable "$browser"
+if systemctl --user is-active --quiet "$unit"; then
+    systemctl --user restart "$browser"
+else
+    systemctl --user start "$unit" "$browser"
+fi
+systemctl --user is-active --quiet "$unit"
+url=$(jq -er '."server.origin"' "$settings")/
+for attempt in {1..10}; do
+    if curl -fs --max-time 3 "$url" >/dev/null; then break; fi
+    if [[ $attempt == 10 ]]; then echo "Bridge unavailable at $url" >&2; exit 1; fi
+    sleep 1
+done
+echo "Classic ready. Run ~/.local/bin/classic-tui"

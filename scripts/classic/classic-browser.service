@@ -1,0 +1,14 @@
+[Unit]
+Description=Classic browser bridge
+After=pipewireao-session@classic-wfs.service
+BindsTo=pipewireao-session@classic-wfs.service
+PartOf=pipewireao-session@classic-wfs.service
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/classic-web
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=pipewireao-session@classic-wfs.service

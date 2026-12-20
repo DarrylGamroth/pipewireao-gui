@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+data=${XDG_DATA_HOME:-$HOME/.local/share}/pipewireao
+app=$data/classic-wfs
+runtime=${XDG_RUNTIME_DIR:?Run in a login session}
+invocation=$(systemctl --user show pipewireao-session@classic-wfs -p InvocationID --value)
+ledger=$runtime/pipewireao-session-classic-wfs/$invocation/launch.json
+prefix=$(jq -er .prefix "$app/systemd/session-activation.json")
+remote=$(jq -er .remote "$ledger")
+export PIPEWIREAO_REMOTE="$remote" PIPEWIREAO_RUNTIME_DIR="$runtime" PIPEWIRE_RUNTIME_DIR="$runtime"
+export PIPEWIREAO_CONFIG_DIR="$prefix/share/pipewire-ao" PIPEWIREAO_SPA_PLUGIN_DIR="$prefix/lib/spa-ao-0.2"
+export PIPEWIREAO_MODULE_DIR="$HOME/.local/lib/pipewireao/modules:$prefix/lib/pipewire-ao-0.3"
+export LD_LIBRARY_PATH="$prefix/lib"
+case ${0##*/} in
+    classic-tui) exec "$HOME/.local/bin/pipewireao-tui" --view-config "$app/gui/operator-views.yaml" "$@" ;;
+    classic-web) exec "$HOME/.local/bin/pipewireao-bridge" --config "${XDG_CONFIG_HOME:-$HOME/.config}/pipewireao/classic-browser.json" ;;
+    *) exit 2 ;;
+esac

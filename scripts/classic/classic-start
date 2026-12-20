@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+unit=pipewireao-session@classic-wfs.service
+manager=$(systemctl show "user@$(id -u).service" -p MainPID --value)
+awk '/Max realtime priority/{r=$5} /Max locked memory/{m=$5} END {exit !(r>=95 && m>=4294967296)}' "/proc/$manager/limits" || { echo "The running user manager needs hard limits of 95 RTPRIO and 4 GiB MEMLOCK." >&2; exit 1; }
+systemctl --user start "$unit"
+systemctl --user start classic-browser.service
+if [[ -t 0 && -t 1 ]]; then
+    exec "$HOME/.local/bin/classic-tui"
+fi
