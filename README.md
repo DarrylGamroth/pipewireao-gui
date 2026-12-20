@@ -38,6 +38,48 @@ For the browser, [build the WASM app and start the bridge](browser/README.md).
 Open the URL printed by the bridge. Choose **Connect…** and enter the bridge
 token if required. Use **Connection…** to switch sessions after connecting.
 
+## Inspect satellite spots
+
+Choose **File → Satellite spots…** on the desktop or press **F8** in the
+terminal. Normal launch commands are unchanged. These read-only views follow
+the local satellite-spot observer in the adaptive-optics simulations repo.
+The observer supplies the image, centroids, plate scale, rotation, principal
+RMS widths, signal, SCC fringe amplitudes, phases and quality flags. Run it
+on a live camera queue, a simulation or a recorded FITS acquisition. Opening
+the monitor does not start a camera, change a control or attach another link.
+
+Commissioning sessions supply the last 120 measurements, including samples
+between refreshes. The view compares apodizer drift, RMS width and complex
+fringe change to the session reference. It shows active warnings and counts
+flagged samples. Drag **samples ago** or press **←** and **→** in the TUI
+to pause and inspect earlier measurements. The detector and current alerts
+stay on the most recent frame. Resume to follow new samples. A change in fringes alone cannot identify a reference fault.
+
+The desktop shows four enlarged orders per family. Press **z** in the
+terminal to switch between the detector and the cutouts. Violet crosses mark
+predicted orders. Numbers or circles mark measured orders. The center trail
+uses detector coordinates with rows increasing down. On dynamic simulations
+the cross in the trail marks the injected position and the gold ellipse
+shows one standard deviation along each principal axis from repeated
+detector simulations at fixed pointing. It excludes atmospheric motion.
+Older snapshots can omit these predictions and uncertainties.
+
+The default file is `$XDG_RUNTIME_DIR/pipewireao-satellite-spots/latest.json`,
+falling back to `$HOME/.cache/pipewireao-satellite-spots/latest.json`.
+To follow another file, enter its path and select **Open** or use **o** and
+**Enter** in the TUI. Press **Space** to pause the terminal display and
+**Esc** to return. The desktop has a **Pause** button. The local file
+reader runs outside rendering, retains one log-scaled preview and at most
+120 displayed mean signals per family. A live snapshot older than two seconds
+is stale. The file is local to each client host and is never sent over the
+browser bridge.
+
+Cyan numbers mark the apodizer orders and amber marks the DM orders. A plus
+marks each accepted center. Coordinates are one-based (column, row). The
+angle runs from +column toward +row. Check pairing before interpreting phase.
+For difference archives, the displayed signal and widths describe the local
+fringe envelope. They cannot establish stellar flux.
+
 ## Operator-view configuration
 
 A view file defines panels, source bindings, labels, and default layouts. Start

@@ -516,3 +516,22 @@ fn reconnect_repairs_pipewire_without_reselecting_a_connected_rtc() {
         assert!(!app.rtc_attach_pending && !app.rtc_session.selecting());
     }
 }
+
+#[test]
+fn satellite_spots_opens_from_file_without_attaching() {
+    let mut app = app(false);
+    let context = egui::Context::default();
+    let mut paint = |input| {
+        context.run_test_ui(input, |ui| {
+            assert_eq!(app.show_workspace_menu(ui), None);
+        })
+    };
+    let _ = paint(input());
+    let file = text_position(&paint(input()), "File");
+    let _ = paint(click(file));
+    let _ = paint(input());
+    let monitor = text_position(&paint(input()), "Satellite spots…");
+    let _ = paint(click(monitor));
+    assert!(app.satellite_spots.is_some());
+    assert!(app.adapter.is_none() && app.rtc_session.active.is_none());
+}

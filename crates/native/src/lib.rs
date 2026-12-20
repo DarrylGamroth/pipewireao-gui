@@ -13,6 +13,7 @@ pub mod native_rtc;
 pub mod pipewire_worker;
 pub mod rtc_adapter;
 pub mod rtc_session;
+pub mod satellite_spots;
 
 #[cfg(test)]
 #[path = "../../client/src/test_ui.rs"]

@@ -35,6 +35,9 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
 }
 
 pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
+    if app.satellite_spots.is_some() {
+        return Vec::new();
+    }
     let browser = app.workspace.regions(areas(area, app)[2])[1];
     let [content, _] = data_regions(browser, app);
     let panels = layout_panels(app);
@@ -126,6 +129,10 @@ fn footer_rows(app: &App) -> u16 {
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
+    if let Some(view) = &mut app.satellite_spots {
+        view.draw(frame);
+        return mouse;
+    }
     app.workspace.resize(frame.area().width);
     if app.connection_open {
         draw_connection(frame, app, &mut mouse);
@@ -700,6 +707,7 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             ("F2", "Focus Workspace or return to the panel"),
             ("F4", "Connection"),
             ("F5", "Cycle panels per page"),
+            ("F8", "Satellite spots"),
             ("h", "Show or hide Workspace"),
         ]);
     }

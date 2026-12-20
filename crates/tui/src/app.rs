@@ -154,6 +154,7 @@ pub struct App {
     settings_focus: bool,
     session_settings: Option<SessionSettings>,
     pub shortcut_help: Option<usize>,
+    pub satellite_spots: Option<crate::satellite_spots::View>,
     pub status: String,
     pub target: Option<Target>,
     pub edit: Option<Edit>,
@@ -212,6 +213,7 @@ impl App {
             settings_focus: false,
             session_settings: None,
             shortcut_help: None,
+            satellite_spots: None,
             status: String::new(),
             target,
             edit: None,
@@ -1681,6 +1683,12 @@ impl App {
         if event.kind == KeyEventKind::Release {
             return false;
         }
+        if let Some(view) = &mut self.satellite_spots {
+            if event.kind == KeyEventKind::Press && view.key(event.code) {
+                self.satellite_spots = None;
+            }
+            return false;
+        }
         if !(event.modifiers - KeyModifiers::SHIFT).is_empty() {
             if !matches!(event.code, KeyCode::Enter | KeyCode::Char('u')) {
                 self.cancel_release_confirmation();
@@ -1719,6 +1727,15 @@ impl App {
                     }
                 }
             }
+            return false;
+        }
+        if key == KeyCode::F(8)
+            && plain_press
+            && self.edit.is_none()
+            && self.shortcut_help.is_none()
+        {
+            self.cancel_release_confirmation();
+            self.satellite_spots = Some(crate::satellite_spots::View::default());
             return false;
         }
         if key == KeyCode::F(1) && plain_press {

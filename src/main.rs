@@ -29,6 +29,7 @@ mod fits;
 mod fits_loader;
 #[path = "main/instrument.rs"]
 mod instrument;
+mod satellite_spots;
 #[cfg(test)]
 use pipewireao_gui_native::native_rtc;
 use pipewireao_gui_native::{layout_store, native_adapter};
@@ -158,6 +159,7 @@ struct PipeWireAoApp {
     fits_inspection: pipewireao_gui::fits_inspection::FitsInspectionPanel,
     inspection_actions: Vec<pipewireao_gui::fits_inspection::InspectionAction>,
     fits_job: Option<fits_loader::FitsInspectionJob>,
+    satellite_spots: Option<satellite_spots::View>,
     export_job: Option<export::ExportJob>,
     fits_path: Option<std::path::PathBuf>,
     graph_panel: GraphPanel,
@@ -321,6 +323,7 @@ impl PipeWireAoApp {
             fits_inspection,
             inspection_actions: Vec::new(),
             fits_job: None,
+            satellite_spots: None,
             export_job: None,
             fits_path: None,
             graph_panel: GraphPanel::default(),
@@ -632,7 +635,7 @@ impl PipeWireAoApp {
         use pipewireao_gui::workstation_menu::{self, Menu, Settings};
         let previous_rate = self.update_rate;
         let rtc = self.rtc_model.snapshot_ref();
-        let action = workstation_menu::show(
+        let action = workstation_menu::show_with_file_actions(
             ui,
             Menu {
                 connection: workstation_menu::connection_label(
@@ -651,6 +654,12 @@ impl PipeWireAoApp {
                 show_source_control_tooltips: &mut self.show_source_control_tooltips,
                 display_period: &mut self.update_rate,
                 can_change_rate: true,
+            },
+            |ui| {
+                if ui.button("Satellite spots…").clicked() {
+                    self.satellite_spots.get_or_insert_default();
+                    ui.close();
+                }
             },
         );
         if previous_rate != self.update_rate
@@ -794,6 +803,11 @@ impl eframe::App for PipeWireAoApp {
         self.connect_pending_session_graph(ui.ctx());
         self.update_event_log();
         self.show_workspace(ui);
+        if let Some(view) = &mut self.satellite_spots
+            && !view.window(ui.ctx())
+        {
+            self.satellite_spots = None;
+        }
         self.save_if_requested(ui.ctx(), frame.storage_mut());
         self.show_connection_dialog(ui);
         self.process_inspection_actions(ui.ctx());
