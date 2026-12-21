@@ -24,6 +24,16 @@ pub struct Settings<'a> {
 }
 
 pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option<Action> {
+    show_with_file_actions(ui, menu, settings, |_| {})
+}
+
+/// Native hosts may offer local file viewers without granting browser file access.
+pub fn show_with_file_actions(
+    ui: &mut egui::Ui,
+    menu: Menu<'_>,
+    settings: Settings<'_>,
+    files: impl FnOnce(&mut egui::Ui),
+) -> Option<Action> {
     let mut action = None;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -47,6 +57,7 @@ pub fn show(ui: &mut egui::Ui, menu: Menu<'_>, settings: Settings<'_>) -> Option
                     ui.close();
                 }
             }
+            files(ui);
             if menu.can_quit {
                 ui.separator();
                 if ui.button("Quit").clicked() {

@@ -21,6 +21,7 @@ tempfile = "3.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+base64 = "0.22.1"
 
 [dev-dependencies]
 egui = { version = "=0.38.0", default-features = false, features = ["default_fonts"] }

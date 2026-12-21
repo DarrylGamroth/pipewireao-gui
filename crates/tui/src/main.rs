@@ -19,6 +19,7 @@ mod mirror_view;
 mod mirrors;
 mod mouse;
 mod navigation;
+mod satellite_spots;
 mod settings;
 mod text_input;
 mod view;
@@ -116,6 +117,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         app.workspace.resize(area.width);
         let panels = view::displayed_panels(area, app);
         redraw |= app.poll_visible(&panels);
+        redraw |= app.satellite_spots.is_some();
         if redraw {
             terminal.draw(|frame| {
                 mouse = view::draw(frame, app);
@@ -147,6 +149,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     }
                     redraw = true;
                 }
+                Event::Mouse(_) if app.satellite_spots.is_some() => {}
                 Event::Mouse(event) => redraw = mouse.handle(app, event),
                 Event::FocusLost => redraw |= app.cancel_release_confirmation(),
                 Event::Resize(width, height) => {

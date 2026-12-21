@@ -3512,3 +3512,17 @@ fn simulator_poll_handles_idle_expiry_removal_and_reconnection_without_stale_rat
     no_rate(&mut app);
     assert_eq!(adapter.request_count(), 0);
 }
+
+#[test]
+fn satellite_spots_returns_to_workspace() {
+    let (mut app, _) = app();
+    assert!(!app.key(KeyCode::F(8)));
+    expect_screen_text(&mut app, "Satellite spots");
+    app.key(KeyCode::Char('o'));
+    expect_screen_text(&mut app, "Snapshot");
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::Char(' '));
+    expect_screen_text(&mut app, "Paused");
+    assert!(!app.key(KeyCode::Esc));
+    assert!(app.satellite_spots.is_none());
+}
