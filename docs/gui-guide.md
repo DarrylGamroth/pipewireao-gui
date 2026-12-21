@@ -684,6 +684,46 @@ or a catalogued colormap such as **Viridis**. The GUI and TUI both offer
 Linear, Log, Symmetric log, ASINH and Power. The layout saves these choices
 separately for each view.
 
+### Focal-plane Detector layers
+
+Select the configured detector in the desktop or browser and open
+**Settings → Layers**. Purple crosses mark predicted locations. Numbered
+circles mark measured centroids. **Validity** marks rejected spots with
+red crosses at their predicted locations when predictions are available.
+Use **Stellar center** for the fitted position and **Photometric apertures**
+for the configured radius around each measured centroid.
+
+Enable **Spot flux** for signed flux or **RMS widths** for the major and
+minor widths in pixels. SCC orders also offer **Fringe amplitude** and
+**Fringe phase** in radians. Zero amplitude has no phase. Each view saves
+its own layer selections.
+
+To configure a camera, copy the relevant `kind: ndarray` view from the
+[focal-plane example](../config/focal-plane.example.yaml). Replace the
+synthetic source names, detector schema and shape `[rows, columns]` with
+the instrument's values. Supply optional `predicted_xy` in measurement
+order using one-based pixel centers `[column, row]` and optional
+`aperture_px` in pixels. Omit any calibration you do not have.
+
+The observer must publish the following products as separate rank-one
+Float64 sources. Bind them by node and media name under `egui.focal_plane`.
+
+| Kind | Required `spots` | Optional `registration` |
+| --- | --- | --- |
+| `satellite_orders` | `pipewireao/satellite-orders-f64/1` | `pipewireao/satellite-grid-f64/1` |
+| `aperture_photometry` | `pipewireao/aperture-photometry-f64/1` | `pipewireao/focal-plane-registration-f64/1` |
+
+Use groups of four orders for SCC or individual apertures for other
+focal-plane images, up to 256 spots. The displayed exposure and each
+product must share an acquisition domain, generation and sequence.
+For paired SCC data, select the exposure carrying the result's identity.
+If measurements lag, the detector image and configured predictions remain
+visible. The GUI drops unmatched measurements and never waits for analysis.
+
+**F8** opens the separate terminal monitor. **Esc** returns to the previous
+view. The standalone monitor reads the observer's files independently.
+Opening either view does not start an observer.
+
 ### Image and flux ranges
 
 Use **Settings → Colour scale → Range** for an image. For a Shack–Hartmann

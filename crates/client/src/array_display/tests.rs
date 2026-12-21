@@ -1537,6 +1537,7 @@ fn presentation_round_trip_preserves_only_panel_owned_display_state() {
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
+        spot_layers: Default::default(),
         colormap: ScalarColormap::Viridis,
         levels: Some(DisplayLevels {
             black: -2.5,
@@ -1597,6 +1598,7 @@ fn invalid_persisted_presentation_uses_safe_source_defaults() {
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
+        spot_layers: Default::default(),
         colormap: ScalarColormap::Viridis,
         levels: Some(DisplayLevels {
             black: f64::NAN,

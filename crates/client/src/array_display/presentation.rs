@@ -183,6 +183,8 @@ pub struct ArrayPresentation {
     pub linear_threshold: Option<f64>,
     pub power_exponent: f64,
     pub show_overview: bool,
+    #[serde(skip_serializing_if = "crate::view_panel::SpotLayers::is_default")]
+    pub spot_layers: crate::view_panel::SpotLayers,
     pub range: DisplayRange,
     pub percentile: f64,
     pub levels: Option<DisplayLevels>,
@@ -211,6 +213,8 @@ struct SavedArrayPresentation {
     power_exponent: f64,
     #[serde(default = "default_show_overview")]
     show_overview: bool,
+    #[serde(default)]
+    spot_layers: crate::view_panel::SpotLayers,
     #[serde(default)]
     range: DisplayRange,
     #[serde(default)]
@@ -263,6 +267,7 @@ impl From<SavedArrayPresentation> for ArrayPresentation {
             linear_threshold: saved.linear_threshold,
             power_exponent: super::scale::valid_power_exponent(saved.power_exponent),
             show_overview: saved.show_overview,
+            spot_layers: saved.spot_layers,
             range: saved.range,
             percentile: if super::SCALE_PERCENTILE_RANGE.contains(&saved.percentile) {
                 saved.percentile

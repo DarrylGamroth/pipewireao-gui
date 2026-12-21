@@ -1,6 +1,8 @@
 //! Target-neutral egui panels selected by the closed operator-view configuration.
 
 mod deformable_mirror;
+mod focal_plane;
+pub use focal_plane::SpotLayers;
 mod header;
 pub(crate) mod help;
 pub(crate) mod hover;
@@ -239,6 +241,7 @@ struct VideoSourcePanel {
 }
 
 struct NdArrayPanel {
+    focal_plane: Option<Box<focal_plane::Overlay>>,
     metadata_indicator: Option<Box<crate::operator_view::NdArrayMetadataIndicator>>,
     indicator_source: Option<NodeIdentity>,
     pixel_outline: Option<crate::operator_view::PixelOutline>,
@@ -373,6 +376,10 @@ impl ViewPanel {
                 panel.configured_detector = crate::array_display::DetectorScale::from_view(&spec);
                 panel.display.detector = panel.configured_detector;
                 if let Some(defaults) = &spec.egui {
+                    if let Some(spec) = defaults.focal_plane.as_deref() {
+                        panel.configured_source_locked = true;
+                        panel.focal_plane = Some(Box::new(focal_plane::Overlay::new(spec.clone())));
+                    }
                     panel.pixel_outline = defaults.pixel_outline.clone();
                     panel.metadata_indicator = defaults.metadata_indicator.clone();
                     let mut saved = panel.display.presentation();

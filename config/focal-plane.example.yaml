@@ -1,0 +1,30 @@
+# Synthetic camera and observer bindings. Use the calibrated detector coordinates
+# and exact source names from the selected instrument.
+schema_version: 11
+view:
+  - id: scc
+    title: SCC detector
+    kind: ndarray
+    source: {node_name: scc-camera, media_name: pixels, optical_classification: unfringed}
+    egui:
+      focal_plane:
+        kind: satellite_orders
+        detector_schema: example/scc/1
+        detector_shape: [64, 96]
+        spots: {node_name: scc-orders, media_name: orders}
+        registration: {node_name: scc-grid, media_name: grid}
+        aperture_px: 4.5
+        predicted_xy: [[68.5, 32.5], [48.5, 52.5], [28.5, 32.5], [48.5, 12.5]]
+  - id: science
+    title: Science detector
+    kind: ndarray
+    source: {node_name: science-camera, media_name: pixels}
+    egui:
+      focal_plane:
+        kind: aperture_photometry
+        detector_schema: example/science/1
+        detector_shape: [64, 96]
+        spots: {node_name: science-apertures, media_name: apertures}
+        registration: {node_name: science-fit, media_name: registration}
+        aperture_px: 3.5
+        predicted_xy: [[28.5, 48.5], [68.5, 48.5], [48.5, 12.5]]

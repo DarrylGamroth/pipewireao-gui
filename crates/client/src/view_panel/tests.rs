@@ -1788,6 +1788,7 @@ fn explicit_source_and_display_presentation_survive_reconnection() {
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
+        spot_layers: Default::default(),
         colormap: ScalarColormap::Viridis,
         levels: Some(DisplayLevels {
             black: 12.5,
@@ -1921,6 +1922,7 @@ fn choosing_a_different_source_records_a_match_and_resets_source_scoped_presenta
         linear_threshold: None,
         power_exponent: 0.5,
         show_overview: true,
+        spot_layers: Default::default(),
         colormap: ScalarColormap::Viridis,
         levels: Some(DisplayLevels {
             black: 10.0,

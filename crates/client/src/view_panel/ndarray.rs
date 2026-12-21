@@ -91,6 +91,7 @@ impl NdArrayPanel {
         expected_schema: Option<String>,
     ) -> Self {
         Self {
+            focal_plane: None,
             metadata_indicator: None,
             indicator_source: None,
             pixel_outline: None,
@@ -116,6 +117,9 @@ impl NdArrayPanel {
 
     pub(super) fn update_observation(&mut self, snapshot: &ClientSnapshot, view_id: &str) {
         self.update(snapshot);
+        if let Some(overlay) = &mut self.focal_plane {
+            overlay.update(snapshot, self.selected_source);
+        }
         self.indicator_source = self.metadata_indicator.as_ref().and_then(|indicator| {
             let configured_source = snapshot.resolve_ndarray_source(&self.binding)?.identity?;
             if self.selected_source != Some(configured_source) {
@@ -164,6 +168,9 @@ impl NdArrayPanel {
             ),
             None => stop_observation_intent(view_id, ViewBinding::Source, ObservationKind::NdArray),
         });
+        if let Some(overlay) = &self.focal_plane {
+            overlay.request(view_id, intents, true);
+        }
         if self.metadata_indicator.is_some() {
             intents.push(self.indicator_source.map_or_else(
                 || {
@@ -197,6 +204,9 @@ impl NdArrayPanel {
         self.display.invalidate_source_frame();
         self.last_displayed_sample = None;
         if !preview {
+            if let Some(overlay) = &self.focal_plane {
+                overlay.request(view_id, intents, false);
+            }
             if self.metadata_indicator.is_some() {
                 intents.push(stop_observation_intent(
                     view_id,
@@ -573,6 +583,15 @@ impl Panel for NdArrayPanel {
                             preserve_square_elements,
                         ) {
                             Ok(image) => {
+                                if let (Some(overlay), Some(image)) = (&self.focal_plane, &image) {
+                                    overlay.paint(
+                                        ui,
+                                        image,
+                                        self.display.spot_layers,
+                                        snapshot,
+                                        native_frame,
+                                    );
+                                }
                                 if self.show_pixel_outline
                                     && self.source_match_criteria.is_none()
                                     && let (Some(image), Some(outline)) =
@@ -695,6 +714,9 @@ impl Panel for NdArrayPanel {
                             }
                             if let Some(overlay) = self.overlay.as_deref_mut() {
                                 overlay.show_settings(ui, snapshot, view_id);
+                            }
+                            if let Some(overlay) = &self.focal_plane {
+                                overlay.settings(ui, &mut self.display.spot_layers, snapshot, native_frame);
                             }
                             if let Some(outline) = &self.pixel_outline {
                                 Section::new("Overlay")

@@ -334,7 +334,7 @@ pub struct VideoSourceView {
 }
 
 /// Graphical presentation defaults for a scalar ndarray image.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NdArrayEguiPresentation {
     /// Whether the panel is initially visible.
@@ -346,6 +346,8 @@ pub struct NdArrayEguiPresentation {
     /// Whether array elements retain square visual aspect.
     #[serde(default = "default_true")]
     pub preserve_square_elements: bool,
+    /// Calibrated focal-plane products registered to this detector.
+    pub focal_plane: Option<Box<FocalPlane>>,
     /// Optional boundary drawn in the configured detector's pixel coordinates.
     pub pixel_outline: Option<PixelOutline>,
     /// Optional owner-published binary fact for the displayed acquisition.
@@ -353,6 +355,37 @@ pub struct NdArrayEguiPresentation {
     /// Initial raw scalar readouts and measurement scope.
     #[serde(default)]
     pub measurements: crate::array_display::Measurements,
+}
+
+/// One-based column and row predictions in graph aperture order.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FocalPlane {
+    pub detector_schema: String,
+    pub detector_shape: [u32; 2],
+    pub kind: SpotKind,
+    pub spots: SourceBinding,
+    pub registration: Option<SourceBinding>,
+    #[serde(default)]
+    pub predicted_xy: Vec<[f64; 2]>,
+    pub aperture_px: Option<f64>,
+}
+
+impl FocalPlane {
+    pub(crate) const MAX_SPOTS: usize = 256;
+
+    pub(crate) fn contains(&self, [x, y]: [f64; 2]) -> bool {
+        let [rows, columns] = self.detector_shape;
+        (0.5..=f64::from(columns) + 0.5).contains(&x) && (0.5..=f64::from(rows) + 0.5).contains(&y)
+    }
+}
+
+/// Select the owner's measurement and optional registration schemas explicitly.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotKind {
+    SatelliteOrders,
+    AperturePhotometry,
 }
 
 /// One binary metadata row matched to the image's acquisition identity.
@@ -401,7 +434,7 @@ pub enum NdArrayTerminalPresentation {
 }
 
 /// One scalar ndarray image, optionally selected by an owner-published plane name.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NdArrayView {
     /// Inclusive upper digitizer code of this source, independent of storage width.

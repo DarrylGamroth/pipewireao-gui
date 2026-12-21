@@ -11,8 +11,8 @@ mod validation;
 
 pub use model::{
     BinaryIndicator, ComponentStatusView, ConfigLimits, CorrectionLoopBinding,
-    DeformableMirrorActuatorMapView, DeformableMirrorEguiPresentation, GroupSpec, LayoutPreset,
-    MAX_NODE_PROPERTIES, MAX_SESSION_GRAPHS, NativeDeformableMirrorClearAperture,
+    DeformableMirrorActuatorMapView, DeformableMirrorEguiPresentation, FocalPlane, GroupSpec,
+    LayoutPreset, MAX_NODE_PROPERTIES, MAX_SESSION_GRAPHS, NativeDeformableMirrorClearAperture,
     NativeDeformableMirrorDemand, NativeDeformableMirrorFeedback,
     NativeDeformableMirrorFeedbackProduct, NativeDeformableMirrorLimiter,
     NativeDeformableMirrorPupil, NativeDeformableMirrorPupilRegistration, NativeFrameAssociation,
@@ -23,7 +23,7 @@ pub use model::{
     OPERATOR_VIEW_SCHEMA_VERSION, OperatorViewDocument, OperatorViewSpec, OpticalClassification,
     OverlaySpec, PixelOutline, PreviewBinding, PyramidLayoutKind, PyramidOverlayEguiPresentation,
     PyramidWavefrontSensorOverlay, SessionBinding, ShackHartmannOverlayEguiPresentation,
-    ShackHartmannWavefrontSensorOverlay, SourceBinding, TimeSeriesChannel,
+    ShackHartmannWavefrontSensorOverlay, SourceBinding, SpotKind, TimeSeriesChannel,
     TimeSeriesEguiPresentation, TimeSeriesView, TriggerClassification, TriggerState,
     VideoEguiPresentation, VideoRatatuiPresentation, VideoSourceView, VideoTerminalPresentation,
     XyAxes,

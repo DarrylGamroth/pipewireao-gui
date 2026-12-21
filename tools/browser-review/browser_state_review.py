@@ -195,7 +195,7 @@ def main():
                                            'dm-deadline', 'sample-deadline', 'selection', 'workspace',
                                            'artifact-hdus', 'inspection-hdus', 'rtc-deadline',
                                            'http-deadlines', 'management-receipts',
-                                           'batch-disconnect', 'connection', 'spectrum', 'chart-analysis', 'arrange-layout'), default='all')
+                                           'batch-disconnect', 'connection', 'spectrum', 'focal-plane', 'chart-analysis', 'arrange-layout'), default='all')
     args = parser.parse_args()
     if not args.url.startswith('http://127.0.0.1:'):
         parser.error('serve a task-owned browser review build on loopback')
@@ -240,6 +240,11 @@ def main():
             from chart_analysis_case import chart_analysis
             context, page = new()
             report['chart_analysis'] = chart_analysis(page, args.url, attach)
+            context.close()
+        if args.case in ('all', 'focal-plane'):
+            from focal_plane_case import focal_plane
+            context, page = new()
+            report['focal_plane'] = focal_plane(page, args.url, attach)
             context.close()
         if args.case in ('all', 'spectrum'):
             from spectrum_case import spectrum

@@ -442,6 +442,7 @@ fn same_source_views_keep_display_and_workspace_state_independent() {
             linear_threshold: None,
             power_exponent: 0.5,
             show_overview: true,
+            spot_layers: Default::default(),
             colormap: ScalarColormap::Grayscale,
             levels: Some(DisplayLevels {
                 black: 1.0,
@@ -477,6 +478,7 @@ fn same_source_views_keep_display_and_workspace_state_independent() {
             linear_threshold: None,
             power_exponent: 0.5,
             show_overview: true,
+            spot_layers: Default::default(),
             colormap: ScalarColormap::Viridis,
             levels: Some(DisplayLevels {
                 black: 2.0,

@@ -118,6 +118,7 @@ class Fixture:
         self.instrument_reads = 0
         self.selections = []
         self.sample_routes = []
+        self.sample_sources = {}
         page.route('**/backend-capabilities', lambda route: self.resource(
             route, json.dumps(dict(native_parity=full))))
         page.route('**/view-config.yaml', lambda route: self.resource(route, self.config))
@@ -197,6 +198,7 @@ class Fixture:
                     if len(values) > selection_at and values[selection_at][0] == 8:
                         selection = json.loads(values[selection_at][1][:-1])
                     self.selections.append(selection)
+                    self.sample_sources[route] = struct.unpack('<I', values[0][1])[0]
                     self.sample_routes.append(route)
                     self.subscribed(route, request, selection)
             route.on_message(observation)
@@ -227,19 +229,22 @@ class Fixture:
 
     @staticmethod
     def sample(route, sequence, *, shape=(1, 1), schema='fixture/1', value=None, f64_values=None,
-               timestamp_ns=None):
-        if f64_values is None:
+               timestamp_ns=None, f32_values=None, source=10, acquisition=None, optical=2):
+        if f32_values is not None:
+            element, data = 18, struct.pack(f'<{len(f32_values)}f', *f32_values)
+        elif f64_values is None:
             element, data = 18, struct.pack('<f', sequence if value is None else value)
         else:
             element, data = 19, struct.pack(f'<{len(f64_values)}d', *f64_values)
-        identity = pod(1)
+        identity = pod(1) if acquisition is None else record(
+            pod(9, bytes(range(16))), long(1), long(acquisition))
         header = record(long(sequence), pod(3, struct.pack('<I', 0)), pod(3, struct.pack('<I', 0)),
                         pod(1) if timestamp_ns is None else long(timestamp_ns),
                         pod(2, struct.pack('<I', 0)), pod(2, struct.pack('<I', 0)))
-        metadata = record(pod(3, struct.pack('<I', 10)), long(100), long(sequence),
+        metadata = record(pod_id(source), long(10 * source), long(sequence),
             pod_id(1), record(*(pod_id(extent) for extent in shape)),
             pod_id(element), pod_id(1), text(schema), header,
-            pod(2, struct.pack('<I', 0)), identity, pod(3, struct.pack('<I', 2)),
+            boolean(int(acquisition is not None)), identity, pod_id(optical),
             pod(3, struct.pack('<I', 1)), record())
         payload = record(long(0), long(len(data)), pod(9, metadata), pod(9, data))
         route.send(envelope(7, payload, sequence))

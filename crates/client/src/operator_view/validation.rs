@@ -817,6 +817,44 @@ fn validate_view_bindings(
                     "optical_classification selects only fringed or unfringed exposures".into(),
                 ));
             }
+            if let Some(spec) = view.egui.as_ref().and_then(|e| e.focal_plane.as_ref()) {
+                let [rows, columns] = spec.detector_shape;
+                let predictions = &spec.predicted_xy;
+                let same = |a: &SourceBinding, b: &SourceBinding| {
+                    a.node_name == b.node_name && a.media_name == b.media_name
+                };
+                validate_native_text(
+                    "detector schema",
+                    &spec.detector_schema,
+                    maximum_identifier_bytes,
+                )?;
+                validate_source_binding(&spec.spots, maximum_identifier_bytes)?;
+                if let Some(fit) = &spec.registration {
+                    validate_source_binding(fit, maximum_identifier_bytes)?;
+                    if same(fit, &view.source) || same(fit, &spec.spots) {
+                        return Err(ConfigError::Decode(
+                            "Focal-plane registration needs a separate source".into(),
+                        ));
+                    }
+                }
+                if view.overlay.is_some()
+                    || view.plane_name.is_some()
+                    || same(&view.source, &spec.spots)
+                    || rows == 0
+                    || columns == 0
+                    || predictions.len() > super::FocalPlane::MAX_SPOTS
+                    || (spec.kind == super::SpotKind::SatelliteOrders
+                        && !predictions.len().is_multiple_of(4))
+                    || predictions.iter().any(|&xy| !spec.contains(xy))
+                    || spec
+                        .aperture_px
+                        .is_some_and(|r| !(0.0 < r && r <= f64::from(rows.min(columns)) / 2.0))
+                {
+                    return Err(ConfigError::Decode(
+                        "Invalid focal-plane detector, spot source or aperture geometry".into(),
+                    ));
+                }
+            }
             if let Some(outline) = view
                 .egui
                 .as_ref()

@@ -24,6 +24,9 @@ python3 tools/browser-review/browser_state_review.py \
   --case management-receipts --output /tmp/gui-browser-check
 ```
 
+Use `--case focal-plane` to open the example SCC detector, enable fringe
+phase and check that advancing the order packet alone removes stale labels.
+
 CI also runs `rtc-deadline`, `sample-deadline` and `batch-disconnect`.
 The sample case uses a controlled clock to check stalled handshakes, read-only
 retries and idle subscriptions in both bridge profiles. Use `--help` for the full

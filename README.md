@@ -40,6 +40,10 @@ token if required. Use **Connection…** to switch sessions after connecting.
 
 ## Inspect satellite spots
 
+To compare measured spots with a live image, use [Detector layers](docs/gui-guide.md#focal-plane-detector-layers)
+on a configured desktop or browser view. The standalone monitor below also
+shows history and commissioning alerts.
+
 Choose **File → Satellite spots…** on the desktop or press **F8** in the
 terminal. Normal launch commands are unchanged. These read-only views follow
 the local satellite-spot observer in the adaptive-optics simulations repo.

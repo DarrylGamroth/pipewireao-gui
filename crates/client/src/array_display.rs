@@ -162,6 +162,7 @@ pub(crate) struct ArrayDisplay {
     linear_threshold: Option<f64>,
     power_exponent: f64,
     show_overview: bool,
+    pub(crate) spot_layers: crate::view_panel::SpotLayers,
     normalization: Option<Normalization>,
     black: f64,
     white: f64,
@@ -295,6 +296,7 @@ impl ArrayDisplay {
             linear_threshold: None,
             power_exponent: default_power_exponent(),
             show_overview: true,
+            spot_layers: Default::default(),
             normalization: None,
             black: 0.0,
             white: 1.0,
@@ -395,6 +397,7 @@ impl ArrayDisplay {
             linear_threshold: self.linear_threshold,
             power_exponent: self.power_exponent,
             show_overview: self.show_overview,
+            spot_layers: self.spot_layers,
             range: self.range,
             percentile: self.scale_percentile,
             levels: (self.levels_initialized && self.range != DisplayRange::Auto).then_some(
@@ -427,6 +430,7 @@ impl ArrayDisplay {
         self.levels_sample = None;
         self.power_exponent = valid_power_exponent(presentation.power_exponent);
         self.show_overview = presentation.show_overview;
+        self.spot_layers = presentation.spot_layers;
         self.linear_threshold = presentation
             .linear_threshold
             .filter(|value| value.is_finite() && *value > 0.0);
