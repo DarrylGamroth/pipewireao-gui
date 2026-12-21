@@ -51,7 +51,7 @@ pub struct Family {
     pub spots: [Order; 4],
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Source {
     kind: String,
     stage: Option<String>,
@@ -494,7 +494,10 @@ impl Monitor {
             Ok(frame) => {
                 self.error = None;
                 if let Some(prev) = &self.frame {
-                    if prev.time == frame.time {
+                    if prev.time == frame.time
+                        && prev.row.source == frame.row.source
+                        && prev.row.profile_sha256 == frame.row.profile_sha256
+                    {
                         return false;
                     }
                     if !prev.same_series(&frame) {
@@ -703,6 +706,28 @@ mod tests {
         assert!(read(&p).is_err());
         p["row"]["history"] = json!(vec![sample; 121]);
         assert!(read(&p).is_err());
+    }
+
+    #[test]
+    fn satellite_spots_distinguish_frames_with_the_same_timestamp() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut monitor = Monitor::new(file.path().into());
+        let mut packet = fixture();
+        fs::write(file.path(), packet.to_string()).unwrap();
+        assert!(monitor.accept(Frame::read(file.path())));
+        assert!(!monitor.accept(Frame::read(file.path())));
+        packet["row"]["source"]["sequence"] = json!(46);
+        fs::write(file.path(), packet.to_string()).unwrap();
+        assert!(monitor.accept(Frame::read(file.path())));
+        assert_eq!(monitor.history.len(), 2);
+        packet["row"]["profile_sha256"] = json!("b".repeat(64));
+        assert!(monitor.accept(Frame::read(file.path())));
+        assert_eq!(monitor.history.len(), 1);
+        assert!(!monitor.accept(Frame::read(file.path())));
+        packet["row"]["source"]["generation"] = json!(3);
+        fs::write(file.path(), packet.to_string()).unwrap();
+        assert!(monitor.accept(Frame::read(file.path())));
+        assert_eq!(monitor.history.len(), 1);
     }
 
     #[test]
