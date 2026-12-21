@@ -720,6 +720,11 @@ mod tests {
         fs::write(file.path(), packet.to_string()).unwrap();
         assert!(monitor.accept(Frame::read(file.path())));
         assert_eq!(monitor.history.len(), 2);
+        packet["row"]["profile_sha256"] = json!("b".repeat(64));
+        fs::write(file.path(), packet.to_string()).unwrap();
+        assert!(monitor.accept(Frame::read(file.path())));
+        assert_eq!(monitor.history.len(), 1);
+        assert!(!monitor.accept(Frame::read(file.path())));
         packet["row"]["source"]["generation"] = json!(3);
         fs::write(file.path(), packet.to_string()).unwrap();
         assert!(monitor.accept(Frame::read(file.path())));
