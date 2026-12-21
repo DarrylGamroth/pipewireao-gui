@@ -18,12 +18,13 @@ pub const STORAGE_KEY: &str = "pipewireao-gui-arranged-layouts";
 pub enum LayoutPanel {
     Tab(PanelTab),
     RequestHistory,
+    SatelliteSpots,
 }
 
 impl LayoutPanel {
     fn valid(&self) -> bool {
         match self {
-            Self::RequestHistory => true,
+            Self::RequestHistory | Self::SatelliteSpots => true,
             Self::Tab(tab) => match tab.route() {
                 PanelRoute::Removed => false,
                 PanelRoute::View(id, _) => !id.is_empty() && id.len() <= MAX_PANEL_ID_BYTES,
@@ -175,6 +176,8 @@ impl Layout {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WfsViewSettings {
+    #[serde(skip_serializing_if = "crate::view_panel::SpotLayers::is_default")]
+    pub spot_layers: crate::view_panel::SpotLayers,
     pub display: super::WfsDisplay,
     pub table: bool,
     pub compact: bool,
@@ -188,6 +191,7 @@ impl Default for WfsViewSettings {
         Self {
             display: Default::default(),
             table: false,
+            spot_layers: Default::default(),
             compact: false,
             detector: Default::default(),
             zoom: 1,

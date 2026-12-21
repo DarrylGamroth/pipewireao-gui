@@ -298,6 +298,7 @@ fn panel_title(panel: &LayoutPanel, choices: &[(PanelTab, String)]) -> String {
             .find(|(known, _)| known == tab)
             .map(|(_, title)| title.clone())
             .unwrap_or_else(|| "Unavailable panel".into()),
+        LayoutPanel::SatelliteSpots => "Satellite spots".into(),
         LayoutPanel::RequestHistory => "Request history".into(),
     }
 }

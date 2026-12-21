@@ -565,6 +565,17 @@ impl Panel for NdArrayPanel {
             content,
             context.panel_id,
             |area, ui| match area {
+                _ if self.focal_plane.as_ref().is_some_and(|o| o.analysis) => {
+                    if let Some(overlay) = &self.focal_plane {
+                        match area {
+                            PanelArea::Display => overlay.show_table(ui, snapshot, native_frame),
+                            PanelArea::Settings => {
+                                ui.label(&self.binding.node_name);
+                                ui.weak("Coordinates and RMS widths in detector pixels");
+                            }
+                        }
+                    }
+                }
                 PanelArea::Display => {
                     self.last_displayed_sample = None;
                     let preview_frame = self

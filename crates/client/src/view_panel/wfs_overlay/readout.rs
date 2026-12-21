@@ -412,7 +412,7 @@ impl<'a> WfsDetector<'a> {
             &ObservationId::new(id, ViewBinding::Source),
             ObservationKind::NdArray,
         )?;
-        let f = snapshot.ndarray_frame(source)?;
+        let f = snapshot.ndarray_frame_for_binding(source, binding)?;
         (snapshot.connection_status == crate::client::ConnectionStatus::Connected
             && obs.source == source
             && obs.state == crate::client::ObservationState::Established
@@ -424,6 +424,10 @@ impl<'a> WfsDetector<'a> {
             && !f.header.is_some_and(|h| h.corrupted)
             && f.validate().is_ok())
         .then_some(Self(f, None))
+    }
+
+    pub fn frame(self) -> &'a NdArrayFrameSnapshot {
+        self.0
     }
 
     pub fn integer_pixels(self) -> bool {
@@ -439,6 +443,21 @@ impl<'a> WfsDetector<'a> {
         id: &str,
         binding: Option<&SourceBinding>,
     ) -> ClientIntent {
+        if let Some(spec) = binding
+            && let Some(source) = snapshot
+                .resolve_ndarray_source(spec)
+                .and_then(|n| n.identity)
+        {
+            let selection = crate::client::NdArraySelection::from_binding(spec);
+            if !selection.is_raw() {
+                return ClientIntent::RequestSelectedObservation {
+                    observation: ObservationId::new(id, ViewBinding::Source),
+                    source,
+                    selection,
+                    port: None,
+                };
+            }
+        }
         WfsReadout::observation(snapshot, id, ViewBinding::Source, binding)
     }
     pub fn saturation_warning(

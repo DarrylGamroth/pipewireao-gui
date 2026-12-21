@@ -1264,3 +1264,129 @@ fn detector_range_uses_pipewire_metadata_even_before_the_first_sample() {
     assert_eq!(wfs.sensors[0].detector.colors.range(), DisplayRange::Hold);
     assert_eq!(wfs.sensors[0].detector.colors.levels(), None);
 }
+
+#[test]
+fn focal_plane_panels_share_only_matching_samples_and_restore_layers() {
+    use pipewireao_gui::{client::SampleAcquisition, operator_view::OpticalClassification};
+    let doc = parse_and_validate(
+        include_str!("../../../../config/focal-plane.example.yaml"),
+        crate::VIEW_LIMITS,
+    )
+    .unwrap();
+    let mut wfs = Wfs::default();
+    wfs.configure(Some(&doc));
+    assert_eq!(wfs.sensors.len(), 4);
+    let (mut model, [camera, orders, grid]) = model_with_sources([
+        ("scc-camera", "pixels"),
+        ("scc-orders", "orders"),
+        ("scc-grid", "grid"),
+    ]);
+    assert_eq!(observe(&mut wfs, &mut model, true).len(), 3);
+    for intent in wfs.observe(model.snapshot(), vec![0, 2]) {
+        for request in model.reduce_intent(intent) {
+            model.adapter_submission_succeeded(&request);
+        }
+    }
+    let mut pixels = frame(
+        camera,
+        "example/scc/1",
+        vec![64, 96],
+        NdArrayElementType::F32Le,
+        vec![0; 64 * 96 * 4],
+    );
+    pixels.optical_classification = Some(OpticalClassification::Unfringed);
+    let values = |id, schema, values: Vec<f64>| {
+        frame(
+            id,
+            schema,
+            vec![values.len() as u32],
+            NdArrayElementType::F64Le,
+            values.into_iter().flat_map(f64::to_le_bytes).collect(),
+        )
+    };
+    let mut spots = vec![];
+    for (i, [x, y]) in [[68.5, 32.5], [48.5, 52.5], [28.5, 32.5], [48.5, 12.5]]
+        .into_iter()
+        .enumerate()
+    {
+        spots.extend([
+            if i == 3 { 2. } else { 0. },
+            x,
+            y,
+            42.,
+            0.,
+            2.,
+            1.,
+            0.,
+            0.,
+            -0.5,
+        ]);
+    }
+    for mut sample in [
+        pixels,
+        values(orders, "pipewireao/satellite-orders-f64/1", spots),
+        values(
+            grid,
+            "pipewireao/satellite-grid-f64/1",
+            vec![0., 48.5, 32.5, 2., 0., 0., 0., 0., 0.],
+        ),
+    ] {
+        sample.acquisition = Some(SampleAcquisition {
+            domain: [3; 16],
+            generation: 1,
+            sequence: 9,
+        });
+        if sample.source == camera {
+            model.reduce_event(AdapterEvent::SelectedSample {
+                generation: camera.connection_generation,
+                selection: pipewireao_gui::client::NdArraySelection::from_binding(
+                    &wfs.sensors[0].source,
+                ),
+                frame: sample,
+            });
+            continue;
+        }
+        model.reduce_event(AdapterEvent::Sample {
+            generation: camera.connection_generation,
+            sample: SampleSnapshot::NdArray(sample),
+        });
+    }
+    wfs.toggle_settings();
+    for key in [KeyCode::Char('/')]
+        .into_iter()
+        .chain("Photometric apertures".chars().map(KeyCode::Char))
+        .chain([KeyCode::Enter, KeyCode::Enter])
+    {
+        wfs.settings_key(key);
+    }
+    assert!(wfs.take_settings_change());
+    let saved = wfs.saved_views();
+    wfs.configure(Some(&doc));
+    wfs.restore_views(&saved);
+    assert!(*wfs.sensors[0].layers.value(Layer::Apertures));
+    observe(&mut wfs, &mut model, true);
+    let screen = render(&mut wfs, model.snapshot());
+    for symbol in ['1', '2', '3', 'X', '+', '·'] {
+        assert!(screen.contains(symbol), "missing {symbol}");
+    }
+    assert!(!screen.contains("4.200e1"));
+    wfs.zoom(KeyCode::Char('='));
+    assert!(render(&mut wfs, model.snapshot()).contains('+'));
+    wfs.select_sensor(2);
+    assert_eq!(wfs.observe(model.snapshot(), vec![0, 2]).len(), 6);
+    let table = render(&mut wfs, model.snapshot());
+    for text in ["Phase (rad)", "4.200e1", "-1.571", "Saturated", "Center 1"] {
+        assert!(table.contains(text), "missing {text}: {table}");
+    }
+    wfs.navigate_rows(KeyCode::End);
+    assert!(render_size(&mut wfs, model.snapshot(), 38, 18).contains("Saturated"));
+    let mut stale = model.snapshot().ndarray_frame(orders).unwrap().clone();
+    stale.acquisition = None;
+    stale.sample_revision += 1;
+    model.reduce_event(AdapterEvent::Sample {
+        generation: orders.connection_generation,
+        sample: SampleSnapshot::NdArray(stale),
+    });
+    assert!(render(&mut wfs, model.snapshot()).contains("No spot measurements"));
+    assert_eq!(wfs.observe(model.snapshot(), vec![]).len(), 6);
+}

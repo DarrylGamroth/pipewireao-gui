@@ -119,6 +119,24 @@ impl OperatorViewDocument {
         &self.view
     }
 
+    /// Append independently addressable analysis panels after the authored views.
+    pub fn focal_analyses(&self) -> impl Iterator<Item = NdArrayView> + '_ {
+        self.views().iter().filter_map(|view| {
+            let OperatorViewSpec::NdArray(detector) = view else {
+                return None;
+            };
+            detector.egui.as_ref()?.focal_plane.as_ref()?;
+            let mut analysis = detector.clone();
+            analysis.id = format!("analysis:{}", detector.id);
+            while self.views().iter().any(|v| v.id() == analysis.id) {
+                analysis.id.push(':');
+            }
+            analysis.title = format!("{} analysis", detector.title);
+            analysis.egui.as_mut()?.open_on_start = false;
+            Some(analysis)
+        })
+    }
+
     /// GUI navigation groups in declaration order; independent of RTC identity.
     pub fn groups(&self) -> &[GroupSpec] {
         &self.group

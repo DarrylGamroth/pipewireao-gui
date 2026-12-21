@@ -35,9 +35,6 @@ fn areas(area: Rect, app: &App) -> [Rect; 4] {
 }
 
 pub fn displayed_panels(area: Rect, app: &App) -> Vec<Panel> {
-    if app.satellite_spots.is_some() {
-        return Vec::new();
-    }
     let browser = app.workspace.regions(areas(area, app)[2])[1];
     let [content, _] = data_regions(browser, app);
     let panels = layout_panels(app);
@@ -129,10 +126,6 @@ fn footer_rows(app: &App) -> u16 {
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
     let mut mouse = MouseTargets::default();
-    if let Some(view) = &mut app.satellite_spots {
-        view.draw(frame);
-        return mouse;
-    }
     app.workspace.resize(frame.area().width);
     if app.connection_open {
         draw_connection(frame, app, &mut mouse);
@@ -365,6 +358,14 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
             focused: Some(panel) == focused && !app.workspace.focused && !app.settings_focused(),
         };
         match panel {
+            Panel::SatelliteSpots => {
+                let block = style.block("Satellite spots");
+                let inner = block.inner(cell);
+                frame.render_widget(block, cell);
+                app.satellite_spots
+                    .get_or_insert_with(Default::default)
+                    .draw(frame, inner);
+            }
             Panel::Simulator(index) => draw_simulator(frame, cell, app, index, mouse, style),
             Panel::Session => draw_sessions(
                 frame,
@@ -624,6 +625,13 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("s", "Status"),
             ("d", "Disconnect"),
             ("q", "Quit"),
+        ],
+        (_, Page::SatelliteSpots) => &[
+            ("←/→", "History"),
+            ("Space", "Pause"),
+            ("o", "Open"),
+            ("v", "Cutouts"),
+            ("Esc", "Close"),
         ],
         (_, Page::EventLog) => &[
             ("↑↓", "Scroll"),

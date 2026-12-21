@@ -63,8 +63,14 @@ pipewireao-bridge --no-auth --listen 127.0.0.1:8080 --assets browser/dist \
   --remote "$(cat "$out/remote")" --view-config "$out/views.yaml"
 ```
 
-Choose **Connect… → Connect**, then **Images → SPIDERS SCC** or
-**Six-spot detector**. Check [Detector layers](../docs/gui-guide.md#focal-plane-detector-layers).
+In the browser choose **Connect… → Connect**. For the terminal use
+
+```sh
+pipewireao-tui --pipewire-remote "$(cat "$out/remote")" --view-config "$out/views.yaml"
+```
+
+Choose **Images → SPIDERS SCC** or **Six-spot detector** and the matching
+analysis panel. Check [Detector layers](../docs/gui-guide.md#focal-plane-detector-layers).
 The RTC indicator stays disconnected. The terminal's **F8** monitor reads
 the SCC snapshot under `$XDG_RUNTIME_DIR/pipewireao-satellite-spots`.
 Run one writer per snapshot directory. Stop the bridge and observer with

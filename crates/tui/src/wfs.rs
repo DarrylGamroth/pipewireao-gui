@@ -32,6 +32,7 @@ use crate::{
     settings::{Action, Row as Setting, Section, Settings},
     view::{MapScale, PanelStyle},
 };
+use pipewireao_gui::view_panel::focal_plane::{Layer, Overlay, SpotLayers};
 mod detector;
 mod map;
 use detector::{ColourScale, Detector};
@@ -44,6 +45,9 @@ struct Sensor {
     shwfs: bool,
     health: pipewireao_gui::view_panel::SourceHealth,
     image: bool,
+    focal: Option<Overlay>,
+    layers: SpotLayers,
+    spot_count: usize,
     center: [f64; 2],
     title: String,
     source: SourceBinding,
@@ -58,6 +62,7 @@ struct Sensor {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Field {
+    Layer(Layer),
     Display,
     View,
     Scale,
@@ -106,28 +111,47 @@ impl Wfs {
         self.catalog = document.map(|d| d.colormaps().clone()).unwrap_or_default();
         self.sensors = document
             .map(|document| {
+                let analysis = document
+                    .focal_analyses()
+                    .map(OperatorViewSpec::NdArray)
+                    .collect::<Vec<_>>();
                 document
                     .views()
                     .iter()
-                    .filter_map(|view| {
+                    .map(|view| (view, false))
+                    .chain(analysis.iter().map(|view| (view, true)))
+                    .filter_map(|(view, table)| {
+                        let focal = match view {
+                            OperatorViewSpec::NdArray(spec) => spec
+                                .egui
+                                .as_ref()
+                                .and_then(|e| e.focal_plane.as_deref())
+                                .map(|spec| {
+                                    let mut overlay = Overlay::new(spec.clone());
+                                    overlay.analysis = table;
+                                    overlay
+                                }),
+                            _ => None,
+                        };
                         let overlay = document
                             .overlays()
                             .iter()
                             .find(|overlay| Some(overlay.id()) == view.overlay());
-                        let image = match view {
-                            OperatorViewSpec::NdArray(s) => {
-                                s.overlay.is_none()
-                                    && s.plane_name.is_none()
-                                    && s.expected_schema.is_none()
-                                    && s.ratatui.is_none()
-                                    && s.source.trigger_state.is_none()
-                                    && s.source.optical_classification.is_none()
-                                    && s.egui
-                                        .as_ref()
-                                        .is_none_or(|p| p.metadata_indicator.is_none())
-                            }
-                            _ => false,
-                        };
+                        let image = focal.is_some()
+                            || match view {
+                                OperatorViewSpec::NdArray(s) => {
+                                    s.overlay.is_none()
+                                        && s.plane_name.is_none()
+                                        && s.expected_schema.is_none()
+                                        && s.ratatui.is_none()
+                                        && s.source.trigger_state.is_none()
+                                        && s.source.optical_classification.is_none()
+                                        && s.egui
+                                            .as_ref()
+                                            .is_none_or(|p| p.metadata_indicator.is_none())
+                                }
+                                _ => false,
+                            };
                         let products = wfs_products(overlay);
                         if !image
                             && products.is_none()
@@ -160,6 +184,9 @@ impl Wfs {
                             source: source.clone(),
                             kind,
                             image,
+                            focal,
+                            layers: Default::default(),
+                            spot_count: 0,
                             health: Default::default(),
                             center: [0.5; 2],
                             readout: overlay.and_then(WfsReadout::new).map(Rc::new),
@@ -213,6 +240,7 @@ impl Wfs {
                 .or_default()
                 .push(WfsViewSettings {
                     display: s.display,
+                    spot_layers: s.layers,
                     table: s.show_table,
                     compact: matches!(s.scale, MapScale::Compact),
                     detector: s.detector.colors.settings.clone(),
@@ -245,6 +273,7 @@ impl Wfs {
                     self.sensors.len() - 1
                 };
                 let s = &mut self.sensors[index];
+                s.layers = view.spot_layers;
                 s.detector.colors.restore(&view.detector, &self.catalog);
                 s.detector.zoom = view.zoom.clamp(1, s.zoom_limit());
                 s.flux.restore(&view.flux, &self.catalog);
@@ -383,7 +412,9 @@ impl Wfs {
     }
 
     pub fn showing_detector(&self) -> bool {
-        self.sensors.get(self.selected).is_some_and(|s| s.image)
+        self.sensors
+            .get(self.selected)
+            .is_some_and(|s| s.image && !s.analysis())
             || self.showing_map() && self.sensors[self.selected].display == WfsDisplay::Detector
     }
 
@@ -475,6 +506,11 @@ impl Wfs {
                     self.changed = true;
                 }
                 Some(Action::Activate(row)) => match row.field {
+                    Field::Layer(layer) => {
+                        let value = self.sensors[self.selected].layers.value(layer);
+                        *value = !*value;
+                        self.changed = true;
+                    }
                     Field::Display => {
                         let current = self.sensors[self.selected].display;
                         settings.begin_choices(
@@ -601,7 +637,27 @@ impl Wfs {
             return Vec::new();
         };
         if sensor.image {
-            let mut sections = sensor.colors().sections().into_iter().collect::<Vec<_>>();
+            let mut sections = Vec::new();
+            if !sensor.analysis() {
+                if let Some(focal) = &sensor.focal {
+                    let mut layers = sensor.layers;
+                    sections.push(Section::new(
+                        "Layers",
+                        "Layers",
+                        focal
+                            .layers()
+                            .map(|layer| {
+                                Setting::toggle(
+                                    Field::Layer(layer),
+                                    layer.label(),
+                                    *layers.value(layer),
+                                )
+                            })
+                            .collect(),
+                    ));
+                }
+                sections.extend(sensor.colors().sections());
+            }
             sections.push(Section::new(
                 "Source",
                 "Source",
@@ -741,6 +797,9 @@ impl Wfs {
 
     pub fn select_row(&mut self, index: usize) {
         if let Some(sensor) = self.sensors.get_mut(self.selected) {
+            if sensor.analysis() && index < sensor.spot_count {
+                sensor.rows.select(Some(index));
+            }
             if let Some(readout) = &sensor.readout {
                 readout.select(index);
             }
@@ -756,8 +815,14 @@ impl Wfs {
 
     pub fn navigate_rows(&mut self, key: KeyCode) {
         if let Some(sensor) = self.sensors.get(self.selected)
-            && let Some(readout) = &sensor.readout
-            && let Some(row) = list_row(sensor.selected(), readout.origins().len(), key)
+            && let Some(row) = list_row(
+                sensor.selected(),
+                sensor
+                    .readout
+                    .as_ref()
+                    .map_or(sensor.spot_count, |r| r.origins().len()),
+                key,
+            )
         {
             self.select_row(row);
         }
@@ -794,6 +859,12 @@ impl Wfs {
                 .resolve_ndarray_source(&sensor.source)
                 .and_then(|node| snapshot.detector_max_adu(node.identity?));
             sensor.detector.update_limit(maximum);
+            if let Some(focal) = &mut sensor.focal {
+                let source = snapshot
+                    .resolve_ndarray_source(&sensor.source)
+                    .and_then(|n| n.identity);
+                focal.update(snapshot, source);
+            }
             if !visible.contains(&index)
                 || sensor.display != WfsDisplay::Detector
                 || sensor.show_table
@@ -854,6 +925,9 @@ impl Wfs {
                 if let Some(readout) = &sensor.readout {
                     intents.extend(readout.hide(&sensor.id));
                 } else if sensor.image {
+                    if let Some(focal) = &sensor.focal {
+                        focal.request(&sensor.id, &mut intents, false);
+                    }
                     intents.push(pipewireao_gui::view_panel::WfsDetector::image_intent(
                         snapshot, &sensor.id, None,
                     ));
@@ -865,6 +939,9 @@ impl Wfs {
             if let Some(readout) = &sensor.readout {
                 intents.extend(readout.observe(snapshot, &sensor.id));
             } else if sensor.image {
+                if let Some(focal) = &sensor.focal {
+                    focal.request(&sensor.id, &mut intents, true);
+                }
                 intents.push(pipewireao_gui::view_panel::WfsDetector::image_intent(
                     snapshot,
                     &sensor.id,
@@ -907,8 +984,26 @@ impl Wfs {
         {
             let area = block.inner(content);
             frame.render_widget(block, content);
+            if let Some(focal) = &sensor.focal
+                && focal.analysis
+            {
+                match focal.table(snapshot, Some(pixels.frame())) {
+                    Ok(data) => {
+                        sensor.draw_spots(frame, area, data, mouse);
+                    }
+                    Err(message) => {
+                        sensor.spot_count = 0;
+                        frame.render_widget(Paragraph::new(message), area);
+                    }
+                }
+                return;
+            }
             let raster = sensor.detector.prepare(pixels, &sensor.id);
-            let map = map::scalar(frame, area, raster, sensor.center);
+            let map = map::scalar(frame, area, raster, sensor.center, |draw| {
+                if let Some(focal) = &sensor.focal {
+                    focal.markers(snapshot, pixels.frame(), sensor.layers, draw);
+                }
+            });
             mouse.wfs_maps.push((map, Some(sensor.detector.zoom)));
             return;
         }
@@ -1089,6 +1184,100 @@ impl Wfs {
 }
 
 impl Sensor {
+    fn draw_spots(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        data: pipewireao_gui::view_panel::focal_plane::SpotTable,
+        mouse: &mut MouseTargets,
+    ) {
+        self.spot_count = data.rows.len();
+        let selected = self
+            .rows
+            .selected()
+            .unwrap_or(0)
+            .min(self.spot_count.saturating_sub(1));
+        self.rows.select(Some(selected));
+        let [summary, table] = Layout::vertical([
+            Constraint::Length(u16::from(!data.summary.is_empty())),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        frame.render_widget(Line::raw(data.summary).dim(), summary);
+        let widths = |headers: &[&str]| {
+            headers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    data.rows
+                        .iter()
+                        .map(|row| row[i].chars().count())
+                        .max()
+                        .unwrap_or_default()
+                        .max(h.len()) as u16
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut headers = data.headers;
+        let mut sizes = widths(&headers);
+        let fits =
+            |sizes: &[u16]| sizes.iter().sum::<u16>() + sizes.len() as u16 - 1 <= table.width;
+        if !fits(&sizes) {
+            for title in &mut headers {
+                *title = match *title {
+                    "Spot" => "#",
+                    "X (px)" => "X",
+                    "Y (px)" => "Y",
+                    "Major (px)" => "Major",
+                    "Minor (px)" => "Minor",
+                    "Amplitude" => "Amp",
+                    "Phase (rad)" => "φ rad",
+                    "Quality" => "State",
+                    other => other,
+                };
+            }
+            sizes = widths(&headers);
+        }
+        if !fits(&sizes) {
+            // Keep every value readable even when only one row fits horizontally.
+            let cells = &data.rows[selected];
+            let rows = headers
+                .into_iter()
+                .zip(cells)
+                .map(|(key, value)| Row::new([key, value.as_str()]));
+            frame.render_widget(
+                Table::new(rows, [Constraint::Length(9), Constraint::Fill(1)]),
+                table,
+            );
+            return;
+        }
+        frame.render_stateful_widget(
+            Table::new(
+                data.rows.into_iter().map(Row::new),
+                sizes.into_iter().map(Constraint::Length),
+            )
+            .header(Row::new(headers).bold())
+            .row_highlight_style(Style::new().reversed()),
+            table,
+            &mut self.rows,
+        );
+        mouse.list(
+            Rect::new(
+                table.x,
+                table.y.saturating_add(1),
+                table.width,
+                table.height.saturating_sub(1),
+            ),
+            MouseList::WfsRows,
+            self.rows.offset(),
+            self.spot_count,
+        );
+    }
+
+    fn analysis(&self) -> bool {
+        self.focal.as_ref().is_some_and(|o| o.analysis)
+    }
+
     fn zoom_limit(&self) -> u32 {
         if self.image {
             return 64;
@@ -1134,12 +1323,18 @@ impl Sensor {
     }
 
     fn selected(&self) -> usize {
+        if self.analysis() {
+            return self.rows.selected().unwrap_or_default();
+        }
         self.readout
             .as_ref()
             .map_or(0, |readout| readout.selected())
     }
 
     fn sync_row(&mut self) {
+        if self.analysis() {
+            return;
+        }
         self.rows
             .select(self.readout.as_ref().map(|readout| readout.selected()));
     }

@@ -113,6 +113,7 @@ pub enum Page {
     Wfs,
     Graph,
     EventLog,
+    SatelliteSpots,
     RequestHistory,
     Empty,
 }
@@ -471,6 +472,24 @@ impl App {
         self.status = error;
     }
 
+    pub fn observe_remote(&mut self, remote: String) -> Result<(), String> {
+        if self.binding.is_some()
+            || self.target.is_some()
+            || self.selected.is_some()
+            || remote.trim().is_empty()
+        {
+            return Err(
+                "An explicit observation remote requires a standalone view configuration".into(),
+            );
+        }
+        self.observation = Some(NativeAdapter::start(Arc::new(|| {}), remote.clone())?);
+        self.observed_remote = Some(remote);
+        if self.wfs.has_sensors() && self.workspace.arrangement.current.is_none() {
+            self.show_page(Page::Wfs);
+        }
+        Ok(())
+    }
+
     pub fn refresh(&mut self) {
         if self.discovery.is_none() {
             match RtcDiscovery::start() {
@@ -775,6 +794,12 @@ impl App {
                     }
                 }
                 charts = self.measurements.observed_plots(charts);
+            } else if self.selected.is_none() && self.binding.is_none() {
+                // Explicit standalone remote. No RTC verification or controls.
+                wfs.extend(panels.iter().filter_map(|p| match p {
+                    Panel::Wfs(i) => Some(*i),
+                    _ => None,
+                }));
             }
             changed |= poll_sources(
                 adapter,
@@ -1683,12 +1708,6 @@ impl App {
         if event.kind == KeyEventKind::Release {
             return false;
         }
-        if let Some(view) = &mut self.satellite_spots {
-            if event.kind == KeyEventKind::Press && view.key(event.code) {
-                self.satellite_spots = None;
-            }
-            return false;
-        }
         if !(event.modifiers - KeyModifiers::SHIFT).is_empty() {
             if !matches!(event.code, KeyCode::Enter | KeyCode::Char('u')) {
                 self.cancel_release_confirmation();
@@ -1727,15 +1746,6 @@ impl App {
                     }
                 }
             }
-            return false;
-        }
-        if key == KeyCode::F(8)
-            && plain_press
-            && self.edit.is_none()
-            && self.shortcut_help.is_none()
-        {
-            self.cancel_release_confirmation();
-            self.satellite_spots = Some(crate::satellite_spots::View::default());
             return false;
         }
         if key == KeyCode::F(1) && plain_press {
@@ -1819,6 +1829,30 @@ impl App {
         }
         if self.workspace.arrangement.editing() {
             crate::arrange::key(self, key);
+            return false;
+        }
+        if self.page == Page::SatelliteSpots
+            && !self.workspace.focused
+            && let Some(view) = &mut self.satellite_spots
+            && view.handles(event.code)
+        {
+            if event.kind == KeyEventKind::Press && view.key(event.code) {
+                crate::workspace::apply(
+                    self,
+                    pipewireao_gui::workspace_navigation::Action::SetVisibility(
+                        Panel::SatelliteSpots,
+                        false,
+                    ),
+                );
+            }
+            return false;
+        }
+        if key == KeyCode::F(8) && plain_press && self.edit.is_none() {
+            self.cancel_release_confirmation();
+            crate::workspace::apply(
+                self,
+                pipewireao_gui::workspace_navigation::Action::Reveal(Panel::SatelliteSpots),
+            );
             return false;
         }
         if let Some(selection) = self.release_confirmation.take() {

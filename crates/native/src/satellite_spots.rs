@@ -588,6 +588,16 @@ impl Family {
     }
 }
 
+/// Shared desktop and terminal columns for the standalone snapshot.
+pub const ORDER_HEADERS: [&str; 6] = [
+    "#",
+    "Signal",
+    "RMS axes (px)",
+    "Fringe",
+    "φ (rad)",
+    "Quality",
+];
+
 impl Order {
     pub fn cells(&self, difference: bool) -> [String; 5] {
         let quality = if self.status != "ok" {

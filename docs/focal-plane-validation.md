@@ -62,3 +62,27 @@ It publishes six copy queues on a private PipeWire core.
 The diagnostic SCC window covers 384 × 384 pixels. This run did not
 exercise the cropped 221 × 221 controller camera, a managed RTC, physical
 hardware or real-time operation.
+
+## Shared analysis panels on rtc
+
+Work began from clean GUI main `9798fa6` in the existing
+`~/workspaces/codex/pipewire/pipewireao-gui` checkout on
+`codex/spot-panels`. The regression test initially found two panels
+where two detectors and two tables were expected. It passed after the
+client added independent analysis panels. The shared model now supplies
+acquisition matching, detector marks, layer choices, table rows and units.
+
+- Formatting, native workspace tests, Clippy, the shared WASM check and
+  both browser builds passed. The native coverage run passed the private
+  lifecycle and module unload checks. It covered 94,464 of 102,345 lines
+  (92.30%) and 604 of 653 executable changed Rust lines (92.50%). LLVM
+  reported one function with mismatched data. The fixture again logged
+  busy ports at teardown. The vendored toolkit emitted five warnings.
+- The Chromium fixture advanced only the order packet and verified the
+  table dropped the unmatched phase. The production browser and terminal
+  connected to the same running SPIDERS diagnostic observer. Both showed
+  eight SCC measurements with phase and six unchopped measurements without
+  phase. The terminal showed the standalone F8 panel beside the six-spot
+  table and returned to that table on Esc.
+- The desktop shares the tested browser renderer. No interactive desktop
+  session, hardware run or timing qualification was performed.

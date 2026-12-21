@@ -3526,3 +3526,21 @@ fn satellite_spots_returns_to_workspace() {
     assert!(!app.key(KeyCode::Esc));
     assert!(app.satellite_spots.is_none());
 }
+
+#[test]
+fn standalone_panel_tiles_and_respects_session_authority() {
+    let (mut app, _) = app();
+    assert!(app.observe_remote("unused".into()).is_err());
+    assert!(!app.key(KeyCode::F(8)));
+    let panels = crate::workspace::layout_panels(&app);
+    assert!(panels.contains(&Panel::SatelliteSpots));
+    assert!(panels.contains(&Panel::Session));
+    assert!(
+        crate::workspace::layout_catalog(&app)
+            .iter()
+            .any(|(_, p, _)| *p == Panel::SatelliteSpots)
+    );
+    app.key(KeyCode::Char('v'));
+    app.key(KeyCode::F(8));
+    assert!(!crate::workspace::layout_panels(&app).contains(&Panel::SatelliteSpots));
+}

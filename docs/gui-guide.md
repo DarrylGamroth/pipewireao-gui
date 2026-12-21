@@ -686,17 +686,24 @@ separately for each view.
 
 ### Focal-plane Detector layers
 
-Select the configured detector in the desktop or browser and open
-**Settings → Layers**. Purple crosses mark predicted locations. Numbered
-circles mark measured centroids. **Validity** marks rejected spots with
+Select the detector under **Images** and open **Settings → Layers**.
+In the terminal, press **s** and expand **Layers**. Purple crosses mark
+predicted locations. Numbers mark measured centroids. **Validity** marks rejected spots with
 red crosses at their predicted locations when predictions are available.
 Use **Stellar center** for the fitted position and **Photometric apertures**
 for the configured radius around each measured centroid.
 
-Enable **Spot flux** for signed flux or **RMS widths** for the major and
-minor widths in pixels. SCC orders also offer **Fringe amplitude** and
-**Fringe phase** in radians. Zero amplitude has no phase. Each view saves
-its own layer selections.
+Open the matching **analysis** panel under **Images** to see the fitted
+centers and a row for each spot. The spot numbers correspond to the image.
+The table shows detector coordinates, signed flux, major and minor RMS
+widths in pixels and quality. SCC orders also include fringe amplitude
+and phase in radians. Zero amplitude has no phase. A dash marks missing
+values. Arrange the two panels side by side or keep either open on its own.
+
+In the terminal use **←** and **→** to switch detectors and tables.
+Use **↑** and **↓** to select a row. Narrow tiles show one spot at a time.
+**z** maximizes the focused panel. The terminal uses a dot for spot numbers
+above nine when there is only one character per marker.
 
 To configure a camera, copy the relevant `kind: ndarray` view from the
 [focal-plane example](../config/focal-plane.example.yaml). Replace the
@@ -720,9 +727,11 @@ For paired SCC data, select the exposure carrying the result's identity.
 If measurements lag, the detector image and configured predictions remain
 visible. The GUI drops unmatched measurements and never waits for analysis.
 
-**F8** opens the separate terminal monitor. **Esc** returns to the previous
-view. The standalone monitor reads the observer's files independently.
-Opening either view does not start an observer.
+**F8** opens **Local files → Satellite spots** as a terminal workspace panel.
+Use **v** for cutouts and the center trail, **Space** to pause, **←** and **→**
+for history and **o** to open a snapshot. **Esc** closes the focused panel.
+This standalone monitor reads the observer's files independently. Opening
+a panel does not start an observer.
 
 ### Image and flux ranges
 

@@ -115,14 +115,7 @@ impl View {
                             ui.monospace(family.scale());
                             cutouts(ui, frame, texture, family, COLORS[i]);
                             egui::Grid::new(name).striped(true).show(ui, |ui| {
-                                for title in [
-                                    "#",
-                                    "Signal",
-                                    "RMS axes (px)",
-                                    "Fringe",
-                                    "φ (rad)",
-                                    "Quality",
-                                ] {
+                                for title in pipewireao_gui_native::satellite_spots::ORDER_HEADERS {
                                     ui.strong(title);
                                 }
                                 ui.end_row();
