@@ -39,7 +39,7 @@ instrument calibration and real-time performance remain unverified.
 
 ## Simulated observer on rtc
 
-The [observer fixture](../scripts/README.md#spiders-and-six-spot-detector)
+The [observer fixture](../scripts/README.md#spiders-and-focal-plane-detector)
 started from the clean GUI checkout at `23af28d` on
 `codex/simulated-focal-observer`. It uses the simulations tools at
 `54159d7`, included in `b3c430d`, with Julia 1.13.5. The fixture exercises
@@ -82,7 +82,7 @@ acquisition matching, detector marks, layer choices, table rows and units.
   table dropped the unmatched phase. The production browser and terminal
   connected to the same running SPIDERS diagnostic observer. Both showed
   eight SCC measurements with phase and six unchopped measurements without
-  phase. The terminal showed the standalone F8 panel beside the six-spot
+  phase. The terminal showed the standalone F8 panel beside the focal-plane
   table and returned to that table on Esc.
 - The desktop shares the tested browser renderer. No interactive desktop
   session, hardware run or timing qualification was performed.

@@ -28,7 +28,7 @@ the last resolution, refresh the local manifest from the repository root.
 julia --startup-file=no --project=scripts -e 'using Pkg; Pkg.resolve()'
 ```
 
-## SPIDERS and six-spot Detector
+## SPIDERS and focal-plane detector
 
 Use the simulations repository's satellite environment for this fixture.
 The SPIDERS diagnostic camera covers 384 × 384 pixels so the four apodizer
@@ -69,7 +69,7 @@ In the browser choose **Connect… → Connect**. For the terminal use
 pipewireao-tui --pipewire-remote "$(cat "$out/remote")" --view-config "$out/views.yaml"
 ```
 
-Choose **Images → SPIDERS SCC** or **Six-spot detector** and the matching
+Choose **Images → SPIDERS SCC** or **Focal-plane detector** and the matching
 analysis panel. Check [Detector layers](../docs/gui-guide.md#focal-plane-detector-layers).
 The RTC indicator stays disconnected. The terminal's **F8** monitor reads
 the SCC snapshot under `$XDG_RUNTIME_DIR/pipewireao-satellite-spots`.
