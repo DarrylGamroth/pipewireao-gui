@@ -36,3 +36,29 @@ exposure only. An archive comparison alone cannot establish order identity.
 
 The browser used synthetic measurements. Live camera registration,
 instrument calibration and real-time performance remain unverified.
+
+## Simulated observer on rtc
+
+The [observer fixture](../scripts/README.md#spiders-and-six-spot-detector)
+started from the clean GUI checkout at `23af28d` on
+`codex/simulated-focal-observer`. It uses the simulations tools at
+`54159d7`, included in `b3c430d`, with Julia 1.13.5. The fixture exercises
+the Julia analysis graphs and simulated optics in a standalone process.
+It publishes six copy queues on a private PipeWire core.
+
+- The three-update `--check` run passed both SCC grids, all eight orders
+  and fringes, six apertures and the registration fit. Its generated view
+  configuration matched the continuous run byte for byte.
+- Chromium connected to the production bridge and displayed 8/8 and 6/6
+  valid spots. The instrumented browser on loopback also showed changing
+  SCC phases and six signed flux labels. Unmatched exposures briefly
+  suppressed labels while the streams advanced independently.
+- F8 in the terminal showed valid apodizer and DM fits. Esc returned to
+  the workspace. The standalone snapshot contains the SCC image only.
+- The private daemon logged missing formats at startup and occasional
+  duplicate dequeued buffers. Both views connected and the acquisition
+  sequence continued advancing. The cause of these warnings is unresolved.
+
+The diagnostic SCC window covers 384 × 384 pixels. This run did not
+exercise the cropped 221 × 221 controller camera, a managed RTC, physical
+hardware or real-time operation.

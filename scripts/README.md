@@ -28,6 +28,48 @@ the last resolution, refresh the local manifest from the repository root.
 julia --startup-file=no --project=scripts -e 'using Pkg; Pkg.resolve()'
 ```
 
+## SPIDERS and six-spot Detector
+
+Use the simulations repository's satellite environment for this fixture.
+The SPIDERS diagnostic camera covers 384 × 384 pixels so the four apodizer
+orders and four DM orders fit. The other camera uses the unchopped
+six-aperture optical example. Both run on CPU and share a private test core.
+This fixture runs no RTC controller. It publishes one pair and one science
+image per update with a half-second pause between updates. The timestamps
+follow the two instrument profiles in model time.
+
+Set `sim` to a checkout of `adaptive-optics-simulations` containing the
+prepared SPIDERS optics and `project` to its satellite Julia environment.
+See `tools/satellite_spots/README.md` in that checkout for setup with
+`focal-plane-sources.tar.gz`. Use a fresh output directory.
+
+```sh
+out=$(mktemp -d)
+julia --startup-file=no --project="$project" scripts/run_focal_plane_observer.jl "$sim" "$out"
+```
+
+Append `--check` to validate three simulated updates and exit without
+writing to the standalone monitor. In normal operation wait for **Remote**
+and use the same `out` path in another shell with the GUI SDK configured.
+
+```sh
+pipewireao-gui --pipewire-remote "$(cat "$out/remote")" --view-config "$out/views.yaml"
+```
+
+For a browser use the matching bridge and browser assets.
+
+```sh
+pipewireao-bridge --no-auth --listen 127.0.0.1:8080 --assets browser/dist \
+  --remote "$(cat "$out/remote")" --view-config "$out/views.yaml"
+```
+
+Choose **Connect… → Connect**, then **Images → SPIDERS SCC** or
+**Six-spot detector**. Check [Detector layers](../docs/gui-guide.md#focal-plane-detector-layers).
+The RTC indicator stays disconnected. The terminal's **F8** monitor reads
+the SCC snapshot under `$XDG_RUNTIME_DIR/pipewireao-satellite-spots`.
+Run one writer per snapshot directory. Stop the bridge and observer with
+Ctrl-C when finished.
+
 ## Iris video
 
 Install the [Iris SPA plugin and Iris GenTL](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#install).
