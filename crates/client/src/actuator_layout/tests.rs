@@ -86,3 +86,70 @@ fn accepts_exact_metadata_grid_and_actuator_limits() {
         4096
     );
 }
+
+fn compact(spans: &str) -> String {
+    STUDY
+        .replace("schema_version: 1", "schema_version: 2")
+        .replace(
+            "command_positions: [[4, 3], [1, 1], [2, 3]]",
+            &format!("row_spans: {spans}"),
+        )
+}
+
+#[test]
+fn expands_in_declared_order_and_matches_the_explicit_session_layout() {
+    let input = compact("[[3, 4, 3], [1, 1, 2], [3, 1, 1]]");
+    let yaml = ActuatorLayout::parse(&input).unwrap();
+    let json =
+        serde_json::to_string(&serde_yaml_ng::from_str::<serde_json::Value>(&input).unwrap())
+            .unwrap();
+    let layout = serde_json::from_str::<ActuatorLayout>(&json).unwrap();
+    assert_eq!(layout, yaml);
+    assert_eq!(layout.schema_version(), 1);
+    assert_eq!(layout.name(), "Source-grid study");
+    assert_eq!(layout.command_order(), "Owner command-vector order");
+    assert_eq!(
+        layout.command_positions(),
+        &[[4, 3], [3, 3], [1, 1], [2, 1], [1, 3]]
+    );
+    assert_eq!(
+        serde_json::from_str::<ActuatorLayout>(&serde_json::to_string(&layout).unwrap()).unwrap(),
+        layout
+    );
+}
+
+#[test]
+fn rejects_ambiguous_and_invalid_spans() {
+    for spans in [
+        "[]",
+        "[[1,1]]",
+        "[[0,1,1]]",
+        "[[4,1,2]]",
+        "[[1,5,3]]",
+        "[[1,1,2],[1,3,2]]",
+        "[[1,true,2]]",
+        "[[1,1.0,2]]",
+        "[[1,0,18446744073709551615]]",
+    ] {
+        assert!(ActuatorLayout::parse(&compact(spans)).is_err(), "{spans}");
+    }
+    let input = compact("[[1,1,2]]");
+    assert!(
+        ActuatorLayout::parse(&input.replace("schema_version: 2", "schema_version: 1")).is_err()
+    );
+    assert!(ActuatorLayout::parse(&format!("{input}\ncommand_positions: [[1,1]]")).is_err());
+}
+
+#[test]
+fn bounds_expanded_count_before_allocating_positions() {
+    let full = compact("[[1,1,4096],[2,4096,1],[3,1,4096],[4,1,4096]]")
+        .replace("grid_shape: [4, 3]", "grid_shape: [4096, 5]");
+    let layout = ActuatorLayout::parse(&full).unwrap();
+    assert_eq!(layout.command_positions().len(), 16_384);
+    assert_eq!(
+        serde_json::from_str::<ActuatorLayout>(&serde_json::to_string(&layout).unwrap()).unwrap(),
+        layout
+    );
+    let over = full.replace("[4,1,4096]", "[4,1,4096],[5,1,1]");
+    assert!(ActuatorLayout::parse(&over).is_err());
+}

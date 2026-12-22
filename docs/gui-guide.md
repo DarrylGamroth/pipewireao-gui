@@ -902,7 +902,12 @@ view's configured palette selected. Catalogs are owned by each configuration,
 so loading another configuration does not retain its predecessor's choices.
 Operator views accept YAML only; the native PipeWire SPA-JSON configuration
 format is unchanged. The offline actuator-layout exporter and parser use YAML
-as well.
+as well. Layout version 1 declares one-based `command_positions` as
+`[column, row]` pairs. Version 2 uses `row_spans` instead. Each span
+`[row, first_column, last_column]` includes both endpoints in either
+direction. Spans retain their listed order and cannot overlap. Both
+encodings support up to 16,384 commands. The client expands spans when
+loading the layout and saves explicit version 1 positions.
 
 The [science-camera pixel template](../config/science-camera.example.yaml) composes
 the existing Video/Source and ndarray viewers for science images, corrected and
