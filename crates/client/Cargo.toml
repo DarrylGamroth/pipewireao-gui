@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-filtergraph-algorithms = { git = "https://github.com/DarrylGamroth/filtergraph-rs.git", rev = "4f98a4ac4fdd9c1d04298d5a3629477abce05d71", default-features = false }
+filtergraph-algorithms = { git = "https://github.com/DarrylGamroth/filtergraph-rs.git", rev = "d385566ab8c152c582fcb0368d34481d5065dc33", default-features = false }
 fitsio-pure = "=0.22.0"
 # egui 0.37 separates the symbol fallback from the base text fonts.
 egui = { version = "=0.38.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }

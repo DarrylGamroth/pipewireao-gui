@@ -643,7 +643,7 @@ dependencies = [
 [[package]]
 name = "filtergraph-algorithms"
 version = "0.4.0"
-source = "git+https://github.com/DarrylGamroth/filtergraph-rs.git?rev=4f98a4ac4fdd9c1d04298d5a3629477abce05d71#4f98a4ac4fdd9c1d04298d5a3629477abce05d71"
+source = "git+https://github.com/DarrylGamroth/filtergraph-rs.git?rev=d385566ab8c152c582fcb0368d34481d5065dc33#d385566ab8c152c582fcb0368d34481d5065dc33"
 dependencies = [
  "half",
  "num-traits",

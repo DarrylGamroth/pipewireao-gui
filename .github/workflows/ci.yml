@@ -39,7 +39,7 @@ jobs:
           curl --fail --location --retry 3 \
             'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v5.0.0%2B0/PipeWireAO.v5.0.0.x86_64-linux-gnu.tar.gz' \
             --output "$archive"
-          echo "719a840d80f8700d48989f0fa42d516fbb090d8d26782e4eb3b1b3a1b9fa6e9c  $archive" | sha256sum --check
+          echo "a6bfd4e3fef1029a02feaecdc6abc59adf8ab33bd6182ab2464034f283971319  $archive" | sha256sum --check
           mkdir -p "$sdk"
           tar -xzf "$archive" -C "$sdk"
           mkdir -m 700 "$RUNNER_TEMP/pipewireao-runtime"

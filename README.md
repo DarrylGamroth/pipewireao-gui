@@ -95,7 +95,7 @@ picker. The native connection still verifies the selected session's identity.
 ## Build and test
 
 CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.0 built from the
-[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/0731fa21e2e3d9fb89e6048c26b1877b9be982ba).
+[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/337bd2bb1623747af6822b1d9c7844525a6b12fe).
 Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.0%2B0)
 or build that core revision locally. The native Rust bindings are pinned to
 the matching public API. On Debian or Ubuntu, install
