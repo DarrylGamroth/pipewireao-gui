@@ -61,7 +61,7 @@ exclude = ["browser", "tools/browser-review", "tools/wayland-decoration-probe"]
 resolver = "2"
 
 [workspace.dependencies]
-pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "fb18b50e34345c3a40fef4e90059efed6d74ce06", version = "0.12", features = ["v1_2_0"] }
+pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "fe6a63758d8ac4e5f893d5cf494fec8e94bc4883", version = "0.12", features = ["v1_2_0"] }
 
 [workspace.package]
 rust-version = "1.100"

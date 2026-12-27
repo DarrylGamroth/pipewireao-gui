@@ -31,12 +31,14 @@ PIPEWIREAO_GUI_ENGINEERING_TEST_SDK="$build_sdk" \
 flags=$(pkg-config --cflags --libs libpipewire-ao-5.0)
 read -r -a pipewire_flags <<< "$flags"
 cc "$host_tools/host.c" "${pipewire_flags[@]}" -o "$scratch/module-host"
+cc -shared -fPIC "$host_tools/retire.c" "${pipewire_flags[@]}" -o "$scratch/retire.so"
 
 (
     eval "$(cargo llvm-cov show-env --sh)"
-    cargo build --locked -p pipewireao-module-protocol-web
+    cargo build --locked -p pipewireao-module-protocol-web -p pipewireao-bridge
     module="$CARGO_LLVM_COV_TARGET_DIR/debug/libpipewire_module_protocol_web.so"
-    python3 "$host_tools/smoke.py" "$scratch/module-host" "$module"
+    python3 "$host_tools/smoke.py" "$scratch/module-host" "$module" \
+        --bridge "$CARGO_LLVM_COV_TARGET_DIR/debug/pipewireao-bridge" --retiring-module "$scratch/retire.so"
     python3 "$host_tools/live_coverage.py" "$fixture_sdk" "$scratch/module-host" "$module" "$browser_assets"
 )
 
