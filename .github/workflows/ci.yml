@@ -37,9 +37,9 @@ jobs:
           sdk="$RUNNER_TEMP/pipewireao-sdk"
           archive="$RUNNER_TEMP/pipewireao-sdk.tar.gz"
           curl --fail --location --retry 3 \
-            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v4.0.2%2B0/PipeWireAO.v4.0.2.x86_64-linux-gnu.tar.gz' \
+            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v5.0.0%2B0/PipeWireAO.v5.0.0.x86_64-linux-gnu.tar.gz' \
             --output "$archive"
-          echo "55dfdba8eeee6eada025fecc983931ab6c719fc70c8792432e8223728be87ef4  $archive" | sha256sum --check
+          echo "719a840d80f8700d48989f0fa42d516fbb090d8d26782e4eb3b1b3a1b9fa6e9c  $archive" | sha256sum --check
           mkdir -p "$sdk"
           tar -xzf "$archive" -C "$sdk"
           mkdir -m 700 "$RUNNER_TEMP/pipewireao-runtime"

@@ -15,7 +15,7 @@ serde_json = "1"
 sha2 = "0.10"
 serde_yaml_ng = "=0.10.0"
 
-pipewire = { package = "pipewire-ao", path = "../../../PipeWireAO-rs/pipewire", version = "0.12", features = ["v1_2_0"] }
+pipewire.workspace = true
 libc = "0.2"
 rustix = { version = "1", features = ["net", "event", "process"] }
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }

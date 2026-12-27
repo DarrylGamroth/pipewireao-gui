@@ -911,7 +911,12 @@ view's configured palette selected. Catalogs are owned by each configuration,
 so loading another configuration does not retain its predecessor's choices.
 Operator views accept YAML only; the native PipeWire SPA-JSON configuration
 format is unchanged. The offline actuator-layout exporter and parser use YAML
-as well.
+as well. Layout version 1 declares one-based `command_positions` as
+`[column, row]` pairs. Version 2 uses `row_spans` instead. Each span
+`[row, first_column, last_column]` includes both endpoints in either
+direction. Spans retain their listed order and cannot overlap. Both
+encodings support up to 16,384 commands. The client expands spans when
+loading the layout and saves explicit version 1 positions.
 
 The [science-camera pixel template](../config/science-camera.example.yaml) composes
 the existing Video/Source and ndarray viewers for science images, corrected and
@@ -1007,7 +1012,7 @@ development package
 
 For the graph tests, [set up the Julia fixtures](../scripts/README.md#julia-setup)
 with Julia 1.13 or later in the 1.x series. The scripts accept PipeWireAO
-0.9.x from 0.9.2 and PipeWireAO_jll 4.0.x from 4.0.2.
+0.10.x and PipeWireAO_jll 5.x.
 
 ```sh
 PIPEWIREAO_BUILD="$(realpath ../PipeWireAO/build)"
@@ -1030,9 +1035,9 @@ matching directories before running the same checks:
 PIPEWIREAO_PREFIX=/absolute/path/to/matching-sdk
 export PKG_CONFIG_PATH="$PIPEWIREAO_PREFIX/lib/pkgconfig"
 export LD_LIBRARY_PATH="$PIPEWIREAO_PREFIX/lib"
-export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_PREFIX/lib/spa-ao-0.2"
+export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_PREFIX/lib/spa-ao-5.0"
 export PIPEWIREAO_CONFIG_DIR="$PIPEWIREAO_PREFIX/share/pipewire-ao"
-export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_PREFIX/lib/pipewire-ao-0.3"
+export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_PREFIX/lib/pipewire-ao-5.0"
 ```
 
 Native socket tests require the SPA plugin and configuration exports as well as
@@ -1060,8 +1065,8 @@ requires a visible rendered window. See the upstream
 
 Use the native SDK selected by the RTC deployment for both the desktop
 application and the WebSocket bridge. The native CI build pins PipeWireAO
-SDK 4.0.2. The Rust binding pin
-`0897f4137df53cf89f19fda1d6233f434c931b5b` uses the native 4 metadata layout.
+SDK 5.0.0. The Rust bindings pinned in the workspace Cargo.toml use 64-bit
+byte lengths, offsets and strides. Browser previews stay bounded.
 Both clients share the [FITS metadata mapping](FITS_EXPORT.md#header-summaries-with-metadata-400).
 
 From this checkout, use the launcher to run a release GUI against the installed
@@ -1070,8 +1075,8 @@ libraries and pkg-config files. It uses `/opt/pipewireao` by default and passes 
 `PIPEWIREAO_PREFIX` to use another install prefix; inherited
 `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` entries are preserved. The launcher
 selects the unique PipeWireAO library directory under `lib`, `lib64`, or a
-multiarch subdirectory of `lib`, and configures its `spa-ao-0.2` plugins,
-`pipewire-ao-0.3` modules and `share/pipewire-ao` configuration. Explicit
+multiarch subdirectory of `lib`, and configures its `spa-ao-5.0` plugins,
+`pipewire-ao-5.0` modules and `share/pipewire-ao` configuration. Explicit
 `PIPEWIREAO_SPA_PLUGIN_DIR`, `PIPEWIREAO_MODULE_DIR` and
 `PIPEWIREAO_CONFIG_DIR` overrides are preserved.
 

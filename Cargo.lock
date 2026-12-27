@@ -1579,11 +1579,12 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-algorithms"
-version = "0.3.4"
-source = "git+https://github.com/DarrylGamroth/filtergraph-rs.git?rev=f5a7f6d74fa06397ed62d8e23e6321d009c723dd#f5a7f6d74fa06397ed62d8e23e6321d009c723dd"
+version = "0.4.0"
+source = "git+https://github.com/DarrylGamroth/filtergraph-rs.git?rev=4f98a4ac4fdd9c1d04298d5a3629477abce05d71#4f98a4ac4fdd9c1d04298d5a3629477abce05d71"
 dependencies = [
  "half",
  "num-traits",
+ "once_cell",
  "serde",
 ]
 
@@ -2468,6 +2469,7 @@ dependencies = [
 [[package]]
 name = "libspa-ao"
 version = "0.12.0"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
 dependencies = [
  "bitflags 2.13.1",
  "cc",
@@ -2482,6 +2484,7 @@ dependencies = [
 [[package]]
 name = "libspa-ao-sys"
 version = "0.12.0"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
 dependencies = [
  "bindgen",
  "cc",
@@ -3567,6 +3570,7 @@ dependencies = [
 [[package]]
 name = "pipewire-ao"
 version = "0.12.0"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
 dependencies = [
  "bitflags 2.13.1",
  "libc",
@@ -3579,6 +3583,7 @@ dependencies = [
 [[package]]
 name = "pipewire-ao-sys"
 version = "0.12.0"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
 dependencies = [
  "bindgen",
  "libspa-ao-sys",

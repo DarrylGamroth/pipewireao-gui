@@ -13,5 +13,5 @@ test = true
 
 [dependencies]
 pipewireao-bridge = { path = "../../crates/bridge" }
-pipewire = { package = "pipewire-ao", path = "../../../PipeWireAO-rs/pipewire", version = "0.12", features = ["v1_2_0"] }
+pipewire.workspace = true
 libc = "0.2"

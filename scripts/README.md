@@ -5,8 +5,8 @@ Run these fixtures against a test PipeWireAO core. See the [SDK setup](../docs/g
 ## Julia setup
 
 The graph fixtures require Julia 1.13 or later in the 1.x series.
-[Project.toml](Project.toml) accepts PipeWireAO 0.9.x from 0.9.2 and
-PipeWireAO_jll 4.0.x from 4.0.2. The native SDK and the
+[Project.toml](Project.toml) accepts PipeWireAO 0.10.x and
+PipeWireAO_jll 5.x. The native SDK and the
 [live RTC coverage fixtures](../tools/module-review/README.md#workspace-coverage)
 have separate, exact version pins.
 
@@ -79,9 +79,9 @@ Ctrl-C when finished.
 ## Iris video
 
 Install the [Iris SPA plugin and Iris GenTL](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#install).
-The fixture was tested with the [PipeWireAO 4.0.10 SDK](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v4.0.10%2B0)
-and its queue module. A camera needs its own GenTL
-producer. For software testing, build `iris-test-cti.cti` using the Iris plugin's
+Use the [PipeWireAO 5.0.0 SDK](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.0%2B0)
+and its bundled queue module. Build the Iris plugin against that same SDK.
+A camera needs its own GenTL producer. For software testing, build `iris-test-cti.cti` using the Iris plugin's
 [simulator instructions](https://github.com/DarrylGamroth/pipewireao-spa-plugin-iris#simulator-tests).
 
 Copy the SDK's `pipewire.conf` and `client.conf` to a test configuration
