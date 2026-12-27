@@ -144,6 +144,32 @@ fn sample_buffers_advertise_metadata_by_observation_kind() {
     }
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn wide_buffer_metadata_does_not_expand_the_sample_pool_budget() {
+    let wide = (1_usize << 32) + 4;
+    let parameters = sample_buffer_parameters(wide * 2, wide).unwrap();
+    let Value::Object(buffers) = PodDeserializer::deserialize_any_from(&parameters[0])
+        .unwrap()
+        .1
+    else {
+        panic!("Buffers parameter must be an object");
+    };
+    for (key, value) in [
+        (spa::sys::SPA_PARAM_BUFFERS_size, wide * 2),
+        (spa::sys::SPA_PARAM_BUFFERS_stride, wide),
+    ] {
+        assert!(
+            buffers
+                .properties
+                .contains(&Property::new(key, Value::Long(value as i64)))
+        );
+    }
+    assert!(SampleBufferPool::new(wide).is_err());
+    assert!(sample_buffer_parameters(usize::MAX, 4).is_err());
+    assert!(sample_buffer_parameters(4, usize::MAX).is_err());
+}
+
 #[test]
 fn ndarray_capture_accepts_plain_and_negotiated_fixed_formats() {
     let plain = ndarray_capture_format_fixture(&[352, 352], &["org.pipewireao.test/raw/1"]);

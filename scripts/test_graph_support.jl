@@ -21,8 +21,6 @@ export FixtureConnection,
     workspace_root
 
 const REMOTE = "pipewire-ao-0"
-const NODE_INTERFACE = "PipeWire:Interface:Node"
-const PORT_INTERFACE = "PipeWire:Interface:Port"
 
 "A local development graph could not be constructed or maintained."
 struct TestGraphError <: Exception
@@ -262,7 +260,7 @@ function create_link(
 )
     link = create_object(
         connection.core,
-        "link-factory",
+        LINK_FACTORY,
         Link;
         properties=Dict(
             "link.output.node" => string(output_node),

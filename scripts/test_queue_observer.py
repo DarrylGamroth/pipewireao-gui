@@ -110,9 +110,9 @@ def run_case(args, client, name="records"):
         runtime = Path(runtime_name)
         env = os.environ.copy()
         env.update(PIPEWIREAO_RUNTIME_DIR=str(runtime), XDG_RUNTIME_DIR=str(runtime), GUI_QUEUE_CASE=name,
-                   PIPEWIREAO_MODULE_DIR=str(args.sdk / "lib/pipewire-ao-0.3"),
+                   PIPEWIREAO_MODULE_DIR=str(args.sdk / "lib/pipewire-ao-5.0"),
                    PIPEWIREAO_CONFIG_DIR=str(args.sdk / "share/pipewire-ao"),
-                   PIPEWIREAO_SPA_PLUGIN_DIR=str(args.sdk / "lib/spa-ao-0.2"), LD_LIBRARY_PATH=str(args.sdk / "lib"))
+                   PIPEWIREAO_SPA_PLUGIN_DIR=str(args.sdk / "lib/spa-ao-5.0"), LD_LIBRARY_PATH=str(args.sdk / "lib"))
         opaque = name in ("opaque", "missing-required")
         metadata = [{"type": 0x3fe, "size": 8, "required": True}] if opaque else args.metadata_layouts
         configuration = {
@@ -233,13 +233,13 @@ def main():
     for name in ("sdk", "queue_test_source", "gui_observer", "output"):
         setattr(args, name, getattr(args, name).resolve())
     args.output.mkdir(parents=True, exist_ok=False)
-    module = args.sdk / "lib/pipewire-ao-0.3/libpipewire-module-queue.so"
+    module = args.sdk / "lib/pipewire-ao-5.0/libpipewire-module-queue.so"
     if digest(module) != args.queue_sha256:
         raise RuntimeError("SDK queue module differs from supplied binary hash")
     wrapper = Path(__file__).with_name("queue_observer_fixture.c").resolve()
     env = os.environ.copy()
     env.update(PKG_CONFIG_PATH=str(args.sdk / "lib/pkgconfig"), LD_LIBRARY_PATH=str(args.sdk / "lib"))
-    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "libpipewire-ao-0.3"], env=env, text=True))
+    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "libpipewire-ao-5.0"], env=env, text=True))
     maintained = args.queue_test_source.read_text()
     substitutions = {
         "sequence * 256u + i": "fixture_payload_sequence(sequence) * 256u + i",

@@ -224,13 +224,13 @@ function create_observation_graph(
         assert_names_available(connection.registry, REQUIRED_NODES)
         video_source = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=source_properties(path, VIDEO_SOURCE_NODE, rate),
         )
         ndarray_source = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=source_properties(path, NDARRAY_SOURCE_NODE, rate),
         )

@@ -1454,5 +1454,6 @@ view:
     };
     let outline = view.egui.as_ref().unwrap().pixel_outline.as_ref().unwrap();
     assert_eq!(outline.dimensions, [221, 221]);
+    assert!(parse_and_validate(&source.replace("[3, 0]", "[0, 0]"), limits()).is_err());
     assert!(parse_and_validate(&source.replace("[0, 221]", "[0, 222]"), limits()).is_err());
 }

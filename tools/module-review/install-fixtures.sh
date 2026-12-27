@@ -19,7 +19,7 @@ download 'https://github.com/DarrylGamroth/pipewireao-spa-plugins-core/releases/
     df0190fd2c25e46b5e316a3e04a992bf444d9de726430e0357fa980a7faebc4e "$destination/queue.tar.gz"
 tar -xzf "$destination/sdk.tar.gz" -C "$sdk"
 tar -xzf "$destination/queue.tar.gz" -C "$destination/queue"
-install -m 755 "$destination/queue/lib/pipewire-ao-0.3/libpipewire-module-queue.so" "$sdk/lib/pipewire-ao-0.3/"
+install -m 755 "$destination/queue/lib/pipewire-ao-5.0/libpipewire-module-queue.so" "$sdk/lib/pipewire-ao-5.0/"
 
 checkout() {
     local repository=$1 commit=$2 directory=$3
@@ -36,4 +36,4 @@ meson install -C "$destination/core-build" --no-rebuild --tags devel
 export PKG_CONFIG_PATH="$destination/headers/share/pkgconfig:$PKG_CONFIG_PATH"
 meson setup "$destination/fits-build" "$destination/fits" --auto-features=disabled -Dfits=enabled
 meson install -C "$destination/fits-build" --tags fits
-test -f "$sdk/lib/spa-ao-0.2/fits/libspa-fits.so"
+test -f "$sdk/lib/spa-ao-5.0/fits/libspa-fits.so"

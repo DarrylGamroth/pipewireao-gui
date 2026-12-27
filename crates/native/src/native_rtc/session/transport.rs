@@ -980,8 +980,10 @@ impl Client {
             .as_ref()
             .expect("bound owner")
             .node;
-        node.subscribe_params(&[pw::spa::param::ParamType::Props]);
-        node.enum_params(1, Some(pw::spa::param::ParamType::Props), 0, 8);
+        node.subscribe_params(&[pw::spa::param::ParamType::Props])
+            .map_err(|error| format!("cannot subscribe to controller properties: {error}"))?;
+        node.enum_params(1, Some(pw::spa::param::ParamType::Props), 0, 8, None)
+            .map_err(|error| format!("cannot enumerate controller properties: {error}"))?;
         self.poll_until(deadline, |s| {
             s.completion_seen
                 && s.rejection_seen
@@ -1177,9 +1179,15 @@ impl Client {
                 .as_ref()
                 .expect("bound owner")
                 .node
-                .set_param(pw::spa::param::ParamType::Props, 0, pod);
+                .set_param(pw::spa::param::ParamType::Props, 0, pod)
+                .map_err(|error| {
+                    ClientError::UnknownOutcome(format!("native submission failed: {error}"))
+                })?;
             Ok(())
         })();
+        if matches!(submitted, Err(ClientError::UnknownOutcome(_))) {
+            self.retire();
+        }
         submitted?;
         loop {
             let outcome = self.observation.borrow_mut().terminal(deadline);

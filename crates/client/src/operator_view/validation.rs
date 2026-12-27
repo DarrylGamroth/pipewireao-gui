@@ -870,7 +870,7 @@ fn validate_view_bindings(
                         .vertices
                         .iter()
                         .any(|&[x, y]| x > width || y > height)
-                    || outline.vertices.windows(2).any(|edge| edge[0] == edge[1])
+                    || outline.vertices.array_windows().any(|[a, b]| a == b)
                     || outline.vertices.first() == outline.vertices.last()
                 {
                     return Err(ConfigError::Decode(

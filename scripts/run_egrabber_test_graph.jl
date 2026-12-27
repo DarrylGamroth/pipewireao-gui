@@ -203,7 +203,7 @@ function main(arguments=ARGS)
         )
         source = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=source_properties(options),
         )

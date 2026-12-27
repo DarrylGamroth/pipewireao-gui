@@ -225,8 +225,8 @@ context.spa-libs = { api.fits.* = fits/libspa-fits }
                PIPEWIREAO_CONFIG_DIR=str(config), PIPEWIREAO_REMOTE=str(remote),
                XDG_CONFIG_HOME=str(config), XDG_RUNTIME_DIR=str(directory),
                PIPEWIRE_RUNTIME_DIR=str(directory), PIPEWIREAO_RUNTIME_DIR=str(directory),
-               PIPEWIREAO_SPA_PLUGIN_DIR=str(sdk / "lib/spa-ao-0.2"),
-               PIPEWIREAO_MODULE_DIR=str(sdk / "lib/pipewire-ao-0.3"),
+               PIPEWIREAO_SPA_PLUGIN_DIR=str(sdk / "lib/spa-ao-5.0"),
+               PIPEWIREAO_MODULE_DIR=str(sdk / "lib/pipewire-ao-5.0"),
                PIPEWIREAO_DLCLOSE="true", PIPEWIREAO_GUI_TEST_INSTALLED_PLUGINS="1",
                JULIA_LOAD_PATH=f"{project}:@stdlib", OPENBLAS_NUM_THREADS="1")
     env.pop("PIPEWIRE_REMOTE", None)

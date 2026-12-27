@@ -2,6 +2,7 @@
 name = "pipewireao-gui-desktop"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT"
 publish = false
 autolib = false
@@ -28,7 +29,7 @@ eframe = { version = "=0.38.0", default-features = false, features = ["default_f
 fitsio = "=0.21.10"
 rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
 raw-window-handle = "0.6.2"
-pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
+pipewire = { package = "pipewire-ao", path = "../PipeWireAO-rs/pipewire", version = "0.12", features = ["v1_2_0"] }
 tempfile = "3.20"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -56,5 +57,8 @@ path = "src/main.rs"
 [workspace]
 members = ["crates/client", "crates/native", "crates/bridge", "crates/tui", "modules/bridge"]
 default-members = [".", "crates/client", "crates/native", "crates/bridge", "crates/tui", "modules/bridge"]
-exclude = ["browser", "tools/browser-review"]
+exclude = ["browser", "tools/browser-review", "tools/wayland-decoration-probe"]
 resolver = "2"
+
+[workspace.package]
+rust-version = "1.100"

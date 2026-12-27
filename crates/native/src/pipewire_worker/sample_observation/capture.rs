@@ -567,10 +567,10 @@ pub(super) fn copy_chunk_rows(
     Ok(())
 }
 
-pub(super) fn video_stride(chunk_stride: i32, row_bytes: usize) -> Option<usize> {
+pub(super) fn video_stride(chunk_stride: i64, row_bytes: usize) -> Option<usize> {
     match chunk_stride {
         0 => Some(row_bytes),
-        stride if stride > 0 => Some(stride as usize),
+        stride if stride > 0 => usize::try_from(stride).ok(),
         _ => None,
     }
 }

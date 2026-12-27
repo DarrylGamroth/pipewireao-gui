@@ -260,7 +260,7 @@ function main(arguments=ARGS)
 
         calibration = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=calibration_properties(format, options.profile),
         )
@@ -269,7 +269,7 @@ function main(arguments=ARGS)
 
         assembly = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=assembly_properties(format, options.profile, options.row_block_rows),
         )

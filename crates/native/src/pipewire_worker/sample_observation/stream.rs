@@ -465,8 +465,12 @@ pub(super) fn create_sample_observation(
                     continue;
                 };
                 let chunk = data.chunk();
-                let offset = chunk.offset() as usize;
-                let size = chunk.size() as usize;
+                let (Ok(offset), Ok(size)) = (
+                    usize::try_from(chunk.offset()),
+                    usize::try_from(chunk.size()),
+                ) else {
+                    continue;
+                };
                 let chunk_stride = chunk.stride();
                 let Some(bytes) = data.data() else {
                     continue;
@@ -683,7 +687,7 @@ pub(super) fn create_sample_link(
     properties.insert(*pw::keys::LINK_INPUT_NODE, input_node_id.to_string());
     properties.insert(*pw::keys::LINK_INPUT_PORT, input_port_id.to_string());
     let link = core
-        .create_object::<pw::link::Link>("link-factory", &properties)
+        .create_object::<pw::link::Link>(pw::constants::LINK_FACTORY, &properties)
         .map_err(|error| format!("could not link sample stream: {error}"))?;
     let listener = link
         .add_listener_local()
