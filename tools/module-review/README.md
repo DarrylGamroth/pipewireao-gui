@@ -8,7 +8,7 @@ of the local host's threads. Use the same PipeWireAO SDK environment as
 
 ```sh
 cargo build --locked -p pipewireao-module-protocol-web
-cc tools/module-review/host.c $(pkg-config --cflags --libs libpipewire-ao-0.3) -o /tmp/gui-module-host
+cc tools/module-review/host.c $(pkg-config --cflags --libs libpipewire-ao-5.0) -o /tmp/gui-module-host
 python3 tools/module-review/smoke.py /tmp/gui-module-host target/debug/libpipewire_module_protocol_web.so
 ```
 
@@ -19,13 +19,14 @@ guide](../../docs/BRIDGE_MODULE.md#trying-the-module).
 
 The coverage gate uses a private core, generated FITS data, and the public
 RTC package. It checks native video and ndarray observation, read-only RTC
-Status, two browser clients switching sessions, and bridge unload. The FITS
-plugin, queue module, and fixture SDK are pinned by the installer. The fixture
+Status, two browser clients switching sessions, and bridge unload. The installer
+builds the pinned FITS plugin against a private copy of the build SDK,
+including its queue module. The fixture
 uses loopback ports and creates its own discovery directory.
 
 The live test copies only the fixture’s `Project.toml` to a temporary directory.
 Julia resolves the pinned dependencies and their transitive dependencies there.
-The test leaves any local `Manifest.toml` untouched. Keep the installer’s SDK
+The test leaves any local `Manifest.toml` untouched. Keep the CI SDK
 download and checksum aligned with the PipeWireAO_jll pin.
 The Status fixture does not require AdaptiveOpticsSim.
 

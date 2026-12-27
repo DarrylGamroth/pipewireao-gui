@@ -66,8 +66,8 @@ context.objects = [
         let child = command
             .env("PIPEWIREAO_RUNTIME_DIR", directory.path())
             .env("XDG_RUNTIME_DIR", directory.path())
-            .env("PIPEWIREAO_MODULE_DIR", sdk.join("lib/pipewire-ao-0.3"))
-            .env("PIPEWIREAO_SPA_PLUGIN_DIR", sdk.join("lib/spa-ao-0.2"))
+            .env("PIPEWIREAO_MODULE_DIR", sdk.join("lib/pipewire-ao-5.0"))
+            .env("PIPEWIREAO_SPA_PLUGIN_DIR", sdk.join("lib/spa-ao-5.0"))
             .env("PIPEWIREAO_CONFIG_DIR", sdk.join("share/pipewire-ao"))
             .env("LD_LIBRARY_PATH", sdk.join("lib"))
             .stdin(Stdio::null())
@@ -416,16 +416,16 @@ fn source_removal_and_metadata_change_retire_engineering_before_readback() {
     let build = Command::new("cc")
         .args(["-std=gnu11", "-Wall", "-Wextra", "-Werror"])
         .arg("-isystem")
-        .arg(sdk.join("include/pipewire-ao-0.3"))
+        .arg(sdk.join("include/pipewire-ao-5.0"))
         .arg("-isystem")
-        .arg(sdk.join("include/spa-ao-0.2"))
+        .arg(sdk.join("include/spa-ao-5.0"))
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/engineering-source.c"
         ))
         .arg("-L")
         .arg(sdk.join("lib"))
-        .args(["-lpipewire-ao-0.3", "-o"])
+        .args(["-lpipewire-ao-5.0", "-o"])
         .arg(&fixture)
         .output()
         .unwrap();

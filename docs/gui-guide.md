@@ -686,17 +686,24 @@ separately for each view.
 
 ### Focal-plane Detector layers
 
-Select the configured detector in the desktop or browser and open
-**Settings → Layers**. Purple crosses mark predicted locations. Numbered
-circles mark measured centroids. **Validity** marks rejected spots with
+Select the detector under **Images** and open **Settings → Layers**.
+In the terminal, press **s** and expand **Layers**. Purple crosses mark
+predicted locations. Numbers mark measured centroids. **Validity** marks rejected spots with
 red crosses at their predicted locations when predictions are available.
 Use **Stellar center** for the fitted position and **Photometric apertures**
 for the configured radius around each measured centroid.
 
-Enable **Spot flux** for signed flux or **RMS widths** for the major and
-minor widths in pixels. SCC orders also offer **Fringe amplitude** and
-**Fringe phase** in radians. Zero amplitude has no phase. Each view saves
-its own layer selections.
+Open the matching **analysis** panel under **Images** to see the fitted
+centers and a row for each spot. The spot numbers correspond to the image.
+The table shows detector coordinates, signed flux, major and minor RMS
+widths in pixels and quality. SCC orders also include fringe amplitude
+and phase in radians. Zero amplitude has no phase. A dash marks missing
+values. Arrange the two panels side by side or keep either open on its own.
+
+In the terminal use **←** and **→** to switch detectors and tables.
+Use **↑** and **↓** to select a row. Narrow tiles show one spot at a time.
+**z** maximizes the focused panel. The terminal uses a dot for spot numbers
+above nine when there is only one character per marker.
 
 To configure a camera, copy the relevant `kind: ndarray` view from the
 [focal-plane example](../config/focal-plane.example.yaml). Replace the
@@ -720,9 +727,11 @@ For paired SCC data, select the exposure carrying the result's identity.
 If measurements lag, the detector image and configured predictions remain
 visible. The GUI drops unmatched measurements and never waits for analysis.
 
-**F8** opens the separate terminal monitor. **Esc** returns to the previous
-view. The standalone monitor reads the observer's files independently.
-Opening either view does not start an observer.
+**F8** opens **Local files → Satellite spots** as a terminal workspace panel.
+Use **v** for cutouts and the center trail, **Space** to pause, **←** and **→**
+for history and **o** to open a snapshot. **Esc** closes the focused panel.
+This standalone monitor reads the observer's files independently. Opening
+a panel does not start an observer.
 
 ### Image and flux ranges
 
@@ -1003,7 +1012,7 @@ development package
 
 For the graph tests, [set up the Julia fixtures](../scripts/README.md#julia-setup)
 with Julia 1.13 or later in the 1.x series. The scripts accept PipeWireAO
-0.9.x from 0.9.2 and PipeWireAO_jll 4.0.x from 4.0.2.
+0.10.x and PipeWireAO_jll 5.x.
 
 ```sh
 PIPEWIREAO_BUILD="$(realpath ../PipeWireAO/build)"
@@ -1026,9 +1035,9 @@ matching directories before running the same checks:
 PIPEWIREAO_PREFIX=/absolute/path/to/matching-sdk
 export PKG_CONFIG_PATH="$PIPEWIREAO_PREFIX/lib/pkgconfig"
 export LD_LIBRARY_PATH="$PIPEWIREAO_PREFIX/lib"
-export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_PREFIX/lib/spa-ao-0.2"
+export PIPEWIREAO_SPA_PLUGIN_DIR="$PIPEWIREAO_PREFIX/lib/spa-ao-5.0"
 export PIPEWIREAO_CONFIG_DIR="$PIPEWIREAO_PREFIX/share/pipewire-ao"
-export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_PREFIX/lib/pipewire-ao-0.3"
+export PIPEWIREAO_MODULE_DIR="$PIPEWIREAO_PREFIX/lib/pipewire-ao-5.0"
 ```
 
 Native socket tests require the SPA plugin and configuration exports as well as
@@ -1056,8 +1065,8 @@ requires a visible rendered window. See the upstream
 
 Use the native SDK selected by the RTC deployment for both the desktop
 application and the WebSocket bridge. The native CI build pins PipeWireAO
-SDK 4.0.2. The Rust binding pin
-`0897f4137df53cf89f19fda1d6233f434c931b5b` uses the native 4 metadata layout.
+SDK 5.0.0. The Rust bindings pinned in the workspace Cargo.toml use 64-bit
+byte lengths, offsets and strides. Browser previews stay bounded.
 Both clients share the [FITS metadata mapping](FITS_EXPORT.md#header-summaries-with-metadata-400).
 
 From this checkout, use the launcher to run a release GUI against the installed
@@ -1066,8 +1075,8 @@ libraries and pkg-config files. It uses `/opt/pipewireao` by default and passes 
 `PIPEWIREAO_PREFIX` to use another install prefix; inherited
 `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` entries are preserved. The launcher
 selects the unique PipeWireAO library directory under `lib`, `lib64`, or a
-multiarch subdirectory of `lib`, and configures its `spa-ao-0.2` plugins,
-`pipewire-ao-0.3` modules and `share/pipewire-ao` configuration. Explicit
+multiarch subdirectory of `lib`, and configures its `spa-ao-5.0` plugins,
+`pipewire-ao-5.0` modules and `share/pipewire-ao` configuration. Explicit
 `PIPEWIREAO_SPA_PLUGIN_DIR`, `PIPEWIREAO_MODULE_DIR` and
 `PIPEWIREAO_CONFIG_DIR` overrides are preserved.
 

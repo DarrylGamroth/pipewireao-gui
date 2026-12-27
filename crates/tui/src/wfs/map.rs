@@ -357,6 +357,7 @@ pub(super) fn scalar(
     area: Rect,
     raster: Raster<'_>,
     center: [f64; 2],
+    markers: impl FnOnce(&mut dyn FnMut(pipewireao_gui::view_panel::focal_plane::Marker)),
 ) -> Rect {
     if area.is_empty() {
         return Rect::default();
@@ -391,6 +392,39 @@ pub(super) fn scalar(
         });
     }
     paint_image(frame, map, raster, [origin, size], None, false);
+    markers(&mut |marker| {
+        use pipewireao_gui::view_panel::focal_plane::Mark;
+        let [r, g, b, _] = marker.color().to_array();
+        let mut plot = |[x, y]: [f64; 2], symbol: char| {
+            let col = (x - 0.5 - f64::from(origin[1])) / f64::from(size[1]);
+            let row = (y - 0.5 - f64::from(origin[0])) / f64::from(size[0]);
+            if (0.0..1.0).contains(&col) && (0.0..1.0).contains(&row) {
+                let pos = (
+                    map.x + (col * f64::from(map.width)) as u16,
+                    map.y + (row * f64::from(map.height)) as u16,
+                );
+                frame.buffer_mut()[pos]
+                    .set_char(symbol)
+                    .set_fg(Color::Rgb(r, g, b))
+                    .set_bg(Color::Black);
+            }
+        };
+        match marker.kind {
+            Mark::Prediction => plot(marker.xy, '×'),
+            Mark::Invalid => plot(marker.xy, 'X'),
+            Mark::Center => plot(marker.xy, '+'),
+            Mark::Centroid(id) => plot(marker.xy, char::from_digit(id as u32, 10).unwrap_or('●')),
+            Mark::Aperture(radius) => {
+                for i in 0..48 {
+                    let (dy, dx) = (std::f64::consts::TAU * f64::from(i) / 48.).sin_cos();
+                    plot(
+                        [marker.xy[0] + dx * radius, marker.xy[1] + dy * radius],
+                        '·',
+                    );
+                }
+            }
+        }
+    });
     map
 }
 fn paint_image(

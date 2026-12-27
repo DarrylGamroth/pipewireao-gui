@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Stylize},
     text::Line,
-    widgets::Paragraph,
+    widgets::{Paragraph, Row, Table},
 };
 
 pub struct View {
@@ -32,6 +32,18 @@ impl Default for View {
 }
 
 impl View {
+    pub fn handles(&self, key: KeyCode) -> bool {
+        self.editing
+            || matches!(
+                key,
+                KeyCode::Char('o' | 'v' | ' ')
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Esc
+                    | KeyCode::F(8)
+            )
+    }
+
     pub fn key(&mut self, key: KeyCode) -> bool {
         if self.editing {
             match key {
@@ -51,7 +63,7 @@ impl View {
                     self.editing = true;
                     self.path.select_all();
                 }
-                KeyCode::Char('z') => self.zoom = !self.zoom,
+                KeyCode::Char('v') => self.zoom = !self.zoom,
                 KeyCode::Left => self.monitor.inspect(self.monitor.lookback + 1),
                 KeyCode::Right => self
                     .monitor
@@ -62,12 +74,11 @@ impl View {
         }
         false
     }
-    pub fn draw(&mut self, frame: &mut Frame<'_>) {
+    pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect) {
         self.monitor.poll();
-        draw(frame, &self.monitor, self.zoom);
+        draw(frame, area, &self.monitor, self.zoom);
         if self.editing {
-            let area = frame.area();
-            let field = Rect::new(0, 0, area.width, area.height.min(1));
+            let field = Rect::new(area.x, area.y, area.width, area.height.min(1));
             frame.render_widget(ratatui::widgets::Clear, field);
             self.path.draw(
                 frame,
@@ -79,7 +90,7 @@ impl View {
     }
 }
 
-fn draw(frame: &mut Frame<'_>, monitor: &Monitor, zoom: bool) {
+fn draw(frame: &mut Frame<'_>, area: Rect, monitor: &Monitor, zoom: bool) {
     let data = monitor.frame.as_ref();
     let comparison = data.and_then(Snapshot::comparison);
     let alarms = data.and_then(Snapshot::alarms);
@@ -92,15 +103,8 @@ fn draw(frame: &mut Frame<'_>, monitor: &Monitor, zoom: bool) {
         Constraint::Length(if earlier.is_some() { 2 } else { 0 }),
         Constraint::Fill(1),
     ])
-    .areas(frame.area());
-    frame.render_widget(
-        Line::raw(format!(
-            "Satellite spots · {}  z zoom  ←/→ history  o open  Space pause  Esc back",
-            monitor.status()
-        ))
-        .bold(),
-        header,
-    );
+    .areas(area);
+    frame.render_widget(Line::raw(monitor.status()).bold(), header);
     let Some(data) = data else { return };
     if let Some(text) = earlier {
         frame.render_widget(
@@ -127,34 +131,41 @@ fn draw(frame: &mut Frame<'_>, monitor: &Monitor, zoom: bool) {
         Layout::vertical([Constraint::Fill(1), Constraint::Length(18)]).areas(body)
     };
     detector(frame, image, data, None);
-    let mut lines = Vec::new();
+    let areas = Layout::vertical(vec![Constraint::Fill(1); data.families().count()]).split(table);
     for (n, (name, family)) in data.families().enumerate() {
         let color = [Color::Cyan, Color::Yellow][n];
-        lines.push(
+        let [header, scale, values, mean] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(areas[n]);
+        frame.render_widget(
             Line::raw(format!("{name} · {}", family.geometry()))
                 .fg(color)
                 .bold(),
+            header,
         );
-        lines.push(Line::raw(family.scale()));
-        lines.push(Line::raw(" #    Signal     RMS axes (px)    Fringe    φ rad  Quality").dim());
-        for (i, spot) in family.spots.iter().enumerate() {
-            let [flux, width, amp, phase, quality] = spot.cells(data.difference());
-            lines.push(Line::raw(format!(
-                " {} {flux:>9} {width:>17} {amp:>9} {phase:>8}  {quality}",
-                i + 1
-            )));
-        }
-        lines.push(
+        frame.render_widget(Line::raw(family.scale()), scale);
+        let rows = family.spots.iter().enumerate().map(|(i, spot)| {
+            Row::new(std::iter::once((i + 1).to_string()).chain(spot.cells(data.difference())))
+        });
+        frame.render_widget(
+            Table::new(rows, [2, 10, 17, 9, 8, 14].map(Constraint::Length))
+                .header(Row::new(pipewireao_gui_native::satellite_spots::ORDER_HEADERS).bold()),
+            values,
+        );
+        frame.render_widget(
             Line::raw(format!(
-                " Mean {}  {}",
+                "Mean {}  {}",
                 number(family.mean_flux),
                 trend(&monitor.history, n, 44)
             ))
             .fg(color),
+            mean,
         );
-        lines.push(Line::raw(""));
     }
-    frame.render_widget(Paragraph::new(lines), table);
 }
 
 fn details(frame: &mut Frame<'_>, body: Rect, data: &Snapshot, age: usize) {
@@ -166,7 +177,7 @@ fn details(frame: &mut Frame<'_>, body: Rect, data: &Snapshot, age: usize) {
     ])
     .areas(body);
     frame.render_widget(
-        Line::raw("1–4 fit · × predicted · + current · ◇ history · z full frame"),
+        Line::raw("1–4 fit · × predicted · + current · ◇ history · v full frame"),
         legend,
     );
     let rows = Layout::vertical(vec![Constraint::Fill(1); data.families().count()]).split(orders);
@@ -318,7 +329,9 @@ mod tests {
         assert!(view.monitor.paused);
         for (w, h) in [(122, 36), (74, 24), (8, 3)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            terminal.draw(|frame| view.draw(frame)).unwrap();
+            terminal
+                .draw(|frame| view.draw(frame, frame.area()))
+                .unwrap();
             if w > 70 {
                 let rows = terminal
                     .backend()
@@ -334,8 +347,10 @@ mod tests {
                 assert!(rows.contains("DM · ok"));
                 assert!(rows.contains("0.400"));
             }
-            view.key(KeyCode::Char('z'));
-            terminal.draw(|frame| view.draw(frame)).unwrap();
+            view.key(KeyCode::Char('v'));
+            terminal
+                .draw(|frame| view.draw(frame, frame.area()))
+                .unwrap();
             if w > 70 {
                 let rows = terminal
                     .backend()
@@ -348,7 +363,7 @@ mod tests {
                 assert!(rows.contains("detector 1σ"));
                 assert!(rows.contains("predicted"));
             }
-            view.key(KeyCode::Char('z'));
+            view.key(KeyCode::Char('v'));
         }
         view.key(KeyCode::Right);
         assert_eq!(view.monitor.lookback, 0);

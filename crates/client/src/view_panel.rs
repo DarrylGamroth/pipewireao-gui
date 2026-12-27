@@ -1,7 +1,7 @@
 //! Target-neutral egui panels selected by the closed operator-view configuration.
 
 mod deformable_mirror;
-mod focal_plane;
+pub mod focal_plane;
 pub use focal_plane::SpotLayers;
 mod header;
 pub(crate) mod help;
@@ -466,12 +466,24 @@ impl ViewPanel {
             .views()
             .iter()
             .cloned()
-            .map(|spec| {
+            .map(|spec| (spec, false))
+            .chain(
+                document
+                    .focal_analyses()
+                    .map(|spec| (OperatorViewSpec::NdArray(spec), true)),
+            )
+            .map(|(spec, analysis)| {
                 let overlay = spec.overlay().map(|id| {
                     let (overlay, model) = models.get(id).expect("validated overlay reference");
                     wfs_overlay::WfsOverlay::new((*overlay).clone(), Rc::clone(model))
                 });
                 let mut panel = Self::new(spec);
+                if analysis
+                    && let ViewState::NdArray { panel: image, .. } = &mut panel.state
+                    && let Some(overlay) = image.focal_plane.as_mut()
+                {
+                    overlay.analysis = true;
+                }
                 if let ViewState::NodeProperties { spec, panel, .. } = &mut panel.state {
                     panel.configure_progress(document, spec);
                 }

@@ -144,7 +144,7 @@ function run_demo(directory, model, science_plan, science_profile, schema; check
     view = [
         detector("scc", "SPIDERS SCC", ports[1:3]..., predictions,
             profile.plan.method.aperture_px, "satellite_orders"),
-        detector("science", "Six-spot detector", ports[4:6]..., science_plan.predictions,
+        detector("science", "Focal-plane detector", ports[4:6]..., science_plan.predictions,
             science_plan.method.aperture_px, "aperture_photometry"),
     ]
     mkpath(directory)

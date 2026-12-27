@@ -10,7 +10,7 @@ use std::{
 use pipewire::{self as pw, spa};
 use pw::proxy::ProxyT;
 use spa::pod::Pod;
-use spa::utils::result::{AsyncSeq, SpaResult, SpaSuccess};
+use spa::utils::result::AsyncSeq;
 
 use pipewireao_gui::{
     bridge_properties::MAX_PROP_INFO_RECORDS,
@@ -76,6 +76,7 @@ struct PropertyParamBatch {
 }
 
 struct PropertyParamEnumeration {
+    param_sequence: i32,
     sequence: AsyncSeq,
     source: NodeIdentity,
     revision: u64,
@@ -93,9 +94,16 @@ impl PropertyParamBatch {
         }
     }
 
-    fn begin(&mut self, sequence: AsyncSeq, generation: u64, node: &NodeSnapshot) {
+    fn begin(
+        &mut self,
+        param_sequence: i32,
+        sequence: AsyncSeq,
+        generation: u64,
+        node: &NodeSnapshot,
+    ) {
         debug_assert!(self.pending.is_none());
         self.pending = Some(PropertyParamEnumeration {
+            param_sequence,
             sequence,
             source: NodeIdentity::with_object_serial(
                 ConnectionGeneration(generation),
@@ -108,6 +116,12 @@ impl PropertyParamBatch {
             bytes: 0,
             params: Vec::new(),
         });
+    }
+
+    fn accepts(&self, sequence: i32) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|batch| batch.param_sequence == sequence)
     }
 
     // Report only the transition to an excessive batch; later callbacks are dropped.
@@ -202,13 +216,13 @@ struct PortMetadataEnumeration {
 }
 
 impl PortMetadataEnumeration {
-    fn record_result(&mut self, result: i32) -> Result<(), spa::utils::result::Error> {
+    fn record_result(
+        &mut self,
+        result: Result<i32, spa::utils::result::Error>,
+    ) -> Result<(), spa::utils::result::Error> {
         self.param_sequence = None;
         self.sequence = None;
-        self.param_sequence = Some(match SpaResult::from_c(result).into_result()? {
-            SpaSuccess::Async(sequence) => sequence.raw(),
-            SpaSuccess::Sync(_) => self.enum_sequence,
-        });
+        self.param_sequence = Some(result?);
         Ok(())
     }
 
@@ -463,34 +477,13 @@ impl RegistryBindings {
                                         pending.port_serial,
                                         None,
                                     );
-                                    // Port::enum_params returns () in the pinned Rust API.
-                                    // Use the public native method table to retain its SPA
-                                    // result: remote callbacks carry the returned async token,
-                                    // which can differ from the caller's requested sequence.
-                                    // Proxy's raw pointer is private in the Rust API;
-                                    // find this still-owned proxy through its core-local ID.
-                                    let proxy = unsafe {
-                                        pw::sys::pw_core_find_proxy(
-                                            core_for_info.as_raw_ptr(),
-                                            port_for_info.upcast_ref().id(),
-                                        )
-                                    };
-                                    let result = if proxy.is_null() {
-                                        -libc::ENOENT
-                                    } else {
-                                        unsafe {
-                                            spa::spa_interface_call_method!(
-                                                proxy,
-                                                pw::sys::pw_port_methods,
-                                                enum_params,
-                                                pending.enum_sequence,
-                                                spa::param::ParamType::Meta.as_raw(),
-                                                0,
-                                                65,
-                                                std::ptr::null()
-                                            )
-                                        }
-                                    };
+                                    let result = port_for_info.enum_params(
+                                        pending.enum_sequence,
+                                        Some(spa::param::ParamType::Meta),
+                                        0,
+                                        65,
+                                        None,
+                                    );
                                     if let Err(error) = pending.record_result(result) {
                                         observations_for_info.set_source_metadata(
                                             port_id,
@@ -746,14 +739,16 @@ impl RegistryBindings {
                     .param(move |seq, id, index, _next, pod| {
                         let batch = if id == spa::param::ParamType::PropInfo {
                             &prop_info_batch_for_param
-                        } else if id == spa::param::ParamType::Props && seq != 1 {
+                        } else if id == spa::param::ParamType::Props {
                             &props_batch_for_param
                         } else {
-                            // Native enum replies carry an async transport sequence, not
-                            // our caller sequence. Subscription passes use literal seq=1;
-                            // the explicit enum plus barrier supplies the complete set.
                             return;
                         };
+                        // Subscription updates and superseded enumerations can
+                        // arrive before the core fence for this pass.
+                        if !batch.borrow().accepts(seq) {
+                            return;
+                        }
                         if let Some(pod) = pod {
                             let excessive = batch.borrow_mut().append(index, pod.as_bytes());
                             if excessive {
@@ -978,19 +973,37 @@ impl RegistryBindings {
                 if pending & bit == 0 || batch.borrow().pending.is_some() {
                     continue;
                 }
-                if bit == PROPS_PARAM {
-                    bound.node.subscribe_params(&[spa::param::ParamType::Props]);
-                }
-                bound.node.enum_params(enum_seq, Some(param), 0, u32::MAX);
+                let request = || {
+                    if bit == PROPS_PARAM {
+                        bound
+                            .node
+                            .subscribe_params(&[spa::param::ParamType::Props])?;
+                    }
+                    bound
+                        .node
+                        .enum_params(enum_seq, Some(param), 0, u32::MAX, None)
+                };
+                let param_sequence = match request() {
+                    Ok(sequence) => sequence,
+                    Err(error) => {
+                        self.model.borrow_mut().diagnostic =
+                            Some(format!("could not request {param:?} enumeration: {error}"));
+                        publish(&self.model, &self.latest, &self.notifier);
+                        continue;
+                    }
+                };
                 // `next` is pagination, not an enumeration terminator. A core
                 // barrier drains the complete indexed pass, including an empty one.
                 match self.core.sync(0) {
                     Ok(sequence) => {
                         let model = self.model.borrow();
                         if let Some(snapshot) = model.nodes.get(node_id) {
-                            batch
-                                .borrow_mut()
-                                .begin(sequence, model.generation, snapshot);
+                            batch.borrow_mut().begin(
+                                param_sequence,
+                                sequence,
+                                model.generation,
+                                snapshot,
+                            );
                             issued |= bit;
                         }
                     }
@@ -1013,7 +1026,10 @@ impl RegistryBindings {
             .ok_or_else(|| format!("node {node_id} is no longer available"))?;
         let pod =
             Pod::from_bytes(&bytes).ok_or_else(|| "serialized Props is not a POD".to_owned())?;
-        bound.node.set_param(spa::param::ParamType::Props, 0, pod);
+        bound
+            .node
+            .set_param(spa::param::ParamType::Props, 0, pod)
+            .map_err(|error| format!("could not submit Props: {error}"))?;
         if bound.property_params.get() & PROPS_PARAM != 0 {
             request_props_refresh(
                 &bound.requested_property_params,
@@ -1038,7 +1054,8 @@ impl RegistryBindings {
         };
         bound
             .node
-            .send_command(&spa::node::command::NodeCommand::new(command));
+            .send_command(&spa::node::command::NodeCommand::new(command))
+            .map_err(|error| format!("could not submit source command: {error}"))?;
         Ok(())
     }
 }
@@ -1284,7 +1301,7 @@ mod tests {
     fn source_metadata_uses_returned_async_sequence_before_completing_profile() {
         let mut batch = metadata_enumeration();
         let returned = AsyncSeq::from_seq(4).raw();
-        batch.record_result(returned).unwrap();
+        batch.record_result(Ok(returned)).unwrap();
         let bytes = acquisition_offer();
         let pod = Pod::from_bytes(&bytes).unwrap();
         // The requested sequence is not the token returned by this native port.
@@ -1301,11 +1318,11 @@ mod tests {
     fn source_metadata_rejects_superseded_sequences_and_preserves_caller_counter() {
         let mut batch = metadata_enumeration();
         let old = AsyncSeq::from_seq(4).raw();
-        batch.record_result(old).unwrap();
+        batch.record_result(Ok(old)).unwrap();
         assert_eq!(batch.enum_sequence, 11);
         batch.enum_sequence += 1;
         let current = AsyncSeq::from_seq(7).raw();
-        batch.record_result(current).unwrap();
+        batch.record_result(Ok(current)).unwrap();
         assert_eq!(batch.enum_sequence, 12);
         batch.append(old, spa::param::ParamType::Meta, 0, None);
         batch.append(current, spa::param::ParamType::Buffers, 0, None);
@@ -1322,10 +1339,18 @@ mod tests {
     #[test]
     fn source_metadata_sync_success_keeps_requested_sequence_and_error_clears_fences() {
         let mut batch = metadata_enumeration();
-        batch.record_result(0).unwrap();
+        batch.record_result(Ok(batch.enum_sequence)).unwrap();
         assert_eq!(batch.param_sequence, Some(11));
         batch.sequence = Some(AsyncSeq::from_seq(99));
-        assert!(batch.record_result(-libc::EIO).is_err());
+        assert!(
+            batch
+                .record_result(
+                    spa::utils::result::SpaResult::from_c(-libc::EIO)
+                        .into_result()
+                        .map(|_| 0)
+                )
+                .is_err()
+        );
         assert_eq!(batch.param_sequence, None);
         assert_eq!(batch.sequence, None);
         batch.append(11, spa::param::ParamType::Meta, 0, None);
@@ -1587,11 +1612,30 @@ mod tests {
     }
 
     #[test]
+    fn property_batch_accepts_only_the_returned_enumeration_token() {
+        let node = property_node();
+        let mut batch = PropertyParamBatch::new(PropertyParam::Props);
+        let first = AsyncSeq::from_seq(41).raw();
+        let second = AsyncSeq::from_seq(43).raw();
+        let fence = AsyncSeq::from_seq(42);
+        batch.begin(first, fence, 1, &node);
+        assert!(batch.accepts(first));
+        assert!(!batch.accepts(1)); // subscription
+        assert!(!batch.accepts(PROPS_ENUM_SEQ));
+        assert!(!batch.accepts(fence.raw()));
+        batch.finish(fence, 1, Some(&node)).unwrap();
+        assert!(!batch.accepts(first));
+        batch.begin(second, AsyncSeq::from_seq(44), 1, &node);
+        assert!(!batch.accepts(first));
+        assert!(batch.accepts(second));
+    }
+
+    #[test]
     fn prop_info_is_published_only_as_a_complete_ordered_batch() {
         let node = property_node();
         let sequence = AsyncSeq::from_seq(9);
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         // Real SPA callbacks use next=index+1, including the last descriptor.
         for index in (0..79).rev() {
             batch.append(index, vec![index as u8]);
@@ -1623,7 +1667,7 @@ mod tests {
         let sequence = AsyncSeq::from_seq(9);
         // Exact descriptor count is admitted, including catalogs larger than 79.
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         for index in 0..MAX_PROP_INFO_RECORDS as u32 {
             batch.append(index, [0]);
         }
@@ -1635,7 +1679,7 @@ mod tests {
         let record = vec![0; MAX_PROP_INFO_RECORD_BYTES];
         let count = MAX_PROP_INFO_BYTES / record.len();
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         for index in 0..count as u32 {
             batch.append(index, &record);
         }
@@ -1643,7 +1687,7 @@ mod tests {
 
         for case in 0..4 {
             let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-            batch.begin(sequence, 1, &node);
+            batch.begin(41, sequence, 1, &node);
             match case {
                 0 => {
                     batch.append(0, vec![0; MAX_PROP_INFO_RECORD_BYTES + 1]);
@@ -1683,7 +1727,7 @@ mod tests {
         node.prop_info = Arc::new(vec![(0, vec![0])]);
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
         let sequence = AsyncSeq::from_seq(9);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         assert!(batch.append(0, vec![0; MAX_PROP_INFO_RECORD_BYTES + 1]));
         let error = reject_property_batch(&mut node, PropertyParam::PropInfo);
         assert!(node.prop_info.is_empty());
@@ -1693,7 +1737,7 @@ mod tests {
         assert!(error.contains("PropInfo inspection budget exceeded"));
         assert!(batch.finish(sequence, 1, Some(&node)).is_none());
         // A fresh, complete pass is still possible after an owner metadata change.
-        batch.begin(AsyncSeq::from_seq(10), 1, &node);
+        batch.begin(41, AsyncSeq::from_seq(10), 1, &node);
         batch.append(0, [2]);
         assert_eq!(
             batch.finish(AsyncSeq::from_seq(10), 1, Some(&node)),
@@ -1707,7 +1751,7 @@ mod tests {
         node.prop_info = Arc::new(vec![(0, vec![0])]);
         let sequence = AsyncSeq::from_seq(9);
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         batch.append(0, vec![0]);
         invalidate_prop_info(&mut node, &mut batch);
         assert!(node.prop_info.is_empty());
@@ -1719,7 +1763,7 @@ mod tests {
         assert!(batch.pending.is_some());
         assert_eq!(batch.finish(sequence, 1, Some(&node)), None);
         assert!(batch.pending.is_none());
-        batch.begin(AsyncSeq::from_seq(10), 1, &node);
+        batch.begin(41, AsyncSeq::from_seq(10), 1, &node);
         batch.append(0, vec![2]);
         assert_eq!(
             batch.finish(AsyncSeq::from_seq(10), 1, Some(&node)),
@@ -1751,7 +1795,7 @@ mod tests {
         ] {
             let sequence = AsyncSeq::from_seq(9);
             let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-            batch.begin(sequence, 1, &node);
+            batch.begin(41, sequence, 1, &node);
             batch.append(0, vec![0]);
             assert_eq!(batch.finish(sequence, 1, Some(&changed)), None);
             assert!(batch.pending.is_none());
@@ -1759,7 +1803,7 @@ mod tests {
         for (generation, current) in [(2, Some(&node)), (1, None)] {
             let sequence = AsyncSeq::from_seq(9);
             let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
-            batch.begin(sequence, 1, &node);
+            batch.begin(41, sequence, 1, &node);
             batch.append(0, vec![0]);
             assert_eq!(batch.finish(sequence, generation, current), None);
             assert!(batch.pending.is_none());
@@ -1772,7 +1816,7 @@ mod tests {
         let sequence = AsyncSeq::from_seq(9);
         let mut batch = PropertyParamBatch::new(PropertyParam::PropInfo);
         batch.append(0, vec![0]);
-        batch.begin(sequence, 1, &node);
+        batch.begin(41, sequence, 1, &node);
         assert_eq!(batch.finish(AsyncSeq::from_seq(8), 1, Some(&node)), None);
         assert_eq!(batch.finish(sequence, 1, Some(&node)), Some(Vec::new()));
         assert!(batch.pending.is_none());
@@ -1797,7 +1841,7 @@ mod props_tests {
         let mut node = node();
         let mut batch = PropertyParamBatch::new(PropertyParam::Props);
         let sequence = AsyncSeq::from_seq(9);
-        batch.begin(sequence, 7, &node);
+        batch.begin(41, sequence, 7, &node);
         for index in (0..4).rev() {
             batch.append(index, [index as u8]);
         }
@@ -1809,7 +1853,7 @@ mod props_tests {
         );
         node.props = Arc::new(complete);
         node.props_revision += 1;
-        batch.begin(AsyncSeq::from_seq(10), 7, &node);
+        batch.begin(41, AsyncSeq::from_seq(10), 7, &node);
         batch.append(2, [8]);
         node.props = Arc::new(
             batch
@@ -1817,7 +1861,7 @@ mod props_tests {
                 .unwrap(),
         );
         assert_eq!(*node.props, vec![(2, vec![8])]);
-        batch.begin(AsyncSeq::from_seq(11), 7, &node);
+        batch.begin(41, AsyncSeq::from_seq(11), 7, &node);
         assert_eq!(
             batch.finish(AsyncSeq::from_seq(11), 7, Some(&node)),
             Some(Vec::new())
@@ -1860,7 +1904,7 @@ mod props_tests {
             ),
         ] {
             let mut batch = PropertyParamBatch::new(PropertyParam::Props);
-            batch.begin(AsyncSeq::from_seq(9), 7, &node);
+            batch.begin(41, AsyncSeq::from_seq(9), 7, &node);
             batch.append(0, [0]);
             assert_eq!(
                 batch.finish(AsyncSeq::from_seq(9), generation, current.as_ref()),
@@ -1870,7 +1914,7 @@ mod props_tests {
         let mut node = node;
         node.props = Arc::new(vec![(0, vec![0])]);
         let mut batch = PropertyParamBatch::new(PropertyParam::Props);
-        batch.begin(AsyncSeq::from_seq(9), 7, &node);
+        batch.begin(41, AsyncSeq::from_seq(9), 7, &node);
         invalidate_props(&mut node, &mut batch);
         assert!(node.props.is_empty());
         assert_eq!(node.props_revision, 5);
@@ -1890,7 +1934,7 @@ mod props_tests {
                 .collect(),
         ] {
             let mut batch = PropertyParamBatch::new(PropertyParam::Props);
-            batch.begin(AsyncSeq::from_seq(9), 7, &node);
+            batch.begin(41, AsyncSeq::from_seq(9), 7, &node);
             for (index, bytes) in records {
                 batch.append(index, bytes);
             }
@@ -1912,7 +1956,7 @@ mod props_tests {
             let mut batch = PropertyParamBatch::new(PropertyParam::Props);
             let requested = Cell::new(PROP_INFO_PARAM | PROPS_PARAM);
             if pending {
-                batch.begin(AsyncSeq::from_seq(9), 7, &node);
+                batch.begin(41, AsyncSeq::from_seq(9), 7, &node);
                 batch.append(0, [20]);
             }
             request_props_refresh(&requested, &mut batch);
@@ -1930,7 +1974,7 @@ mod props_tests {
             assert!(batch.pending.is_none());
             // Only the next complete pass is eligible; disappeared indices stay gone.
             assert_eq!(PROPS_PARAM & !requested.get(), PROPS_PARAM);
-            batch.begin(AsyncSeq::from_seq(10), 7, &node);
+            batch.begin(41, AsyncSeq::from_seq(10), 7, &node);
             batch.append(2, [30]);
             assert_eq!(
                 batch.finish(AsyncSeq::from_seq(10), 7, Some(&node)),

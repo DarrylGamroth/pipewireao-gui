@@ -41,7 +41,7 @@ token if required. Use **Connection…** to switch sessions after connecting.
 ## Inspect satellite spots
 
 To compare measured spots with a live image, use [Detector layers](docs/gui-guide.md#focal-plane-detector-layers)
-on a configured desktop or browser view. The standalone monitor below also
+and the matching analysis table on desktop, browser or terminal. The standalone monitor also
 shows history and commissioning alerts.
 
 Choose **File → Satellite spots…** on the desktop or press **F8** in the
@@ -94,9 +94,9 @@ picker. The native connection still verifies the selected session's identity.
 
 ## Build and test
 
-CI uses Rust 1.100.0 and the published PipeWireAO SDK 4.0.2 built from the
-[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/156daf39e1ecfab590d045c6b6672acdbed3f49f).
-Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v4.0.2%2B0)
+CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.0 built from the
+[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/337bd2bb1623747af6822b1d9c7844525a6b12fe).
+Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.0%2B0)
 or build that core revision locally. The native Rust bindings are pinned to
 the matching public API. On Debian or Ubuntu, install
 `clang`, `libclang-dev`, `libgtk-3-dev`, `libcfitsio-dev`, and `pkg-config`.

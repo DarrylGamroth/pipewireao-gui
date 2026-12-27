@@ -129,7 +129,7 @@ function main(arguments=ARGS)
         video_id = wait_for_named_node(connection, VIDEO_NODE)
         source = create_object(
             connection.core,
-            "spa-node-factory",
+            SPA_NODE_FACTORY,
             Node;
             properties=source_properties(options),
         )

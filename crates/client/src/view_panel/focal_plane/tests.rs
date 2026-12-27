@@ -205,13 +205,6 @@ fn observation_lifetime_and_matching() {
 fn calibrated_labels_and_invalid_measurements() {
     let (view, mut snapshot) = detector(true);
     let overlay = view.ndarray().focal_plane.as_ref().unwrap();
-    let layers = SpotLayers {
-        flux: true,
-        widths: true,
-        amplitude: true,
-        phase: true,
-        ..Default::default()
-    };
     let mut data = vec![0., 20., 30., 42., 0., 2., 1., 0., 0., -0.5];
     data.extend([0., 10., 10., 42., 0., 2., 1., 8., 0., 0.]);
     data.extend([2., 20., 30., 42., 0., 2., 1., 0., 0., 0.]);
@@ -221,11 +214,15 @@ fn calibrated_labels_and_invalid_measurements() {
         .insert(id(2), packet_frame(2, ORDERS, &data));
     let image = snapshot.ndarray_frame(id(1)).unwrap();
     let matched = overlay.matched(&snapshot, image).unwrap();
+    let table = overlay.table(&snapshot, Some(image)).unwrap();
     assert_eq!(
-        matched.label(0, layers),
-        "1 · F 4.200e1 · 2.00 × 1.00 px · A 0.500 · -1.571 rad"
+        table.rows[0],
+        [
+            "1", "20.00", "30.00", "4.200e1", "2.00", "1.00", "0.500", "-1.571", "OK"
+        ]
     );
-    assert!(matched.label(1, layers).ends_with("No fringe"));
+    assert_eq!(table.rows[1][8], "Unpaired");
+    assert_eq!(table.rows[2][8], "Saturated");
     assert_eq!(matched.position(&overlay.spec, 2), None);
     assert_eq!(matched.position(&overlay.spec, 3), None);
 }
@@ -263,10 +260,6 @@ fn detector_paints_registered_pixels_and_retains_layer_choices() {
         let (mut view, snapshot) = detector(scc);
         let layers = SpotLayers {
             apertures: true,
-            flux: true,
-            widths: true,
-            amplitude: true,
-            phase: true,
             ..Default::default()
         };
         view.ndarray_mut().display.spot_layers = layers;
@@ -307,7 +300,7 @@ fn detector_paints_registered_pixels_and_retains_layer_choices() {
             })
             .collect::<Vec<_>>();
         assert!(text.iter().any(|s| s == "Measured centroids"), "{text:?}");
-        assert_eq!(text.iter().any(|s| s == "Fringe phase"), scc);
+        assert!(!text.iter().any(|s| s == "Fringe phase"));
     }
 }
 
@@ -341,4 +334,41 @@ fn missing_products_remove_only_the_affected_markers() {
     let mut intents = vec![];
     overlay.request("science", &mut intents, true);
     assert_eq!(intents.len(), 1);
+}
+
+#[test]
+fn measurements_move_to_an_independent_analysis_panel() {
+    let doc = parse_and_validate(EXAMPLE, ConfigLimits::DEFAULT).unwrap();
+    let mut panels = ViewPanel::from_document(&doc);
+    assert_eq!(panels.len(), 4);
+    for (i, scc) in [true, false].into_iter().enumerate() {
+        let (mut detector, mut snapshot) = detector(scc);
+        let table = &mut panels[i + 2];
+        assert_ne!(table.id(), detector.id());
+        table.update(&snapshot);
+        let labels = |view: &mut ViewPanel, snapshot: &ClientSnapshot| {
+            draw(view, snapshot, PanelContent::Display)
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let cells = labels(table, &snapshot);
+        assert!(cells.iter().any(|s| s == "Flux"), "{cells:?}");
+        assert_eq!(cells.iter().any(|s| s == "-1.571"), scc);
+        assert!(
+            labels(&mut detector, &snapshot)
+                .iter()
+                .all(|s| !s.contains(" · "))
+        );
+        snapshot.ndarray_frames.get_mut(&id(2)).unwrap().acquisition = None;
+        assert!(
+            labels(table, &snapshot)
+                .iter()
+                .any(|s| s == "No spot measurements for this exposure")
+        );
+    }
 }

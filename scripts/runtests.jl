@@ -205,21 +205,21 @@ end
     node = Global(
         UInt32(10),
         UInt32(0),
-        "PipeWire:Interface:Node",
+        NODE_INTERFACE,
         UInt32(3),
         Dict("node.name" => "video-source"),
     )
     duplicate = Global(
         UInt32(11),
         UInt32(0),
-        "PipeWire:Interface:Node",
+        NODE_INTERFACE,
         UInt32(3),
         Dict("node.name" => "video-source"),
     )
     port = Global(
         UInt32(21),
         UInt32(0),
-        "PipeWire:Interface:Port",
+        PORT_INTERFACE,
         UInt32(3),
         Dict("node.id" => "10", "port.direction" => "out"),
     )
@@ -230,7 +230,7 @@ end
     camera = Global(
         UInt32(30),
         UInt32(0),
-        "PipeWire:Interface:Node",
+        NODE_INTERFACE,
         UInt32(3),
         Dict("node.name" => "egrabber_source.camera-serial"),
     )
@@ -240,7 +240,7 @@ end
     @test EGrabber.created_source_node([node, duplicate, camera], UInt32(11)).id == UInt32(11)
     @test_throws EGrabber.TestGraphError EGrabber.created_source_node([node, camera], UInt32(99))
     @test_throws EGrabber.TestGraphError EGrabber.created_source_node([node, port], UInt32(21))
-    unnamed = Global(UInt32(31), UInt32(0), "PipeWire:Interface:Node", UInt32(3), Dict{String,String}())
+    unnamed = Global(UInt32(31), UInt32(0), NODE_INTERFACE, UInt32(3), Dict{String,String}())
     @test_throws EGrabber.TestGraphError EGrabber.created_source_node([unnamed], UInt32(31))
 end
 

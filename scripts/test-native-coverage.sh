@@ -11,7 +11,7 @@ browser_assets=$(realpath -- "$2")
 report=$(realpath -m -- "$3")
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 host_tools="$PWD/tools/module-review"
-build_sdk=$(pkg-config --variable=prefix libpipewire-ao-0.3)
+build_sdk=$(pkg-config --variable=prefix libpipewire-ao-5.0)
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 mkdir -m 700 "$scratch/runtime"
@@ -28,7 +28,7 @@ scripts/test-native-registry.sh cargo llvm-cov --locked --workspace --lib --no-r
 PIPEWIREAO_GUI_ENGINEERING_TEST_SDK="$build_sdk" \
     cargo llvm-cov --locked --workspace --lib --no-report -- \
     engineering_live_tests --ignored --test-threads=1
-flags=$(pkg-config --cflags --libs libpipewire-ao-0.3)
+flags=$(pkg-config --cflags --libs libpipewire-ao-5.0)
 read -r -a pipewire_flags <<< "$flags"
 cc "$host_tools/host.c" "${pipewire_flags[@]}" -o "$scratch/module-host"
 

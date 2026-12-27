@@ -34,6 +34,7 @@ pub enum Panel {
     RequestHistory,
     Graph,
     EventLog,
+    SatelliteSpots,
     Mirror(usize),
     Wfs(usize),
     Chart(usize),
@@ -53,6 +54,10 @@ impl Panel {
             Self::Transaction => app.show_page(Page::Transaction),
             Self::RequestHistory => app.show_page(Page::RequestHistory),
             Self::Graph => app.show_page(Page::Graph),
+            Self::SatelliteSpots => {
+                app.satellite_spots.get_or_insert_with(Default::default);
+                app.show_page(Page::SatelliteSpots);
+            }
             Self::EventLog => app.show_page(Page::EventLog),
             Self::Mirror(index) => {
                 app.mirrors.select_panel(index);
@@ -636,10 +641,25 @@ fn catalog_groups(app: &App) -> Vec<Group<PanelTab>> {
 }
 
 pub fn groups(app: &App, checked: &[Panel]) -> Vec<Group<Panel>> {
-    catalog_groups(app)
+    let mut groups: Vec<_> = catalog_groups(app)
         .into_iter()
         .map(|group| terminal_group(app, group, checked))
-        .collect()
+        .collect();
+    groups.push(Group::new(
+        "local-snapshots",
+        "Local files",
+        vec![WorkspacePanel {
+            id: Panel::SatelliteSpots,
+            label: "Satellite spots".into(),
+            title: "Satellite spots".into(),
+            status: String::new(),
+            details: "F8 · Standalone analysis".into(),
+            visible: checked.contains(&Panel::SatelliteSpots),
+            chart: false,
+            removable: false,
+        }],
+    ));
+    groups
 }
 
 pub fn layout_catalog(app: &App) -> Vec<(LayoutPanel, Panel, String)> {
@@ -665,6 +685,11 @@ pub fn layout_catalog(app: &App) -> Vec<(LayoutPanel, Panel, String)> {
     }
     let mut out = Vec::new();
     collect(app, catalog_groups(app), &mut out);
+    out.push((
+        LayoutPanel::SatelliteSpots,
+        Panel::SatelliteSpots,
+        "Satellite spots".into(),
+    ));
     out
 }
 
@@ -727,6 +752,7 @@ pub fn focused_panel(app: &App) -> Option<Panel> {
         Page::Transaction => Some(Panel::Transaction),
         Page::RequestHistory => Some(Panel::RequestHistory),
         Page::Graph => Some(Panel::Graph),
+        Page::SatelliteSpots => Some(Panel::SatelliteSpots),
         Page::EventLog => Some(Panel::EventLog),
         Page::Mirrors if app.mirrors.has_panels() => Some(Panel::Mirror(index)),
         Page::Wfs if app.wfs.has_sensors() => Some(Panel::Wfs(app.wfs.selected())),
@@ -764,6 +790,7 @@ fn arranged_panels(app: &App) -> Option<Vec<Panel>> {
             .iter()
             .filter_map(|id| match id {
                 LayoutPanel::Tab(tab) => catalog_panel(app, tab),
+                LayoutPanel::SatelliteSpots => Some(Panel::SatelliteSpots),
                 LayoutPanel::RequestHistory => Some(Panel::RequestHistory),
             })
             .collect()
@@ -887,6 +914,9 @@ pub fn apply(app: &mut App, action: Action<Panel>) {
     } else {
         let was_focused = focused_panel(app) == Some(panel);
         app.workspace.forget_panel(panel);
+        if panel == Panel::SatelliteSpots {
+            app.satellite_spots = None;
+        }
         if let Panel::Chart(index) = panel {
             app.measurements.set_open(index, false);
         }

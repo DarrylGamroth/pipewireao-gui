@@ -37,9 +37,9 @@ jobs:
           sdk="$RUNNER_TEMP/pipewireao-sdk"
           archive="$RUNNER_TEMP/pipewireao-sdk.tar.gz"
           curl --fail --location --retry 3 \
-            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v4.0.2%2B0/PipeWireAO.v4.0.2.x86_64-linux-gnu.tar.gz' \
+            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v5.0.0%2B0/PipeWireAO.v5.0.0.x86_64-linux-gnu.tar.gz' \
             --output "$archive"
-          echo "55dfdba8eeee6eada025fecc983931ab6c719fc70c8792432e8223728be87ef4  $archive" | sha256sum --check
+          echo "a6bfd4e3fef1029a02feaecdc6abc59adf8ab33bd6182ab2464034f283971319  $archive" | sha256sum --check
           mkdir -p "$sdk"
           tar -xzf "$archive" -C "$sdk"
           mkdir -m 700 "$RUNNER_TEMP/pipewireao-runtime"
@@ -47,8 +47,8 @@ jobs:
             echo "PKG_CONFIG_PATH=$sdk/lib/pkgconfig"
             echo "LD_LIBRARY_PATH=$sdk/lib"
             echo "PIPEWIREAO_CONFIG_DIR=$sdk/share/pipewire-ao"
-            echo "PIPEWIREAO_MODULE_DIR=$sdk/lib/pipewire-ao-0.3"
-            echo "PIPEWIREAO_SPA_PLUGIN_DIR=$sdk/lib/spa-ao-0.2"
+            echo "PIPEWIREAO_MODULE_DIR=$sdk/lib/pipewire-ao-5.0"
+            echo "PIPEWIREAO_SPA_PLUGIN_DIR=$sdk/lib/spa-ao-5.0"
             echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/pipewireao-runtime"
           } >> "$GITHUB_ENV"
           echo "$sdk/bin" >> "$GITHUB_PATH"

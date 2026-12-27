@@ -2,6 +2,7 @@
 name = "pipewireao-bridge"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT"
 publish = false
 
@@ -14,7 +15,7 @@ serde_json = "1"
 sha2 = "0.10"
 serde_yaml_ng = "=0.10.0"
 
-pipewire = { package = "pipewire-ao", git = "https://github.com/DarrylGamroth/PipeWireAO-rs.git", rev = "0897f4137df53cf89f19fda1d6233f434c931b5b", features = ["v1_2_0"] }
+pipewire.workspace = true
 libc = "0.2"
 rustix = { version = "1", features = ["net", "event", "process"] }
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }

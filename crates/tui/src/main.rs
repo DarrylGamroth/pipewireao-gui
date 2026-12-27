@@ -32,10 +32,19 @@ const VIEW_LIMITS: ConfigLimits = ConfigLimits::DEFAULT;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
+    let mut remote = None;
     let mut config = None;
     let mut target = None;
     while let Some(option) = args.next() {
         match option.to_str() {
+            Some("--pipewire-remote") if remote.is_none() => {
+                remote = Some(
+                    args.next()
+                        .ok_or("Missing observation remote")?
+                        .into_string()
+                        .map_err(|_| "Invalid observation remote")?,
+                );
+            }
             Some("--view-config") if config.is_none() => {
                 config = Some(PathBuf::from(
                     args.next().ok_or("Missing view configuration path")?,
@@ -53,7 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 target = Some(Target { graph, property });
             }
             Some("-h" | "--help") => {
-                println!("Usage: pipewireao-tui [--view-config FILE] [--edit GRAPH PROPERTY]");
+                println!(
+                    "Usage: pipewireao-tui [--view-config FILE] [--pipewire-remote SOCKET] [--edit GRAPH PROPERTY]"
+                );
                 return Ok(());
             }
             _ => return Err(format!("Unsupported option {option:?}").into()),
@@ -82,6 +93,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.configure_simulators();
     arrange::restore(&mut app, arrange::storage_path(config.as_deref()));
     app.detach_views();
+    if let Some(remote) = remote {
+        app.observe_remote(remote)?;
+    }
     ratatui::run(|terminal| {
         let _capture = TerminalEvents;
         // Report clicks and wheel events using SGR coordinates.
@@ -117,7 +131,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         app.workspace.resize(area.width);
         let panels = view::displayed_panels(area, app);
         redraw |= app.poll_visible(&panels);
-        redraw |= app.satellite_spots.is_some();
+        redraw |= panels.contains(&workspace::Panel::SatelliteSpots);
         if redraw {
             terminal.draw(|frame| {
                 mouse = view::draw(frame, app);
@@ -149,7 +163,6 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                     }
                     redraw = true;
                 }
-                Event::Mouse(_) if app.satellite_spots.is_some() => {}
                 Event::Mouse(event) => redraw = mouse.handle(app, event),
                 Event::FocusLost => redraw |= app.cancel_release_confirmation(),
                 Event::Resize(width, height) => {

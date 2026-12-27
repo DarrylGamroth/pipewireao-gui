@@ -182,9 +182,9 @@ pub(super) fn sample_buffer_parameters_with_metadata(
     metadata: &[MetadataLayout],
 ) -> Result<Vec<Vec<u8>>, String> {
     let byte_count =
-        i32::try_from(byte_count).map_err(|_| "sample byte count exceeds SPA Int".to_owned())?;
+        i64::try_from(byte_count).map_err(|_| "sample byte count exceeds SPA Long".to_owned())?;
     let stride =
-        i32::try_from(stride).map_err(|_| "sample buffer stride exceeds SPA Int".to_owned())?;
+        i64::try_from(stride).map_err(|_| "sample buffer stride exceeds SPA Long".to_owned())?;
     let memory_types = [
         spa::buffer::DataType::MemPtr,
         spa::buffer::DataType::MemFd,
@@ -214,11 +214,11 @@ pub(super) fn sample_buffer_parameters_with_metadata(
             Property::new(spa::param::BufferProperties::Blocks.as_raw(), Value::Int(1)),
             Property::new(
                 spa::param::BufferProperties::Size.as_raw(),
-                Value::Int(byte_count),
+                Value::Long(byte_count),
             ),
             Property::new(
                 spa::param::BufferProperties::Stride.as_raw(),
-                Value::Int(stride),
+                Value::Long(stride),
             ),
             Property::new(
                 spa::param::BufferProperties::DataType.as_raw(),
