@@ -3544,3 +3544,34 @@ fn standalone_panel_tiles_and_respects_session_authority() {
     app.key(KeyCode::F(8));
     assert!(!crate::workspace::layout_panels(&app).contains(&Panel::SatelliteSpots));
 }
+
+#[test]
+fn standalone_observation_preserves_the_read_only_session_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    // A disconnected observation socket must never fall back to a session.
+    let remote = directory.path().join("standalone").display().to_string();
+    let mut app = App::new(None, None);
+    app.wfs.configure(Some(&crate::wfs::tests::views()));
+    assert!(app.observe_remote("   ".into()).is_err());
+    assert!(app.observation.is_none());
+
+    app.observe_remote(remote.clone()).unwrap();
+    assert!(app.page == Page::Wfs);
+    app.poll_visible(&[Panel::Wfs(0), Panel::Session]);
+    assert_eq!(app.observed_remote.as_deref(), Some(remote.as_str()));
+    assert!(app.observation.is_some());
+    assert!(app.selected.is_none());
+    assert!(app.target.is_none());
+    assert!(!app.rtc.snapshot_ref().fresh_status);
+    assert!(!app.selected_owner_matches());
+}
+
+#[test]
+fn standalone_observation_rejects_edit_targets_and_selected_sessions() {
+    let (mut app, _) = app();
+    app.binding = None;
+    assert!(app.observe_remote("unused".into()).is_err());
+    app.target = None;
+    assert!(app.observe_remote("unused".into()).is_err());
+    assert_eq!(app.observed_remote.as_deref(), Some("fixture-remote"));
+}
