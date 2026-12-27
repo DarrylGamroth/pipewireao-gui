@@ -23,8 +23,8 @@ checkout() {
     git -C "$directory" fetch --quiet --depth 1 "https://github.com/DarrylGamroth/$repository.git" "$commit"
     git -C "$directory" checkout --quiet --detach FETCH_HEAD
 }
-checkout pipewireao-spa-plugins-core 4eff0b558e208921c2658f00fa3a47c201591dab "$destination/core"
-checkout pipewireao-spa-plugin-fits 87d90080d7d017271b3bd84eccdce08ee19d88bc "$destination/fits"
+checkout pipewireao-spa-plugins-core 2a058522e3ff45c7bc6b8eebb5304b2fb3ee5ea4 "$destination/core"
+checkout pipewireao-spa-plugin-fits a50f447f67585efc4e15a32894a6970ab28285ba "$destination/fits"
 
 export PKG_CONFIG_PATH="$sdk/lib/pkgconfig" LD_LIBRARY_PATH="$sdk/lib"
 meson setup "$destination/core-build" "$destination/core" --auto-features=disabled --prefix "$destination/headers"
