@@ -2469,7 +2469,7 @@ dependencies = [
 [[package]]
 name = "libspa-ao"
 version = "0.12.0"
-source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fe6a63758d8ac4e5f893d5cf494fec8e94bc4883#fe6a63758d8ac4e5f893d5cf494fec8e94bc4883"
 dependencies = [
  "bitflags 2.13.1",
  "cc",
@@ -2484,7 +2484,7 @@ dependencies = [
 [[package]]
 name = "libspa-ao-sys"
 version = "0.12.0"
-source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fe6a63758d8ac4e5f893d5cf494fec8e94bc4883#fe6a63758d8ac4e5f893d5cf494fec8e94bc4883"
 dependencies = [
  "bindgen",
  "cc",
@@ -3570,7 +3570,7 @@ dependencies = [
 [[package]]
 name = "pipewire-ao"
 version = "0.12.0"
-source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fe6a63758d8ac4e5f893d5cf494fec8e94bc4883#fe6a63758d8ac4e5f893d5cf494fec8e94bc4883"
 dependencies = [
  "bitflags 2.13.1",
  "libc",
@@ -3583,7 +3583,7 @@ dependencies = [
 [[package]]
 name = "pipewire-ao-sys"
 version = "0.12.0"
-source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fb18b50e34345c3a40fef4e90059efed6d74ce06#fb18b50e34345c3a40fef4e90059efed6d74ce06"
+source = "git+https://github.com/DarrylGamroth/PipeWireAO-rs.git?rev=fe6a63758d8ac4e5f893d5cf494fec8e94bc4883#fe6a63758d8ac4e5f893d5cf494fec8e94bc4883"
 dependencies = [
  "bindgen",
  "libspa-ao-sys",

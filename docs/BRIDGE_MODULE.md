@@ -37,9 +37,12 @@ pipewireao-bridge --config bridge.conf
 ```
 
 The same name/args fit the standard `context.modules` configuration of a
-separate host. The standalone executable is now a thin local context/module
-loader using the same module. Neither host installs it into the selected remote
-daemon. The local developer host and opt-in Playwright workflow are in
+separate host. The standalone host owns a PipeWireAO-rs `LocalModule` in
+its own context. SIGINT and SIGTERM stop the loop and the owner unloads the
+module before the context is released. If the module retires first, the
+`on_free` callback stops the loop after the destroy hooks have run and the
+host reports an unexpected shutdown. The remote daemon stays independent.
+The local developer host and opt-in Playwright workflow are in
 [`tools/module-review/README.md`](../tools/module-review/README.md).
 
 Remote shutdown synchronization now waits at most two seconds before normal

@@ -2,14 +2,20 @@
 
 The CI smoke test launches a private PipeWire core and loads and unloads the
 bridge twice. It checks listener closure, advertised capabilities and cleanup
-of the local host's threads. Use the same PipeWireAO SDK environment as
+of the local host's threads. It also starts the standalone Rust host, checks
+HTTP readiness before SIGINT and SIGTERM, and distinguishes a rejected module
+load from a module that retires after loading. The latter case uses the
+[retirement fixture](retire.c) in a private module directory.
+Use the same PipeWireAO SDK environment as
 [the build instructions](../../README.md#build-and-test), with the SDK
 `bin` directory on `PATH`.
 
 ```sh
-cargo build --locked -p pipewireao-module-protocol-web
+cargo build --locked -p pipewireao-module-protocol-web -p pipewireao-bridge
 cc tools/module-review/host.c $(pkg-config --cflags --libs libpipewire-ao-5.0) -o /tmp/gui-module-host
-python3 tools/module-review/smoke.py /tmp/gui-module-host target/debug/libpipewire_module_protocol_web.so
+cc -shared -fPIC tools/module-review/retire.c $(pkg-config --cflags --libs libpipewire-ao-5.0) -o /tmp/gui-retire.so
+python3 tools/module-review/smoke.py /tmp/gui-module-host target/debug/libpipewire_module_protocol_web.so \
+    --bridge target/debug/pipewireao-bridge --retiring-module /tmp/gui-retire.so
 ```
 
 For module arguments and standalone hosting, see [the bridge module
