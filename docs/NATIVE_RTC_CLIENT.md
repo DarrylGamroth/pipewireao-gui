@@ -73,13 +73,60 @@ changed verdict. The previous reader rejected `foreign-17`. Valid foreign
 receipts for 17–19 now leave the client healthy, both idle and awaiting
 Status. These operations remain unavailable for submission. Ordinary
 operation 13 is distinct from [guarded Close](https://github.com/DarrylGamroth/pipewireao-gui/issues/11).
-[Live multi-controller testing](https://github.com/DarrylGamroth/pipewireao-gui/issues/12)
-remains separate.
 
 Work started from `f9e76fb` on `codex/gui-session13` in the clean
 `gui-port14` worktree. The workspace passed 1,997 tests with 29 ignored.
 Local coverage checks exercised all 35 changed production lines and
 90.82% of workspace lines.
+
+### Live multi-controller selection on SDK 5.0.1
+
+[GUI #12](https://github.com/DarrylGamroth/pipewireao-gui/issues/12)
+uses the [RTC reader expectations](https://github.com/DarrylGamroth/pipewireao-rtc/blob/d26b01515e0da06747a38d98550cbbdbebac8d94/test/data/native-session-v1/README.md#format-and-expectations).
+The owner broadcasts completions to all subscribers. Readers validate known
+optional operations even when they cannot send them. An accepted foreign
+completion advances the observed token and cannot resolve a pending request.
+A matching reply must have the same endpoint incarnation, controller identity,
+token and operation. Malformed records and conflicting terminals still fail.
+An unknown mutation outcome never authorizes replay.
+
+Run `scripts/check-native-session.sh` with the SDK selected by pkg-config.
+The [Julia fixture](../scripts/check-controllers.jl) starts from the same
+graph-free session as the read-only adapter check. A Julia controller sends
+two updates per case on a private core. The [Rust test](../crates/native/src/native_rtc/session/tests/transport.rs)
+checks the first completion on an idle client and again on a newly attached
+client. The fixture advertises the second accepted token and waits for the
+new client's Status request before admitting it. It republishes the retained
+completion, finishes the second update, then handles Status. A test-only
+callback trace verifies both foreign deliveries while Status is pending.
+Only the fresh Status matches. A second Status succeeds on the same connection.
+
+On 29 December 2026, the observer at `430a2af` passed both operation 14 cases
+and failed on the first operation 17 completion with `unknown runner operation`.
+It decoded the foreign operation using the GUI command set before correlation.
+The existing observer change in `2f5e190` covers 17–19. Starting from clean
+`24cfd31` on `codex/gui-controller12` in `gui-controller12`, all eight
+cases passed with Rust 1.101.0, Julia 1.13.5, RTC 0.10.11 at `d26b0151`,
+PipeWireAO.jl 0.10.1 and PipeWireAO_jll 5.0.1+0.
+
+| Foreign operation | Success | Negative completion (−EIO) |
+| --- | --- | --- |
+| 14, file parameter | Pass | Pass |
+| 17, inline NDArray | Pass | Pass |
+| 18, SRTC array | Pass | Pass |
+| 19, SRTC property | Pass | Pass |
+
+The Configuring session generated the negative completions through normal
+dispatch. Successful graph results used RTC fixture payloads with the real
+admitted identities and tokens. This verifies native delivery and selection.
+No graph adoption, hardware behavior or timing was measured.
+
+The standalone read-only adapter check, 339 interoperability assertions and
+106 guarded Close assertions passed. The workspace passed 1,998 tests with
+31 ignored by default, plus five subprocess checks. Formatting, Clippy and
+the shared WASM check passed. Workspace, private registry, engineering and
+multi-controller tests covered 93,847 of 102,698 lines (91.38%), including
+all executable changes in the native callback.
 
 ## First Close after recovery release
 

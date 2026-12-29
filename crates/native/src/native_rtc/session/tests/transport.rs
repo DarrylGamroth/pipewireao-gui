@@ -439,3 +439,132 @@ fn rtc_session_observer() {
         }
     }
 }
+
+// Capture callback order only on the live test thread. Inspecting last_completion
+// after selection would lose all evidence overwritten by the Status reply.
+#[derive(Debug)]
+struct Delivery {
+    reply: ReplyHeader,
+    pending: Option<RequestHeader>,
+    matched: bool,
+}
+
+thread_local! {
+    static DELIVERIES: RefCell<Option<Vec<Delivery>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn trace_completion(state: &Observation, bytes: &[u8]) {
+    DELIVERIES.with_borrow_mut(|trace| {
+        if let Some(trace) = trace
+            && let Ok(reply) =
+                envelope::decode_reply(bytes, ReplyKind::Completion, ReplyBound::Lifecycle)
+        {
+            trace.push(Delivery {
+                reply: reply.header,
+                pending: state.pending,
+                matched: state.matched.is_some(),
+            });
+        }
+    });
+}
+
+#[test]
+#[ignore = "scripts/check-native-session.sh provides a private core and a Julia controller"]
+fn live_multi_controller_selection() {
+    use crate::native_rtc::session::{client, discovery};
+    let runtime = std::env::var_os("GUI_CONTROLLER_FIXTURE").unwrap();
+    let dir = Path::new(&runtime);
+    let [entry] = discovery::list_sessions(dir)
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one private session"));
+    let record = entry.record.unwrap();
+    assert_eq!(Path::new(&record.remote), dir.join("pipewire-ao-0"));
+    let deadline = || Instant::now() + Duration::from_secs(45);
+    let binding = Binding::new(
+        record.remote.clone(),
+        record.node_name.clone(),
+        record.owner_pid,
+        record.incarnation,
+    )
+    .unwrap()
+    .for_session(record.session_id.clone())
+    .unwrap();
+    let mut idle = Client::connect(binding, deadline()).unwrap();
+    let mut previous = 0;
+    let mut peer = None;
+    for operation in [14, 17, 18, 19] {
+        for result in [0, -5] {
+            let case = format!("{operation}-{result}");
+            println!("checking foreign operation {operation} with result {result}");
+            fs::write(dir.join(format!("start-{case}")), []).unwrap();
+            idle.poll_until(deadline(), |s| {
+                s.last_completion
+                    .as_ref()
+                    .is_some_and(|(t, _)| *t > previous)
+            })
+            .unwrap();
+            let retained = {
+                let state = idle.observation.borrow();
+                assert!(state.pending.is_none() && state.matched.is_none());
+                let bytes = &state.last_completion.as_ref().unwrap().1;
+                let h = envelope::decode_reply(bytes, ReplyKind::Completion, ReplyBound::Lifecycle)
+                    .unwrap()
+                    .header;
+                assert_eq!(
+                    (h.operation, h.result, h.token),
+                    (operation, result, previous + 1)
+                );
+                assert_ne!(Some(h.controller), state.identity);
+                assert_eq!(h.controller, *peer.get_or_insert(h.controller));
+                h
+            };
+            // The owner advertises a second accepted update, keeping the first
+            // completion until the selecting client's Status is on the wire.
+            idle.poll_until(deadline(), |s| s.max_token == retained.token + 1)
+                .unwrap();
+            DELIVERIES.set(Some(Vec::new()));
+            let mut connection = client::select_direct_session(&record, deadline()).unwrap();
+            let trace = DELIVERIES.take().unwrap();
+            let client::InitialStatus::Session(status) = &connection.initial_status;
+            let own = status.header;
+            assert_eq!(own.token, retained.token + 2);
+            assert_ne!(own.controller, retained.controller);
+            assert_eq!(connection.selected.status.query_token, own.token);
+            assert!(
+                trace
+                    .iter()
+                    .any(|d| d.reply == retained && d.pending.is_none() && !d.matched),
+                "{case}: {trace:?}"
+            );
+            for token in [retained.token, retained.token + 1] {
+                let expected = ReplyHeader { token, ..retained };
+                assert!(
+                    trace.iter().any(|d| d.reply == expected
+                        && !d.matched
+                        && d.pending.is_some_and(|p| same_request(own, p))),
+                    "{case}: {trace:?}"
+                );
+            }
+            assert!(
+                trace.iter().any(|d| d.reply == own
+                    && d.matched
+                    && d.pending.is_some_and(|p| same_request(own, p))),
+                "{case}: {trace:?}"
+            );
+            let next = connection.request(&Command::Status, deadline()).unwrap();
+            assert!(matches!(next, Reply::SessionCompletion(_)));
+            assert_eq!(
+                next.header(),
+                ReplyHeader {
+                    token: own.token + 1,
+                    ..own
+                }
+            );
+            previous = next.header().token;
+            idle.poll_until(deadline(), |s| s.max_token == previous)
+                .unwrap();
+            idle.poll_health().unwrap();
+        }
+    }
+}
