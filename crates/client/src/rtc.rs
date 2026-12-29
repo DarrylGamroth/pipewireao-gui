@@ -283,6 +283,8 @@ pub enum RtcCommand {
     },
     Reset,
     PropertiesSet {
+        /// Present only for a first close after recovery release.
+        guard: Option<Box<RecoveryClose>>,
         graph: String,
         values: BTreeMap<String, RtcScalar>,
     },
@@ -639,5 +641,7 @@ mod updates;
 pub use updates::{UpdateBatch, UpdateProgress, transaction_graph};
 
 mod correction_loops;
-pub use correction_loops::{CorrectionLoops, LoopAction, LoopIntent, background_read};
+pub use correction_loops::{
+    CorrectionLoops, LoopAction, LoopIntent, RecoveryClose, background_read,
+};
 pub(crate) use correction_loops::{observed_loop, request_matches};

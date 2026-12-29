@@ -98,6 +98,7 @@ pub(super) fn matches_target(
         RtcCommand::PropertiesSet {
             graph: target,
             values,
+            ..
         } if !parameter => target == graph.trim() && values.contains_key(member.trim()),
         RtcCommand::Parameter {
             graph: target,

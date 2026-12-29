@@ -133,11 +133,13 @@ fn session_clicks_wait_for_background_read_once_and_cancel_on_identity_loss() {
                 match &action {
                     RtcPanelAction::Command(command) => RtcPanelAction::Command(command.clone()),
                     RtcPanelAction::SetCorrectionLoop {
+                        guard,
                         binding,
                         closed,
                         generation,
                         session_id,
                     } => RtcPanelAction::SetCorrectionLoop {
+                        guard: guard.clone(),
                         binding: binding.clone(),
                         closed: *closed,
                         generation: *generation,
@@ -192,6 +194,7 @@ fn session_activity_keeps_accepted_updates_in_history_only() {
     let mut snapshot = observed();
     for command in [
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "processing".into(),
             values: [("controller:closed".into(), RtcScalar::Bool(false))].into(),
         },
@@ -709,7 +712,7 @@ fn correction_loop_buttons_emit_explicit_fenced_intents_without_optimistic_state
         };
         let _ = context.run_test_ui(click, |ui| panel.show(ui, &snapshot, &mut actions));
         assert!(
-            matches!(actions.pop(), Some(RtcPanelAction::SetCorrectionLoop { binding: issued, closed: value, generation: 3, session_id }) if issued == binding && value == closed && session_id == "session-a")
+            matches!(actions.pop(), Some(RtcPanelAction::SetCorrectionLoop { binding: issued, closed: value, generation: 3, session_id, guard: None }) if issued == binding && value == closed && session_id == "session-a")
         );
         assert_eq!(observed_loop(&binding, &snapshot, true), Some(!closed));
     }
@@ -787,6 +790,7 @@ fn correction_loop_submission_waits_for_readback_and_unknown_outcome_never_retri
         graph: binding.graph.clone(),
     };
     let update = |closed| RtcCommand::PropertiesSet {
+        guard: None,
         graph: binding.graph.clone(),
         values: [(binding.property.clone(), RtcScalar::Bool(closed))].into(),
     };
@@ -1046,7 +1050,7 @@ fn loop_table_keeps_distinct_rows_states_actions_and_exact_dispatch() {
         );
         if row < 2 {
             assert!(
-                matches!(actions.pop(), Some(RtcPanelAction::SetCorrectionLoop { binding, closed: target, generation: 3, session_id })
+                matches!(actions.pop(), Some(RtcPanelAction::SetCorrectionLoop { binding, closed: target, generation: 3, session_id, guard: None })
                 if binding == bindings[row] && target == closed && session_id == "session-a")
             );
         } else {
@@ -1081,6 +1085,7 @@ fn loop_activity_is_scoped_to_exact_current_binding_without_resurfacing_old_erro
         generation: 3,
         session_id: snapshot.session_id.clone(),
         command: RtcCommand::PropertiesSet {
+            guard: None,
             graph: second.graph.clone(),
             values: [(second.property.clone(), RtcScalar::Bool(true))].into(),
         },
@@ -1349,6 +1354,7 @@ fn queued_loop_change_is_cancelled_when_the_session_stops() {
         snapshot.generation,
         snapshot.session_id.clone(),
         RtcPanelAction::SetCorrectionLoop {
+            guard: None,
             binding,
             closed: false,
             generation: snapshot.generation,

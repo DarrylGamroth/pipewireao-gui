@@ -31,7 +31,11 @@ pub enum Command {
     SessionStart,
     SourceEnded,
     Reset,
-    PropertiesSet(String, BTreeMap<String, ScalarValue>),
+    PropertiesSet(
+        String,
+        BTreeMap<String, ScalarValue>,
+        Option<Box<pipewireao_gui::rtc::RecoveryClose>>,
+    ),
     Parameter {
         graph: String,
         parameter: String,
@@ -309,7 +313,11 @@ pub fn parse(arguments: &[String]) -> Result<Command, ControlError> {
         ["property", graph, qualified, value_type, value] => {
             let mut properties = BTreeMap::new();
             properties.insert((*qualified).to_owned(), parse_scalar(value_type, value)?);
-            Ok(Command::PropertiesSet((*graph).to_owned(), properties))
+            Ok(Command::PropertiesSet(
+                (*graph).to_owned(),
+                properties,
+                None,
+            ))
         }
         ["properties-set", graph, values @ ..] if !values.is_empty() && values.len() % 3 == 0 => {
             let mut properties = BTreeMap::new();
@@ -324,7 +332,11 @@ pub fn parse(arguments: &[String]) -> Result<Command, ControlError> {
                     ));
                 }
             }
-            Ok(Command::PropertiesSet((*graph).to_owned(), properties))
+            Ok(Command::PropertiesSet(
+                (*graph).to_owned(),
+                properties,
+                None,
+            ))
         }
         [
             "parameter",

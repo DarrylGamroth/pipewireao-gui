@@ -74,7 +74,14 @@ fn arguments(command: &RtcCommand) -> Result<Vec<String>, String> {
         RtcCommand::StartGroup { group } => vec!["start".into(), group.clone()],
         RtcCommand::StopGroup { group } => vec!["stop".into(), group.clone()],
         RtcCommand::Reset => vec!["reset".into()],
-        RtcCommand::PropertiesSet { graph, values } => {
+        RtcCommand::PropertiesSet { guard: Some(_), .. } => {
+            return Err("Guarded Close requires the native session".into());
+        }
+        RtcCommand::PropertiesSet {
+            graph,
+            values,
+            guard: None,
+        } => {
             if values.is_empty() {
                 return Err("RTC property transaction is empty".into());
             }

@@ -955,12 +955,17 @@ fn command_native(command: &RtcCommand) -> Result<Command, String> {
         C::Reset => Command::Reset,
         C::StartGroup { group } => Command::StartGroup(group.clone()),
         C::StopGroup { group } => Command::StopGroup(group.clone()),
-        C::PropertiesSet { graph, values } => Command::PropertiesSet(
+        C::PropertiesSet {
+            graph,
+            values,
+            guard,
+        } => Command::PropertiesSet(
             graph.clone(),
             values
                 .iter()
                 .map(|(name, value)| Ok((name.clone(), scalar_native(value)?)))
                 .collect::<Result<BTreeMap<_, _>, String>>()?,
+            guard.clone(),
         ),
         C::Parameter {
             graph,

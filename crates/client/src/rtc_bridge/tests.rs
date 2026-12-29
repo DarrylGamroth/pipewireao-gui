@@ -105,6 +105,7 @@ fn request_widths_commands_and_identity_roundtrip() {
             node: "n".into(),
         },
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "g".into(),
             values: values.clone(),
         },
@@ -349,6 +350,7 @@ fn bounds_and_nonfinite_values_are_enforced() {
     for scalar in [RtcScalar::Float(f32::NAN), RtcScalar::Double(f64::INFINITY)] {
         assert!(
             encode_request(&wire(Action::Command(native(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "g".into(),
                 values: BTreeMap::from([("key".into(), scalar)])
             }))))
@@ -373,6 +375,7 @@ fn bounds_and_nonfinite_values_are_enforced() {
             .collect();
         assert_eq!(
             encode_request(&wire(Action::Command(native(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "g".into(),
                 values
             }))))
@@ -488,6 +491,7 @@ fn full_lifecycle_requests_and_results_cannot_enter_restricted_profile() {
 #[test]
 fn full_loop_intents_preserve_proofs_and_do_not_expand_restricted_profile() {
     let command = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "rtc".into(),
         values: [("controller:closed".into(), RtcScalar::Bool(false))].into(),
     };
@@ -626,4 +630,21 @@ fn management_capability_is_full_only_and_fenced_by_owning_rtc_generation() {
         fence.generation = 8;
     }
     assert!(encode_response_for(Profile::Full, &stale).is_err());
+}
+
+#[test]
+fn guarded_close_bridge_rejects_excess_or_incomplete_proof() {
+    let mut proof = RecoveryClose {
+        owner_instance: 17,
+        request_token: 7,
+        recovery_generation: 3,
+        release_generation: 5,
+        controllers: (1..=16).map(|id| (format!("loop{id}"), i64::MAX)).collect(),
+    };
+    assert_eq!(*read_close_proof(close_proof(&proof)).unwrap(), proof);
+    proof.controllers.push(("extra".into(), 0));
+    assert!(read_close_proof(close_proof(&proof)).is_err());
+    proof.controllers.truncate(1);
+    proof.release_generation = 0;
+    assert!(read_close_proof(close_proof(&proof)).is_err());
 }

@@ -298,6 +298,7 @@ impl RtcPropertyDrafts {
             values.insert(name.to_owned(), encode_value(info, &draft.value, current)?);
         }
         Ok(RtcCommand::PropertiesSet {
+            guard: None,
             graph: binding.graph.clone(),
             values,
         })

@@ -208,6 +208,7 @@ impl Owner {
         assert_eq!(
             command,
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [(format!("{PREFIX}request-token"), RtcScalar::Long(8))].into()
             }
@@ -277,6 +278,7 @@ impl Owner {
         assert_eq!(
             command,
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [(format!("{PREFIX}release-token"), RtcScalar::Long(3))].into()
             },
@@ -1608,6 +1610,7 @@ fn recovery_outcome_correlation_ignores_unrelated_failures() {
                     path: "/tmp/test".into(),
                 },
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "science".into(),
                     values: [("tweeter:gain".into(), RtcScalar::Float(0.5))].into(),
                 },
@@ -1616,18 +1619,22 @@ fn recovery_outcome_correlation_ignores_unrelated_failures() {
                 },
                 RtcCommand::Status,
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "other".into(),
                     values: [(format!("{PREFIX}request-token"), RtcScalar::Long(8))].into(),
                 },
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "science".into(),
                     values: [(format!("{PREFIX}request-token"), RtcScalar::Long(9))].into(),
                 },
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "science".into(),
                     values: [(format!("{PREFIX}release-token"), RtcScalar::Long(2))].into(),
                 },
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "science".into(),
                     values: [
                         (format!("{PREFIX}request-token"), RtcScalar::Long(8)),
@@ -1862,6 +1869,7 @@ fn refused_release_requires_reconciliation_and_a_separate_release() {
         assert_eq!(
             command,
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [(format!("{PREFIX}release-token"), RtcScalar::Long(3))].into(),
             }
@@ -2067,6 +2075,7 @@ fn reconciled_release_still_needs_adoption_and_a_separate_close() {
     );
     owner.reply(
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "science".into(),
             values: [("controller:closed".into(), RtcScalar::Bool(true))].into(),
         },
@@ -2230,6 +2239,7 @@ fn explicit_reconciliation_retires_only_local_failure_after_new_owner_evidence()
             observe_failed_recovery_command(
                 &mut owner,
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "science".into(),
                     values: [(format!("{PREFIX}request-token"), RtcScalar::Long(8))].into(),
                 },
@@ -2313,6 +2323,7 @@ fn accepted_close_blocks_repeat_reset_until_observed_adoption() {
         assert!(owner.action(false).is_some());
         owner.reply(
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [("controller:closed".into(), RtcScalar::Bool(true))].into(),
             },
@@ -2379,6 +2390,7 @@ fn explicit_reconciliation_state_supersedes_retired_rejection_but_preserves_hist
     let mut owner = Owner::new();
     owner.holding();
     let command = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "science".into(),
         values: [(format!("{PREFIX}request-token"), RtcScalar::Long(8))].into(),
     };
@@ -2437,6 +2449,7 @@ fn explicit_reconciliation_state_supersedes_retired_rejection_but_preserves_hist
     let request = owner
         .model
         .request(RtcCommand::PropertiesSet {
+            guard: None,
             graph: "science".into(),
             values: [("controller:closed".into(), RtcScalar::Bool(true))].into(),
         })
@@ -2657,6 +2670,7 @@ fn v2_remote_loop_actions_match_the_controller_by_name() {
         Some(owner.now),
     );
     let command = |binding: &CorrectionLoopBinding, closed| RtcCommand::PropertiesSet {
+        guard: None,
         graph: binding.graph.clone(),
         values: [(binding.property.clone(), RtcScalar::Bool(closed))].into(),
     };
@@ -2710,15 +2724,32 @@ fn v2_reset_is_one_graph_operation_and_first_close_needs_selected_branch() {
     assert!(!owner.can_close());
     assert!(can_close_loop(&owner, &peer));
 
+    let proof = RecoveryClose {
+        owner_instance: 501,
+        request_token: 8,
+        recovery_generation: 3,
+        release_generation: 10,
+        controllers: vec![("controller".into(), 4), ("llowfs".into(), 4)],
+    };
+    let intent = LoopIntent::GuardedClose(Box::new(proof.clone()));
+    assert!(
+        owner
+            .panel
+            .resolve_loop_intent(
+                &peer.id,
+                &LoopIntent::Set(true),
+                &owner.model.snapshot(),
+                Some(owner.now)
+            )
+            .is_err()
+    );
     let close = owner
         .panel
-        .resolve_loop_intent(
-            &peer.id,
-            &crate::rtc_bridge::LoopIntent::Set(true),
-            &owner.model.snapshot(),
-            Some(owner.now),
-        )
+        .resolve_loop_intent(&peer.id, &intent, &owner.model.snapshot(), Some(owner.now))
         .unwrap();
+    assert!(
+        matches!(&close, RtcCommand::PropertiesSet {guard: Some(value), ..} if **value == proof)
+    );
     owner.reply(
         close,
         RtcResult::PropertiesSet {
@@ -2757,11 +2788,44 @@ fn v2_reset_is_one_graph_operation_and_first_close_needs_selected_branch() {
     owner.long(&format!("{PREFIX}controller-1-observation-sequence"), 44);
     owner.read();
     assert!(owner.can_close());
+    let snapshot = owner.model.snapshot();
+    let id = &owner.binding.id;
+    assert!(
+        owner
+            .panel
+            .resolve_loop_intent(id, &intent, &snapshot, Some(owner.now))
+            .is_err()
+    );
+    let second = owner
+        .panel
+        .loops
+        .actions(&owner.binding, &snapshot)
+        .next()
+        .unwrap()
+        .intent
+        .unwrap();
+    let command = owner
+        .panel
+        .resolve_loop_intent(id, &second, &snapshot, Some(owner.now))
+        .unwrap();
+    assert!(
+        matches!(command, RtcCommand::PropertiesSet {guard: Some(value), ..}
+        if value.controllers == [("controller".into(), 4), ("llowfs".into(), 5)])
+    );
     set_loop_readback(&mut owner, "llowfs", true, 6);
     owner.read();
     assert!(
         !owner.can_close(),
         "a changed peer generation invalidates continuation"
+    );
+    assert_ne!(
+        owner
+            .panel
+            .loops
+            .recovery_label(&owner.binding.id, owner.now)
+            .unwrap()
+            .0,
+        "Ready to close"
     );
 }
 
@@ -2791,4 +2855,117 @@ fn malformed_v2_scope_never_admits_close_or_group_recovery() {
         assert!(!can_close_loop(&owner, &peer));
         assert!(owner.action(false).is_none());
     }
+}
+
+#[test]
+fn guarded_close_retains_the_observed_proof_across_panel_and_bridge_dispatch() {
+    use crate::rtc_bridge::{self as wire, Action, Event, Profile};
+    let mut owner = Owner::new();
+    owner.holding();
+    owner.release();
+    owner.released();
+    let snapshot = owner.model.snapshot();
+    let proof = Box::new(RecoveryClose {
+        owner_instance: 501,
+        request_token: 8,
+        recovery_generation: 3,
+        release_generation: 10,
+        controllers: vec![("controller".into(), 4)],
+    });
+    let controls = LoopControl::from_observations(&owner.panel.loops, &snapshot, Some(owner.now));
+    let response = wire::Response {
+        generation: 7,
+        id: 0,
+        event: Event::Loops(controls),
+    };
+    let bytes = wire::encode_response_for(Profile::Full, &response).unwrap();
+    let Event::Loops(choices) = wire::decode_response_for(Profile::Full, &bytes)
+        .unwrap()
+        .event
+    else {
+        panic!("missing loop choices")
+    };
+    let close = choices[0]
+        .choices
+        .iter()
+        .find(|c| c.label == "Close")
+        .unwrap();
+    assert_eq!(close.intent, LoopIntent::GuardedClose(proof.clone()));
+    let native = crate::rtc::RtcRequest {
+        id: "close".into(),
+        generation: snapshot.generation,
+        session_id: snapshot.session_id.clone(),
+        command: close.command.clone(),
+    };
+    let request = wire::Request {
+        generation: 7,
+        id: 1,
+        action: Action::Loop {
+            request: native.clone(),
+            intent: close.intent.clone(),
+            graph_serial: 50,
+            loop_id: owner.binding.id.clone(),
+        },
+    };
+    assert!(wire::encode_request(&request).is_err());
+    let bytes = wire::encode_request_for(Profile::Full, &request).unwrap();
+    assert!(wire::decode_request(&bytes).is_err());
+    let Action::Loop {
+        request,
+        intent,
+        loop_id,
+        ..
+    } = wire::decode_request_for(Profile::Full, &bytes)
+        .unwrap()
+        .action
+    else {
+        panic!("missing loop intent")
+    };
+    assert_eq!(request, native);
+    let resolved = owner
+        .panel
+        .resolve_loop_intent(&loop_id, &intent, &snapshot, Some(owner.now))
+        .unwrap();
+    assert_eq!(resolved, request.command);
+    let generic = wire::Request {
+        generation: 7,
+        id: 2,
+        action: Action::Command(native),
+    };
+    assert!(wire::encode_request_for(Profile::Full, &generic).is_err());
+    let action = RtcPanelAction::SetCorrectionLoop {
+        binding: owner.binding.clone(),
+        generation: snapshot.generation,
+        session_id: snapshot.session_id.clone().unwrap(),
+        closed: true,
+        guard: Some(proof.clone()),
+    };
+    assert_eq!(owner.command(&action).unwrap(), resolved);
+    for field in 0..5 {
+        let mut stale = proof.clone();
+        match field {
+            0 => stale.owner_instance += 1,
+            1 => stale.request_token += 1,
+            2 => stale.recovery_generation += 1,
+            3 => stale.release_generation += 1,
+            _ => stale.controllers[0].1 += 1,
+        }
+        assert!(
+            owner
+                .panel
+                .resolve_loop_intent(
+                    &loop_id,
+                    &LoopIntent::GuardedClose(stale),
+                    &snapshot,
+                    Some(owner.now)
+                )
+                .is_err()
+        );
+    }
+    owner.panel.pending_action = Some((snapshot.generation, snapshot.session_id.clone(), action));
+    owner.long("controller:requested-generation", 5);
+    owner.long("controller:active-generation", 5);
+    owner.read();
+    assert!(owner.panel.take_action(&owner.model.snapshot()).is_none());
+    assert!(owner.panel.pending_action.is_none());
 }

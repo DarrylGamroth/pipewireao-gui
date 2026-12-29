@@ -8,11 +8,53 @@ use crate::operator_view::CorrectionLoopBinding;
 mod recovery;
 use recovery::Recovery;
 
+/// Observed preconditions for one first Close after a recovery release.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecoveryClose {
+    pub owner_instance: i64,
+    pub request_token: i64,
+    pub recovery_generation: i64,
+    pub release_generation: i64,
+    /// All controllers in the owner's order, including unselected peers.
+    pub controllers: Vec<(String, i64)>,
+}
+
+impl RecoveryClose {
+    /// Check the session wire bounds before transporting the proof.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.owner_instance <= 0
+            || self.request_token <= 0
+            || self.recovery_generation <= 0
+            || self.release_generation <= 0
+            || !(1..=16).contains(&self.controllers.len())
+        {
+            return Err(
+                "Recovery close identity, release or controller scope is incomplete".into(),
+            );
+        }
+        for (i, (name, generation)) in self.controllers.iter().enumerate() {
+            if *generation < 0
+                || name.is_empty()
+                || name.len() > 128
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                || self.controllers[..i].iter().any(|(other, _)| other == name)
+            {
+                return Err("Invalid recovery close controller or generation".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Exact recovery proof captured by a deliberate operator intent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoopIntent {
     /// Open or close the configured correction loop.
     Set(bool),
+    /// Close only under the exact recovery release selected by the operator.
+    GuardedClose(Box<RecoveryClose>),
     /// Reconcile existing owner evidence without a mutation.
     Reconcile {
         /// Exact owner incarnation.
@@ -147,7 +189,7 @@ impl CorrectionLoops {
                 help: "Resume correction after owner readiness checks.",
                 intent: if available {
                     self.validate_correction_close(binding, snapshot, self.now_ns)
-                        .map(|()| LoopIntent::Set(true))
+                        .map(|guard| guard.map_or(LoopIntent::Set(true), LoopIntent::GuardedClose))
                 } else {
                     Err(unavailable())
                 },
@@ -187,24 +229,19 @@ impl CorrectionLoops {
         {
             return Err("Fresh matching correction-loop observation is required".into());
         }
-        if let LoopIntent::Set(closed) = *intent {
-            if closed {
-                self.validate_correction_close(binding, snapshot, now_ns)?;
-            }
-            return Ok(RtcCommand::PropertiesSet {
-                graph: binding.graph.clone(),
-                values: [(binding.property.clone(), RtcScalar::Bool(closed))].into(),
-            });
+        let (closed, guard) = match intent {
+            LoopIntent::Set(closed) => (*closed, None),
+            LoopIntent::GuardedClose(proof) => (true, Some(proof.clone())),
+            _ => return self.recovery_command(&binding.clone(), intent, snapshot, now_ns),
+        };
+        if closed && self.validate_correction_close(binding, snapshot, now_ns)? != guard {
+            return Err("Recovery close evidence changed. Select Close again.".into());
         }
-        self.recovery_command(&binding.clone(), intent, snapshot, now_ns)
-    }
-
-    /// Recovery status from owner observations for the selected loop.
-    pub fn recovery_label(&self, id: &str, now_ns: u64) -> Option<(&str, &str)> {
-        self.recovery
-            .get(id)
-            .filter(|proof| proof.advertised())?
-            .label(now_ns)
+        Ok(RtcCommand::PropertiesSet {
+            guard,
+            graph: binding.graph.clone(),
+            values: [(binding.property.clone(), RtcScalar::Bool(closed))].into(),
+        })
     }
 
     pub(crate) fn supersedes_request(&self, id: &str, request: &str) -> bool {
@@ -258,7 +295,7 @@ pub(crate) fn request_matches(
     {
         return false;
     }
-    let RtcCommand::PropertiesSet { graph, values } = &request.command else {
+    let RtcCommand::PropertiesSet { graph, values, .. } = &request.command else {
         return false;
     };
     if graph != &binding.graph {

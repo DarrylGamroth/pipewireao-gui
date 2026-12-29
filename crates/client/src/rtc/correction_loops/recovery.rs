@@ -1,7 +1,8 @@
 //! Native recovery controls consume owner evidence; they never schedule commands.
 
 use super::{
-    CorrectionLoopBinding, CorrectionLoops, LoopIntent, RtcCommand, RtcScalar, RtcSnapshot,
+    CorrectionLoopBinding, CorrectionLoops, LoopIntent, RecoveryClose, RtcCommand, RtcScalar,
+    RtcSnapshot,
 };
 use crate::rtc::{RtcGeneration, RtcLastOutcome, RtcResult, RtcState};
 use std::collections::{BTreeMap, BTreeSet};
@@ -250,7 +251,7 @@ struct Operation {
 }
 
 fn matches_close(binding: &CorrectionLoopBinding, command: &RtcCommand) -> bool {
-    matches!(command, RtcCommand::PropertiesSet { graph, values }
+    matches!(command, RtcCommand::PropertiesSet { graph, values, .. }
         if graph == &binding.graph && values.len() == 1
             && values.get(&binding.property) == Some(&RtcScalar::Bool(true)))
 }
@@ -260,7 +261,7 @@ fn matches_token(
     name: &str,
     token: i64,
 ) -> bool {
-    matches!(command, RtcCommand::PropertiesSet { graph, values }
+    matches!(command, RtcCommand::PropertiesSet { graph, values, .. }
         if graph == &binding.graph && values.len() == 1
             && values.get(&format!("{PREFIX}{name}")) == Some(&RtcScalar::Long(token)))
 }
@@ -1024,7 +1025,7 @@ impl Recovery {
     pub(super) fn advertised(&self) -> bool {
         self.evidence.is_some() || self.failure.is_some()
     }
-    pub(super) fn label(&self, now: u64) -> Option<(&str, &str)> {
+    fn label(&self, now: u64, close_ready: impl FnOnce() -> bool) -> Option<(&str, &str)> {
         if let Some(error) = &self.failure {
             return Some((error, error));
         }
@@ -1077,13 +1078,13 @@ impl Recovery {
                 "Closing…",
                 "Waiting for owner adoption of the requested close.",
             )),
-            "released" if e.guarded && self.close_allowed(now, e.readiness.is_some()) => Some((
+            "released" if e.guarded && close_ready() => Some((
                 "Ready to close",
                 "Protection is released; Close remains an explicit action.",
             )),
             "released" if e.guarded => Some((
                 "Waiting for reference",
-                "Fresh matching release evidence is required before closing.",
+                "Fresh matching release and controller evidence is required before closing.",
             )),
             _ => None,
         }
@@ -1302,7 +1303,7 @@ impl CorrectionLoops {
             LoopIntent::Reconcile { .. } => self.reconciliation_intent(binding, snapshot),
             LoopIntent::Restore { .. } => self.recovery_intent(binding, snapshot, false),
             LoopIntent::Release { .. } => self.recovery_intent(binding, snapshot, true),
-            LoopIntent::Set(_) => None,
+            LoopIntent::Set(_) | LoopIntent::GuardedClose(_) => None,
         };
         current.as_ref() == Some(intent)
     }
@@ -1441,17 +1442,29 @@ impl CorrectionLoops {
             ("request-token", token)
         };
         Ok(RtcCommand::PropertiesSet {
+            guard: None,
             graph: binding.graph.clone(),
             values: [(format!("{PREFIX}{name}"), RtcScalar::Long(token))].into(),
         })
     }
+    /// Report readiness using the same peer and release checks as dispatch.
+    pub fn recovery_label(&self, id: &str, now_ns: u64) -> Option<(&str, &str)> {
+        let control = self.recovery.get(id).filter(|proof| proof.advertised())?;
+        control.label(now_ns, || {
+            self.bindings
+                .iter()
+                .find(|binding| binding.id == id)
+                .is_some_and(|binding| self.close_proof(binding, control, now_ns).is_ok())
+        })
+    }
+
     /// Ordinary hold stays available; the first close after recovery needs its owner proof.
     pub(crate) fn validate_correction_close(
         &self,
         binding: &CorrectionLoopBinding,
         snapshot: &RtcSnapshot,
         now_ns: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Box<RecoveryClose>>, String> {
         let capability = snapshot
             .properties
             .get(&binding.graph)
@@ -1460,27 +1473,46 @@ impl CorrectionLoops {
             return if capability {
                 Err("Refresh recovery evidence before closing".into())
             } else {
-                Ok(())
+                Ok(None)
             };
         };
         if control.evidence.is_none() && control.failure.is_none() && !capability {
-            return Ok(());
+            return Ok(None);
         }
+        if !self.recovery_available(snapshot) {
+            return Err("Recovery inhibits close or fresh release evidence is unavailable".into());
+        }
+        self.close_proof(
+            binding,
+            control,
+            now_ns.ok_or("Native monotonic clock is unavailable")?,
+        )
+    }
+
+    fn close_proof(
+        &self,
+        binding: &CorrectionLoopBinding,
+        control: &Recovery,
+        now: u64,
+    ) -> Result<Option<Box<RecoveryClose>>, String> {
         let mut partially_closed = false;
-        if control
-            .evidence
-            .as_ref()
-            .is_some_and(|e| e.controllers.is_some() && e.guarded)
-        {
+        let mut guard = None;
+        if let Some(e) = control.evidence.as_ref().filter(|e| e.guarded) {
             let scope = self
                 .recovery_scope(binding)
                 .ok_or("Coupled recovery controller scope changed")?;
+            let mut controllers = Vec::with_capacity(scope.len());
             for member in scope {
                 let peer = &self.recovery[&member.id];
                 let evidence = peer.evidence.as_ref().expect("verified recovery scope");
                 if peer.failure.is_some() || !evidence.coherent() {
-                    return Err("Coupled recovery controller state changed".into());
+                    return Err("Recovery controller state changed".into());
                 }
+                let name = member
+                    .property
+                    .strip_suffix(":closed")
+                    .ok_or("Invalid correction target")?;
+                controllers.push((name.to_owned(), evidence.loop_active as i64));
                 if evidence.closed {
                     if !peer.completed_coupled_close() {
                         return Err("Coupled recovery peer close is unverified".into());
@@ -1488,13 +1520,21 @@ impl CorrectionLoops {
                     partially_closed = true;
                 }
             }
+            // These unsigned counters came from nonnegative native Longs.
+            let proof = RecoveryClose {
+                owner_instance: e.owner,
+                request_token: e.token,
+                recovery_generation: e.generation as i64,
+                release_generation: e.active as i64,
+                controllers,
+            };
+            proof.validate()?;
+            guard = Some(Box::new(proof));
         }
-        if !self.recovery_available(snapshot)
-            || !now_ns.is_some_and(|now| control.close_allowed(now, partially_closed))
-        {
+        if !control.close_allowed(now, partially_closed) {
             return Err("Recovery inhibits close or fresh release evidence is unavailable".into());
         }
-        Ok(())
+        Ok(guard)
     }
 }
 

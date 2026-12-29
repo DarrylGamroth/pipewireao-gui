@@ -723,6 +723,7 @@ mod tests {
 
     fn scalar(graph: &str) -> RtcCommand {
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: graph.into(),
             values: [(
                 "filter:closed".into(),

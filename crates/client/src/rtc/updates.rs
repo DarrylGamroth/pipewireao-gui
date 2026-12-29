@@ -8,7 +8,7 @@ pub fn transaction_graph<'a>(
     artifacts: impl IntoIterator<Item = &'a crate::artifact::ParameterBinding>,
 ) -> Result<&'a str, String> {
     let mut graph = match scalar {
-        Some(super::RtcCommand::PropertiesSet { graph, values }) if !values.is_empty() => {
+        Some(super::RtcCommand::PropertiesSet { graph, values, .. }) if !values.is_empty() => {
             Some(graph.as_str())
         }
         Some(super::RtcCommand::PropertiesSet { .. }) => {
@@ -259,6 +259,7 @@ mod tests {
     }
     fn scalar() -> RtcCommand {
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "processing".into(),
             values: BTreeMap::from([("loop:gain".into(), RtcScalar::Float(-0.3))]),
         }
@@ -332,6 +333,7 @@ mod tests {
         let b = binding("filter", "reference");
         let foreign = binding("other", "offset");
         let scalar = RtcCommand::PropertiesSet {
+            guard: None,
             graph: "filter".into(),
             values: [("loop:gain".into(), RtcScalar::Int(1))].into(),
         };
@@ -345,6 +347,7 @@ mod tests {
         assert!(transaction_graph(Some(&RtcCommand::Status), [&a]).is_err());
         assert!(transaction_graph(None, []).is_err());
         let empty = RtcCommand::PropertiesSet {
+            guard: None,
             graph: "filter".into(),
             values: Default::default(),
         };

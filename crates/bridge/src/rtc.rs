@@ -698,7 +698,11 @@ impl Attachment {
             RtcCommand::Properties { graph }
             | RtcCommand::PropertyGeneration { graph, .. }
             | RtcCommand::ParameterGeneration { graph, .. } => self.require_graph(graph),
-            RtcCommand::PropertiesSet { graph, values } => {
+            RtcCommand::PropertiesSet {
+                graph,
+                values,
+                guard: None,
+            } => {
                 self.require_graph(graph)?;
                 self.require_mutation()?;
                 if values.is_empty() || values.len() > 1024 {

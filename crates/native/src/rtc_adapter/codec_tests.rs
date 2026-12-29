@@ -50,6 +50,7 @@ fn supervisor_source_rejection_with_native_result_is_unknown_and_actionable() {
 #[test]
 fn empty_string_scalar_is_a_valid_owner_value() {
     let request = request(RtcCommand::PropertiesSet {
+        guard: None,
         graph: "g".into(),
         values: BTreeMap::from([("n:p".into(), RtcScalar::String(String::new()))]),
     });
@@ -196,6 +197,7 @@ fn owner_shaped_lifecycle_and_submission_results() {
     for (outcome, observed) in [("active", true), ("submitted", false)] {
         let result = owner(
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "g".into(),
                 values: values.clone(),
             },
@@ -250,6 +252,7 @@ fn parameter_and_transaction_bounds() {
         .collect();
     assert!(
         encode(&request(RtcCommand::PropertiesSet {
+            guard: None,
             graph: "g".into(),
             values
         }))

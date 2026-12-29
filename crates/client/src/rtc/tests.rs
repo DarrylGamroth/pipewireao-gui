@@ -548,6 +548,7 @@ fn background_queries_preserve_bounded_mutation_history_without_retrying() {
     for index in 0..8 {
         let request = model
             .request(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "graph".into(),
                 values: BTreeMap::from([("node:gain".into(), RtcScalar::Float(0.1))]),
             })
@@ -909,6 +910,7 @@ fn stale_read_receipts_cannot_overwrite_newer_generation_evidence() {
     assert_eq!(model.snapshot_ref().property_generations[&key], observed);
     let set = model
         .request(RtcCommand::PropertiesSet {
+            guard: None,
             graph: key.0.clone(),
             values: [("controller:gain".into(), RtcScalar::Float(0.5))].into(),
         })

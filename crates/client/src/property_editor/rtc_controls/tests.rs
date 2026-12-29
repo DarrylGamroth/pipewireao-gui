@@ -216,6 +216,7 @@ fn assert_command(actions: &[RtcPanelAction], key: &str, value: i64) {
     assert_eq!(
         command,
         &RtcCommand::PropertiesSet {
+            guard: None,
             graph: "processing".into(),
             values: BTreeMap::from([(key.into(), RtcScalar::Int(i32::try_from(value).unwrap()))]),
         }
@@ -943,6 +944,7 @@ fn graph_settings_routes_declared_graphs_through_matching_rtc_and_preserves_nati
             assert_eq!(
                 command,
                 &RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "processing".into(),
                     values: BTreeMap::from([("loop:enabled".into(), RtcScalar::Bool(true))]),
                 }
@@ -1226,7 +1228,7 @@ fn table_catalog_choice_prepares_then_submits_mixed_updates_without_discarding_d
     );
     let [
         RtcPanelAction::SubmitUpdates {
-            properties: Some(RtcCommand::PropertiesSet { graph, values }),
+            properties: Some(RtcCommand::PropertiesSet { graph, values, .. }),
             artifacts,
         },
     ] = actions.as_slice()
@@ -1879,6 +1881,7 @@ fn transaction_submit_during_observation_emits_exactly_once_after_accepted_read(
             assert_eq!(
                 command,
                 &RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "processing".into(),
                     values: BTreeMap::from([("loop:count".into(), RtcScalar::Int(42))]),
                 }
@@ -1923,6 +1926,7 @@ fn transaction_submit_paint_remains_stable_during_automatic_read() {
     assert!(actions.is_empty(), "an explicit read cannot queue Submit");
     assert!(!editor.has_completed_scalar_edit());
     rtc.pending.as_mut().unwrap().command = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "processing".into(),
         values: BTreeMap::new(),
     };
