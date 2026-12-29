@@ -27,9 +27,8 @@ fn parameter(shape: Vec<u32>) -> Command {
     }
 }
 
-#[test]
-fn every_command_round_trips_exactly_without_artifact_io() {
-    let commands = [
+fn commands() -> [Command; 14] {
+    [
         Command::Quit,
         Command::Groups,
         Command::Status,
@@ -47,8 +46,12 @@ fn every_command_round_trips_exactly_without_artifact_io() {
             BTreeMap::from([("n:gain".into(), ScalarValue::float(-0.0))]),
         ),
         parameter(vec![277, 221]),
-    ];
-    for (index, command) in commands.iter().enumerate() {
+    ]
+}
+
+#[test]
+fn every_command_round_trips_exactly_without_artifact_io() {
+    for (index, command) in commands().iter().enumerate() {
         let header = header(u32::try_from(index + 1).unwrap());
         let bytes = encode_request(&header, command).unwrap();
         assert_eq!(decode_request(&bytes).unwrap(), (header, command.clone()));
@@ -249,4 +252,49 @@ fn oversized_parameter_descriptors_fail_before_variable_input_diagnostics() {
             .message
             .contains("F64_LE")
     );
+}
+
+#[test]
+fn rtc_session_requests() {
+    for case in super::super::fixtures::cases()
+        .iter()
+        .filter(|c| c.kind == "request")
+    {
+        let id = case.id;
+        let decoded = decode_request(case.bytes);
+        match case.action {
+            "send" => {
+                let (observed, command) = decoded.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+                let expected = RequestHeader {
+                    endpoint_instance: 24,
+                    ..header(case.operation)
+                };
+                assert_eq!(observed, expected, "{id}");
+                if id != "request-16384" {
+                    assert_eq!(command, commands()[case.operation as usize - 1], "{id}");
+                }
+                assert_eq!(
+                    encode_request(&expected, &command).unwrap(),
+                    case.bytes,
+                    "{id}"
+                );
+            }
+            "unavailable" | "invalid" => assert!(decoded.is_err(), "{id}"),
+            _ => panic!("{id}: unknown command verdict"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes the Rust request for the Julia decoder in the interop job"]
+fn emit_rust_session_status() {
+    let request = RequestHeader {
+        endpoint_instance: 24,
+        ..header(3)
+    };
+    std::fs::write(
+        std::env::var_os("RTC_STATUS_POD").unwrap(),
+        encode_request(&request, &Command::Status).unwrap(),
+    )
+    .unwrap();
 }

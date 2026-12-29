@@ -901,3 +901,28 @@ fn header_sentinel_truncation_trailing_bytes_and_wrong_error_shapes_reject() {
         );
     }
 }
+
+#[test]
+fn observed_session_operations_require_exact_submission_or_adoption() {
+    let cases = super::super::fixtures::cases();
+    let decode = |id| {
+        let case = cases.iter().find(|case| case.id == id).unwrap();
+        envelope::decode_completion(case.bytes).unwrap()
+    };
+    for id in ["foreign-17", "foreign-18", "foreign-19"] {
+        let mut reply = decode(id);
+        validate_observed_completion(&reply).unwrap();
+        reply.payload[1] = Value::Id(Id(1));
+        assert!(validate_observed_completion(&reply).is_err(), "{id}");
+        reply.payload.clear();
+        assert!(validate_observed_completion(&reply).is_err(), "{id}");
+    }
+    for id in ["foreign-18", "foreign-19"] {
+        let mut reply = decode(id);
+        let Value::Struct(fields) = &mut reply.payload[2] else {
+            panic!("{id}")
+        };
+        *fields.last_mut().unwrap() = Value::Bool(id == "foreign-18");
+        assert!(validate_observed_completion(&reply).is_err(), "{id}");
+    }
+}
