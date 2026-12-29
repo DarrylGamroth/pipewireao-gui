@@ -37,9 +37,9 @@ jobs:
           sdk="$RUNNER_TEMP/pipewireao-sdk"
           archive="$RUNNER_TEMP/pipewireao-sdk.tar.gz"
           curl --fail --location --retry 3 \
-            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v5.0.0%2B0/PipeWireAO.v5.0.0.x86_64-linux-gnu.tar.gz' \
+            'https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/download/PipeWireAO-v5.0.1%2B0/PipeWireAO.v5.0.1.x86_64-linux-gnu.tar.gz' \
             --output "$archive"
-          echo "a6bfd4e3fef1029a02feaecdc6abc59adf8ab33bd6182ab2464034f283971319  $archive" | sha256sum --check
+          echo "252fe305fe16506ce3270ceb341520a8f51528ef789c6b06f9bc67fb288800d0  $archive" | sha256sum --check
           mkdir -p "$sdk"
           tar -xzf "$archive" -C "$sdk"
           mkdir -m 700 "$RUNNER_TEMP/pipewireao-runtime"
@@ -69,6 +69,8 @@ jobs:
         run: |
           tools/module-review/install-fixtures.sh "$RUNNER_TEMP/coverage-fixtures"
           julia --startup-file=no -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git"))'
+      - name: Check session requests and replies against the pinned RTC
+        run: scripts/check-native-session.sh
       - uses: actions/download-artifact@v7
         with:
           name: browser-review

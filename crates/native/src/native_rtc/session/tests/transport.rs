@@ -386,3 +386,56 @@ fn native_instrument_snapshot_uses_the_shared_one_mib_bound() {
     );
     assert!(other.instrument_bytes.is_none());
 }
+
+#[test]
+fn rtc_session_observer() {
+    let records = super::super::fixtures::cases();
+    let status = records.iter().find(|c| c.id == "own-status").unwrap().bytes;
+    for case in records.iter().filter(|c| c.kind != "request") {
+        let id = case.id;
+        for pending in [false, true] {
+            let mut state = observation(status);
+            if !pending {
+                state.pending = None;
+            }
+            if case.action == "conflict" {
+                state.observe(status).unwrap();
+            }
+            let result = state.observe(case.bytes);
+            if matches!(case.action, "invalid" | "conflict") {
+                assert!(result.is_err(), "{id}: invalid record accepted");
+                continue;
+            }
+            result.unwrap_or_else(|err| panic!("{id}: {err}"));
+            let kind = match case.kind {
+                "completion" => ReplyKind::Completion,
+                "rejection" => ReplyKind::Rejection,
+                _ => panic!("{id}: invalid reply kind"),
+            };
+            let reply = envelope::decode_reply(case.bytes, kind, ReplyBound::Lifecycle).unwrap();
+            assert_eq!(reply.header.operation, case.operation, "{id}");
+            assert_eq!(
+                reply.header.result < 0,
+                case.action == "error" || kind == ReplyKind::Rejection,
+                "{id}"
+            );
+            assert_eq!(
+                state.matched.is_some(),
+                pending && matches!(case.action, "match" | "reject"),
+                "{id}"
+            );
+            if case.action == "sentinel" {
+                assert_eq!(state.max_token, 0, "{id}");
+            }
+            if pending
+                && matches!(case.action, "observe" | "active" | "error" | "sentinel")
+                && id != "other-status"
+            {
+                let high_water = state.max_token;
+                state.observe(status).unwrap();
+                assert!(state.max_token >= high_water, "{id}");
+                assert_eq!(state.matched.unwrap().bytes, status, "{id}");
+            }
+        }
+    }
+}
