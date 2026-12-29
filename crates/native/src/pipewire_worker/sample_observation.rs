@@ -291,6 +291,23 @@ impl SampleObservationState {
     }
 }
 
+fn sample_ports_ready(
+    ports: &HashMap<u32, super::PortSnapshot>,
+    source: u32,
+    (port_id, serial): SourceMetadataPort,
+    stream: u32,
+) -> bool {
+    serial.is_some()
+        && ports.get(&port_id).is_some_and(|port| {
+            port.node_id == source
+                && port.direction == Direction::Output
+                && port.object_serial == serial
+        })
+        && ports
+            .values()
+            .any(|port| port.node_id == stream && port.direction == Direction::Input)
+}
+
 pub(super) fn update_sample_observations(
     core: &pw::core::CoreRc,
     observations: &SampleObservationState,
@@ -335,14 +352,17 @@ pub(super) fn update_sample_observations(
             continue;
         }
         let stream_node_id = observation.stream_node_id.load(Ordering::Acquire);
-        let ports_ready =
-            model_ref.ports.values().any(|port| {
-                port.node_id == observation.node_id && port.direction == Direction::Output
-            }) && model_ref
-                .ports
-                .values()
-                .any(|port| port.node_id == stream_node_id && port.direction == Direction::Input);
-        if stream_node_id != u32::MAX && ports_ready && observation.link.borrow().is_none() {
+        // A faster group can tick after Port replacement but before the next
+        // presentation reconciles metadata. Only link the selected incarnation.
+        if stream_node_id != u32::MAX
+            && observation.link.borrow().is_none()
+            && sample_ports_ready(
+                &model_ref.ports,
+                observation.node_id,
+                observation.metadata_port,
+                stream_node_id,
+            )
+        {
             match create_sample_link(
                 core,
                 observation.node_id,
