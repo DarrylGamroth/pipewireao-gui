@@ -1480,6 +1480,7 @@ fn grouped_first_link_preserves_the_metadata_port_between_presentations() {
     // Drive the real worker with synthetic registry snapshots, holding dispatch
     // until after checking which Link requests obtained a local proxy.
     let state = Rc::new(SampleObservationState::new(Arc::default()));
+    state.link_factory.set(Some(50)); // The synthetic registry supplies a direct factory.
     let pending = state.clone();
     let connection = core.clone();
     let _listener = core
@@ -1657,4 +1658,30 @@ fn pending_sample_link_requires_an_exact_source_and_ready_input() {
     ports.insert(24, PortSnapshot { id: 24, ..output });
     assert!(!sample_ports_ready(&ports, 10, selected, 30));
     assert!(sample_ports_ready(&ports, 10, (24, selected.1), 30));
+}
+
+#[test]
+fn managed_link_survives_pause_but_not_replacement_or_loss() {
+    let managed = ManagedObservation::new(7);
+    let now = Instant::now();
+    let later = managed.deadline + Duration::from_secs(1);
+    assert_eq!(managed.active(None, now), Ok(false));
+    assert!(managed.active(None, later).is_err());
+    let mut link = crate::pipewire_worker::LinkSnapshot {
+        id: 11,
+        object_serial: Some(12),
+        output_node_id: 1,
+        output_port_id: 2,
+        input_node_id: 3,
+        input_port_id: 4,
+        state: "active".into(),
+    };
+    assert_eq!(managed.active(Some(&link), now), Ok(true));
+    link.state = "paused".into();
+    assert_eq!(managed.active(Some(&link), later), Ok(false));
+    link.state = "active".into();
+    assert_eq!(managed.active(Some(&link), later), Ok(true));
+    link.object_serial = Some(13);
+    assert!(managed.active(Some(&link), later).is_err());
+    assert!(managed.active(None, later).is_err());
 }

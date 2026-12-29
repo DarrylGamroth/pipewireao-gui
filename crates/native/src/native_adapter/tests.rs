@@ -310,6 +310,9 @@ fn video_panel(id: &str) -> ViewPanel {
 }
 
 fn ndarray_panel(id: &str) -> ViewPanel {
+    ndarray_source_panel(id, NDARRAY_NODE, NDARRAY_MEDIA_NAME)
+}
+fn ndarray_source_panel(id: &str, name: &str, media: &str) -> ViewPanel {
     ViewPanel::new(OperatorViewSpec::NdArray(NdArrayView {
         detector_max_adu: None,
         plane_name: None,
@@ -321,8 +324,8 @@ fn ndarray_panel(id: &str) -> ViewPanel {
         source: SourceBinding {
             optical_classification: None,
             trigger_state: None,
-            node_name: NDARRAY_NODE.into(),
-            media_name: NDARRAY_MEDIA_NAME.into(),
+            node_name: name.into(),
+            media_name: media.into(),
         },
         egui: None,
         ratatui: None,
@@ -1204,4 +1207,42 @@ fn engineering_uses_current_owner_metadata_and_same_connection_revisions() {
         )
         .is_err()
     );
+}
+
+#[test]
+#[ignore = "requires the RTC managed_links private core"]
+fn managed_queue_reader() -> Result<(), String> {
+    let remote = std::env::var("PIPEWIREAO_REMOTE").unwrap();
+    let mut adapter = NativeAdapter::start(Arc::new(|| {}), remote)?;
+    let mut model = ClientModel::default();
+    let mut panel = ndarray_source_panel("read-only", "playback", "mean-pupil-intensity");
+    let end = Instant::now() + Duration::from_secs(9);
+    while Instant::now() < end {
+        poll_adapter(&mut adapter, &mut model);
+        let mut intents = Vec::new();
+        panel.update(model.snapshot());
+        panel.request_observations(&mut intents);
+        process_intents(&mut adapter, &mut model, intents);
+        if let Some(frame) = node_identity(model.snapshot(), "playback")
+            .and_then(|src| model.snapshot().ndarray_frame(src))
+        {
+            let seq = frame.header.as_ref().unwrap().sequence;
+            assert_eq!(frame.native_shape, [8192]);
+            let expected: Vec<u8> = (1..=8192)
+                .flat_map(|i| (((i + seq) % 293) as f32).to_le_bytes())
+                .collect();
+            assert_eq!(frame.bytes.len(), expected.len());
+            assert!(frame.bytes.iter().eq(&expected));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let snap = adapter.worker.snapshot();
+    Err(format!(
+        "managed reader timeout {:?} {:?} {:?} {:?}",
+        snap.connection_status,
+        snap.diagnostic,
+        snap.links,
+        model.snapshot().observations
+    ))
 }
