@@ -734,7 +734,10 @@ fn bind_node(
                 && let Some(pod) = pod
             {
                 let mut state = parameters.borrow_mut();
-                if let Err(error) = state.observe(pod.as_bytes()) {
+                let result = state.observe(pod.as_bytes());
+                #[cfg(test)]
+                tests::trace_completion(&state, pod.as_bytes());
+                if let Err(error) = result {
                     state.fail(error, false);
                 }
             }
