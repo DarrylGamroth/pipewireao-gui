@@ -347,6 +347,17 @@ impl RegistryBindings {
                 let Some(registry) = registry_weak.upgrade() else {
                     return;
                 };
+                if global.type_ == pw::types::ObjectType::Factory
+                    && global.props.as_ref().is_some_and(|props| {
+                        props.get("factory.name") == Some(pw::constants::LINK_FACTORY)
+                    })
+                {
+                    observations_for_global.link_factory.set(Some(global.id));
+                    return;
+                }
+                let executable = global
+                    .permissions
+                    .contains(pw::permissions::PermissionFlags::X);
                 if global.type_ == pw::types::ObjectType::Client {
                     let props = global.props.as_ref().map(AsRef::as_ref);
                     let client: pw::client::Client = match registry.bind(global) {
@@ -470,7 +481,16 @@ impl RegistryBindings {
                                 pending.output = info.direction() == spa::utils::Direction::Output;
                                 pending.enum_sequence = pending.enum_sequence.wrapping_add(1);
                                 pending.offers = Default::default();
-                                if pending.output {
+                                if pending.output && !executable {
+                                    // Read-only ports expose info but cannot enumerate Meta.
+                                    // Negotiate Header only. Do not infer optional records.
+                                    observations_for_info.set_source_metadata(
+                                        port_id,
+                                        node_id,
+                                        pending.port_serial,
+                                        Some(std::mem::take(&mut pending.offers).complete()),
+                                    );
+                                } else if pending.output {
                                     observations_for_info.set_source_metadata(
                                         port_id,
                                         node_id,
@@ -684,9 +704,10 @@ impl RegistryBindings {
                     .info(move |info| {
                         let mut invalidated = false;
                         let mut props_invalidated = false;
-                        if info
-                            .change_mask()
-                            .contains(pw::node::NodeChangeMask::PARAMS)
+                        if executable
+                            && info
+                                .change_mask()
+                                .contains(pw::node::NodeChangeMask::PARAMS)
                         {
                             let (readable, serial) = property_param_masks(info.params());
                             let changed = serial_property_params_for_info.get() ^ serial;
@@ -781,6 +802,9 @@ impl RegistryBindings {
                 publish(&model_for_global, &latest_for_global, &notifier_for_global);
             })
             .global_remove(move |id| {
+                if observations_for_remove.link_factory.get() == Some(id) {
+                    observations_for_remove.link_factory.set(None);
+                }
                 if failed.get() {
                     return;
                 }

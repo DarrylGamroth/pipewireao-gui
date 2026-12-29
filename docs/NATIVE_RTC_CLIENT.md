@@ -4,6 +4,32 @@ The desktop and bridge use the same native session client. The
 [RTC repository](https://github.com/DarrylGamroth/pipewireao-rtc) owns the
 session discovery, request, completion and readback contracts.
 
+## Managed telemetry observation
+
+If the registry exposes `link-factory`, the native worker creates its usual
+sample Link. On a restricted RTC core it requests observation of a native
+queue output through its own input Stream. The Stream name starts with
+`pipewireao.observe.v1.`. Its `pipewireao.observe.v1` property contains the
+selected Node ID, Node serial, Port ID and Port serial as colon-separated
+decimal integers. MediaSession validates the queue and owns the Link.
+Closing the Stream ends the request. A read-only Port can negotiate Header
+without enumerating optional metadata. Views requiring classification or
+acquisition records still need a source that supplies them.
+
+The worker waits up to six seconds for initial negotiation, pins the Link
+ID and serial and requests samples only while active. A paused Link keeps
+its identity. A lost or replaced route invalidates the observation.
+No RTC write opt-in is needed for sample observation.
+
+The RTC [managed Link test](https://github.com/DarrylGamroth/pipewireao-rtc/issues/107)
+uses the ignored `managed_queue_reader` native test. Build it with
+`cargo test --locked -p pipewireao-gui-native --lib --no-run` and pass the
+reported executable as `RTC_TEST_GUI_READER` to the RTC fixture. On SDK
+5.0.1 the native adapter received a complete 8,192-element Float32 frame
+on the independent, RTC-owned and direct paths. The RTC-owned daemon used
+the socket-access correction for internal queues. This test exercises
+the native adapter and client model without a display.
+
 ## Listing, selection and controls
 
 A discovery entry describes a candidate. Before submitting a write, the GUI

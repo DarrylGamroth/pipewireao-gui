@@ -52,6 +52,7 @@ pub(super) struct SampleObservation {
     pub(super) selection_mask: Arc<AtomicU16>,
     prepared_pool: Arc<Mutex<Option<Arc<SampleBufferPool>>>>,
     pub(super) link: RefCell<Option<SampleLink>>,
+    pub(super) managed: Option<super::ManagedObservation>,
     _listener: pw::stream::StreamListener<SampleCapture>,
     pub(super) stream: pw::stream::StreamRc,
 }
@@ -148,13 +149,18 @@ impl RetiringSampleObservation {
 pub(super) fn create_sample_observation(
     core: pw::core::CoreRc,
     kind: ObservationKind,
-    node_id: u32,
+    node: &super::NodeSnapshot,
+    managed: bool,
     initial_revision: u64,
-    loop_name: Option<String>,
     sample_byte_limit: usize,
-    metadata: (super::SourceMetadataPort, Vec<MetadataLayout>),
+    setup: super::SampleObservationSetup,
 ) -> Result<SampleObservation, String> {
-    let (metadata_port, metadata) = metadata;
+    let node_id = node.id;
+    let super::SampleObservationSetup {
+        loop_name,
+        port: metadata_port,
+        metadata,
+    } = setup;
     let captured = Arc::new(ArrayQueue::new(14));
     let diagnostic = Arc::new(Mutex::new(None));
     let stream_node_id = Arc::new(AtomicU32::new(u32::MAX));
@@ -190,7 +196,33 @@ pub(super) fn create_sample_observation(
             ObservationKind::NdArray => "ndarray",
         }
     );
-    let properties = sample_stream_properties(kind, node_id, &stream_name, loop_name.as_deref());
+    let mut properties =
+        sample_stream_properties(kind, node_id, &stream_name, loop_name.as_deref());
+    let managed = if managed {
+        if node.device_api != "pipewireao.queue"
+            || node.queue_id.is_empty()
+            || !node.media_class.ends_with("/Source")
+        {
+            return Err("managed observation requires a queue output".into());
+        }
+        let serial = node
+            .object_serial
+            .ok_or("missing managed source Node serial")?;
+        let (port, Some(port_serial)) = metadata_port else {
+            return Err("missing managed source Port serial".into());
+        };
+        properties.insert(
+            *pw::keys::NODE_NAME,
+            format!("pipewireao.observe.v1.{node_id}"),
+        );
+        properties.insert(
+            "pipewireao.observe.v1",
+            format!("{node_id}:{serial}:{port}:{port_serial}"),
+        );
+        Some(super::ManagedObservation::new(serial))
+    } else {
+        None
+    };
     let stream = pw::stream::StreamRc::new(core, &stream_name, properties)
         .map_err(|error| format!("could not create sample stream: {error}"))?;
 
@@ -626,6 +658,7 @@ pub(super) fn create_sample_observation(
         collect_group,
         selection_mask,
         prepared_pool,
+        managed,
         link: RefCell::new(None),
         _listener: listener,
         stream,
