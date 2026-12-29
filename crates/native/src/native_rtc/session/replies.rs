@@ -834,6 +834,68 @@ fn decode_error(fields: &[Value]) -> Result<(LifecycleState, ControlError), Cont
     ))
 }
 
+// Session broadcasts also include operations the GUI cannot issue. Check
+// their receipts without converting them to a command or a matching reply.
+pub(super) fn validate_observed_completion(reply: &envelope::Reply) -> Result<(), ControlError> {
+    if reply.header.result < 0 {
+        decode_error(&reply.payload)?;
+        return Ok(());
+    }
+    let [
+        Value::Id(Id(state)),
+        Value::Id(Id(result)),
+        Value::Struct(fields),
+    ] = reply.payload.as_slice()
+    else {
+        return Err(invalid("invalid session completion fields"));
+    };
+    let state = lifecycle(*state)?;
+    match (reply.header.operation, outcome(*result)?) {
+        // Inline and streamed ndarray submissions share the legacy receipt.
+        (17, Outcome::Submitted) => {
+            decode_details(Operation::Parameter, fields, state)?;
+        }
+        (18, Outcome::Submitted) => {
+            let [
+                Value::String(graph),
+                Value::String(inlet),
+                Value::Long(sequence),
+                Value::Bool(false),
+            ] = fields.as_slice()
+            else {
+                return Err(invalid("invalid SRTC submission"));
+            };
+            name_size(graph)?;
+            name_size(inlet)?;
+            if *sequence <= 0 {
+                return Err(invalid("invalid SRTC sequence"));
+            }
+        }
+        (19, Outcome::Active) => {
+            let ExecutionResult::PropertiesSet {
+                generations,
+                active_adoption_observed: true,
+                ..
+            } = decode_details(Operation::PropertiesSet, fields, state)?
+            else {
+                return Err(invalid("SRTC property was not adopted"));
+            };
+            if state != LifecycleState::Running
+                || generations.len() != 1
+                || !generations[0]
+                    .generation
+                    .is_some_and(|g| g.requested > 0 && g.active == Some(g.requested))
+            {
+                return Err(invalid(
+                    "SRTC property requires one active generation while Running",
+                ));
+            }
+        }
+        _ => return Err(invalid("unexpected observation outcome")),
+    }
+    Ok(())
+}
+
 /// Checks or encodes the bounded closed runner result.
 /// # Errors
 /// Rejects invalid headers, result semantics or replies exceeding 64 KiB.
