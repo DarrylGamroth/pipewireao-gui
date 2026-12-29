@@ -279,18 +279,8 @@ impl PipeWireAoApp {
                 RtcPanelAction::Disconnect => self.disconnect_rtc(),
                 RtcPanelAction::ViewGraph => self.rtc_graph_pending = Some(true),
                 RtcPanelAction::Command(command) => self.submit_rtc_command(command),
-                RtcPanelAction::SetCorrectionLoop {
-                    binding,
-                    closed,
-                    generation,
-                    session_id,
-                } => {
-                    match self.correction_loop_command(&binding, closed, generation, &session_id) {
-                        Ok(command) => self.submit_rtc_command(command),
-                        Err(error) => self.rtc_panel.set_error(error),
-                    }
-                }
-                action @ (RtcPanelAction::ReconcileRecovery { .. }
+                action @ (RtcPanelAction::SetCorrectionLoop { .. }
+                | RtcPanelAction::ReconcileRecovery { .. }
                 | RtcPanelAction::RestoreReference { .. }
                 | RtcPanelAction::AllowCorrectionClose { .. }) => {
                     match self.recovery_command(&action, recovery_clock_ns()) {
@@ -323,37 +313,19 @@ impl PipeWireAoApp {
         }
     }
 
-    fn correction_loop_command(
-        &self,
-        binding: &pipewireao_gui::operator_view::CorrectionLoopBinding,
-        closed: bool,
-        generation: u64,
-        session_id: &str,
-    ) -> Result<RtcCommand, String> {
-        self.validate_correction_binding(binding, generation, session_id)?;
-        let mut panel = self.rtc_panel.clone();
-        panel.update_correction_loops(
-            self.session_binding
-                .as_ref()
-                .map_or(&[], |session| session.correction_loops.as_slice()),
-            true,
-            false,
-        );
-        panel.resolve_loop_intent(
-            &binding.id,
-            &pipewireao_gui::rtc_bridge::LoopIntent::Set(closed),
-            &self.rtc_model.snapshot(),
-            recovery_clock_ns(),
-        )
-    }
-
     fn recovery_command(
         &mut self,
         action: &RtcPanelAction,
         now_ns: Option<u64>,
     ) -> Result<RtcCommand, String> {
         let (binding, generation, session_id) = match action {
-            RtcPanelAction::ReconcileRecovery {
+            RtcPanelAction::SetCorrectionLoop {
+                binding,
+                generation,
+                session_id,
+                ..
+            }
+            | RtcPanelAction::ReconcileRecovery {
                 binding,
                 generation,
                 session_id,

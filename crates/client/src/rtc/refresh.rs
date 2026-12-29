@@ -34,7 +34,7 @@ impl RtcRefresh {
             return Vec::new();
         }
         match &request.command {
-            RtcCommand::PropertiesSet { graph, values } => {
+            RtcCommand::PropertiesSet { graph, values, .. } => {
                 let mut reads = vec![RtcCommand::Properties {
                     graph: graph.clone(),
                 }];
@@ -229,6 +229,7 @@ mod tests {
                 generation: snapshot.generation,
                 session_id: snapshot.session_id.clone(),
                 command: RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "processing".into(),
                     values: [
                         ("controller:gain".into(), RtcScalar::Float(0.2)),

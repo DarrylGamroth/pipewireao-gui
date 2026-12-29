@@ -40,6 +40,12 @@ pub(super) fn rtc(profile: Profile, request: &rtc_bridge::Request) -> Result<(),
     match &request.action {
         Action::Enable(_) => Ok(()),
         Action::Command(request) => {
+            if matches!(
+                request.command,
+                RtcCommand::PropertiesSet { guard: Some(_), .. }
+            ) {
+                return Err("Guarded Close requires a full-profile loop intent".into());
+            }
             if profile == Profile::Restricted && rtc_bridge::lifecycle(&request.command) {
                 return Err("Lifecycle requires the full RTC profile".into());
             }
@@ -58,10 +64,24 @@ pub(super) fn rtc(profile: Profile, request: &rtc_bridge::Request) -> Result<(),
             rtc_request(request, &mut budget)
         }
         Action::Loop {
-            request, loop_id, ..
+            request,
+            loop_id,
+            intent,
+            ..
         } => {
             if profile != Profile::Full {
                 return Err("Loop intent requires the full RTC profile".into());
+            }
+            let guard = match &request.command {
+                RtcCommand::PropertiesSet { guard, .. } => guard.as_ref(),
+                _ => None,
+            };
+            let expected = match intent {
+                rtc_bridge::LoopIntent::GuardedClose(proof) => Some(proof),
+                _ => None,
+            };
+            if guard != expected {
+                return Err("Guarded Close evidence differs from the loop command".into());
             }
             budget.rtc_text(loop_id)?;
             rtc_request(request, &mut budget)
@@ -119,7 +139,22 @@ fn rtc_request(request: &RtcRequest, budget: &mut Budget) -> Result<(), String> 
             budget.rtc_text(graph)?;
             budget.rtc_text(node)
         }
-        RtcCommand::PropertiesSet { graph, values } => {
+        RtcCommand::PropertiesSet {
+            graph,
+            values,
+            guard,
+        } => {
+            if let Some(proof) = guard {
+                proof.validate()?;
+                // The loop intent and the resolved command each carry the proof.
+                for _ in 0..2 {
+                    budget.take(4 * size_of::<i64>())?;
+                    for (name, _) in &proof.controllers {
+                        budget.rtc_text(name)?;
+                        budget.take(size_of::<i64>())?;
+                    }
+                }
+            }
             budget.rtc_text(graph)?;
             if values.len() > 1024 {
                 return Err("RTC map limit exceeded".into());
@@ -345,6 +380,7 @@ mod tests {
     fn typed_rtc_requests_bound_text_maps_vectors_and_dimensions() {
         let scalar = |values| {
             Action::Command(request(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "graph".into(),
                 values,
             }))
@@ -420,9 +456,37 @@ mod tests {
     }
 
     #[test]
+    fn guarded_close_requires_matching_full_loop_intent() {
+        let proof = Box::new(pipewireao_gui::rtc::RecoveryClose {
+            owner_instance: 17,
+            request_token: 7,
+            recovery_generation: 3,
+            release_generation: 5,
+            controllers: vec![("loop1".into(), 6)],
+        });
+        let command = request(RtcCommand::PropertiesSet {
+            guard: Some(proof.clone()),
+            graph: "g".into(),
+            values: [("loop1:closed".into(), RtcScalar::Bool(true))].into(),
+        });
+        let action = |intent| Action::Loop {
+            request: command.clone(),
+            intent,
+            graph_serial: 12,
+            loop_id: "loop1".into(),
+        };
+        let close = action(rtc_bridge::LoopIntent::GuardedClose(proof));
+        assert!(validate(Profile::Full, close.clone()).is_ok());
+        assert!(validate(Profile::Restricted, close).is_err());
+        assert!(validate(Profile::Full, action(rtc_bridge::LoopIntent::Set(true))).is_err());
+        assert!(validate(Profile::Full, Action::Command(command)).is_err());
+    }
+
+    #[test]
     fn typed_loop_intent_and_scalar_inputs_obey_the_same_wire_limits() {
         let intent = |name: &str| Action::Loop {
             request: request(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [("control:closed".into(), RtcScalar::Bool(true))].into(),
             }),
@@ -449,6 +513,7 @@ mod tests {
             RtcScalar::String("a".repeat(4097)),
         ] {
             let action = Action::Command(request(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "science".into(),
                 values: [("control:value".into(), value)].into(),
             }));

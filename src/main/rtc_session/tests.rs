@@ -203,6 +203,7 @@ fn graph_property_edits_require_the_same_verified_session_and_pipewire_remote() 
     // or discard unrelated staged transaction drafts.
     app.rtc_model
         .request(RtcCommand::PropertiesSet {
+            guard: None,
             graph: "fixture".into(),
             values: Default::default(),
         })
@@ -676,6 +677,27 @@ fn reveal_transaction_from_workspace_without_contacting_rtc() {
     assert_eq!(app.rtc_model.snapshot(), before);
 }
 
+impl PipeWireAoApp {
+    fn correction_loop_command(
+        &mut self,
+        binding: &pipewireao_gui::operator_view::CorrectionLoopBinding,
+        closed: bool,
+        generation: u64,
+        session_id: &str,
+    ) -> Result<RtcCommand, String> {
+        self.recovery_command(
+            &RtcPanelAction::SetCorrectionLoop {
+                binding: binding.clone(),
+                closed,
+                generation,
+                session_id: session_id.into(),
+                guard: None,
+            },
+            recovery_clock_ns(),
+        )
+    }
+}
+
 #[test]
 fn correction_loop_intent_rechecks_declaration_identity_observation_and_busy_fences() {
     let (mut app, _) = ready_app();
@@ -693,12 +715,12 @@ fn correction_loop_intent_rechecks_declaration_identity_observation_and_busy_fen
     let snapshot = app.rtc_model.snapshot();
     let generation = snapshot.generation;
     let command =
-        |app: &PipeWireAoApp,
+        |app: &mut PipeWireAoApp,
          binding: &pipewireao_gui::operator_view::CorrectionLoopBinding,
          generation,
          session| app.correction_loop_command(binding, false, generation, session);
     assert!(
-        command(&app, &binding, generation, "session-a").is_err(),
+        command(&mut app, &binding, generation, "session-a").is_err(),
         "missing Bool owner observation"
     );
     let request = app
@@ -728,8 +750,9 @@ fn correction_loop_intent_rechecks_declaration_identity_observation_and_busy_fen
         },
     });
     assert_eq!(
-        command(&app, &binding, generation, "session-a").unwrap(),
+        command(&mut app, &binding, generation, "session-a").unwrap(),
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "fixture".into(),
             values: [(
                 binding.property.clone(),
@@ -738,28 +761,28 @@ fn correction_loop_intent_rechecks_declaration_identity_observation_and_busy_fen
             .into(),
         }
     );
-    assert!(command(&app, &binding, generation + 1, "session-a").is_err());
-    assert!(command(&app, &binding, generation, "session-b").is_err());
+    assert!(command(&mut app, &binding, generation + 1, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-b").is_err());
     let mut replaced = binding.clone();
     replaced.property = "other:closed".into();
-    assert!(command(&app, &replaced, generation, "session-a").is_err());
+    assert!(command(&mut app, &replaced, generation, "session-a").is_err());
     app.session_binding.as_mut().unwrap().label = "another-session".into();
-    assert!(command(&app, &binding, generation, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-a").is_err());
     app.session_binding.as_mut().unwrap().label = "fixture".into();
     app.rtc_selected_status_fresh = false;
-    assert!(command(&app, &binding, generation, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-a").is_err());
     app.rtc_selected_status_fresh = true;
     app.panel_preview = true;
-    assert!(command(&app, &binding, generation, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-a").is_err());
     app.panel_preview = false;
     let request = app.rtc_model.request(RtcCommand::Status).unwrap();
-    assert!(command(&app, &binding, generation, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-a").is_err());
     app.rtc_model.apply(RtcEvent::Unknown {
         generation,
         id: request.id,
         detail: "lost response".into(),
     });
-    assert!(command(&app, &binding, generation, "session-a").is_err());
+    assert!(command(&mut app, &binding, generation, "session-a").is_err());
 }
 
 #[test]
@@ -1045,6 +1068,7 @@ fn prepared_batch_and_stale_status_preserve_recovery_proof() {
             request_token: 8,
         };
         let update = RtcCommand::PropertiesSet {
+            guard: None,
             graph: "fixture".into(),
             values: [("unrelated:gain".into(), Int(1))].into(),
         };
@@ -1110,13 +1134,28 @@ fn prepared_batch_and_stale_status_preserve_recovery_proof() {
             values.insert(format!("{prefix}{key}"), value);
         }
         read(&mut app, values.clone());
+        let close = RtcPanelAction::SetCorrectionLoop {
+            binding: binding.clone(),
+            generation,
+            session_id: "session-a".into(),
+            closed: true,
+            guard: Some(Box::new(pipewireao_gui::rtc::RecoveryClose {
+                owner_instance: 501,
+                request_token: 8,
+                recovery_generation: 3,
+                release_generation: 10,
+                controllers: vec![("controller".into(), 4)],
+            })),
+        };
         assert!(
             app.correction_loop_command(&binding, true, generation, "session-a")
-                .is_ok()
+                .is_err()
         );
+        assert!(app.recovery_command(&close, recovery_clock_ns()).is_ok());
         let request = app
             .rtc_model
             .request(RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "fixture".into(),
                 values: [("unrelated:gain".into(), Int(1))].into(),
             })
@@ -1138,8 +1177,7 @@ fn prepared_batch_and_stale_status_preserve_recovery_proof() {
         app.update_rtc_panels();
         assert!(!app.rtc_model.snapshot().fresh_status);
         assert!(
-            app.correction_loop_command(&binding, true, generation, "session-a")
-                .is_err(),
+            app.recovery_command(&close, recovery_clock_ns()).is_err(),
             "stale status blocks Close even with retained proof"
         );
         let request = app.rtc_model.request(RtcCommand::Status).unwrap();
@@ -1166,8 +1204,7 @@ fn prepared_batch_and_stale_status_preserve_recovery_proof() {
         app.update_rtc_panels();
         read(&mut app, values);
         assert!(
-            app.correction_loop_command(&binding, true, generation, "session-a")
-                .is_ok(),
+            app.recovery_command(&close, recovery_clock_ns()).is_ok(),
             "same UUID, owner and binding restore readiness without discarding release proof"
         );
         assert!(
@@ -1187,6 +1224,7 @@ fn explicit_disconnect_and_session_switch_resolve_only_queued_replies() {
         for receipt in ["missing", "rejected", "accepted", "final"] {
             let (mut app, _) = ready_app();
             let command = RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "fixture".into(),
                 values: [("gain".into(), pipewireao_gui::rtc::RtcScalar::Float(0.1))].into(),
             };

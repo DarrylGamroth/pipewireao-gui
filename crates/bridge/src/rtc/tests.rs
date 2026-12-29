@@ -121,6 +121,7 @@ fn rejected_stale_disabled_and_forbidden_requests_have_no_native_effects() {
     );
     fresh(&mut attachment);
     let mutation = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "graph".into(),
         values: BTreeMap::from([("gain".into(), RtcScalar::Float(0.5))]),
     };
@@ -156,6 +157,7 @@ fn scalar_admission_requires_current_graph_readback_and_native_constraints() {
     assert!(
         attachment
             .validate_command(&RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "graph".into(),
                 values: BTreeMap::from([("gain".into(), RtcScalar::Float(0.5))])
             })
@@ -286,6 +288,7 @@ fn scalar_admission_requires_current_graph_readback_and_native_constraints() {
         assert!(matches!(attachment.poll().unwrap().event, Event::Loops(_)));
     };
     let command = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "graph".into(),
         values: [
             ("gain".into(), RtcScalar::Float(0.75)),
@@ -806,6 +809,7 @@ fn full_loop_intent_never_rebinds_to_replacement_graph_serial() {
     let mut request = browser(
         1,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "graph".into(),
             values: [("controller:closed".into(), RtcScalar::Bool(false))].into(),
         },
@@ -917,6 +921,7 @@ fn full_loop_controls_require_a_read_on_the_current_graph_identity() {
             let mut envelope = browser(
                 id,
                 RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "graph".into(),
                     values: [("controller:closed".into(), RtcScalar::Bool(value))].into(),
                 },
@@ -941,7 +946,7 @@ fn full_loop_controls_require_a_read_on_the_current_graph_identity() {
         assert!(peer.take_request().is_none());
         attachment.request(intent(4, true)).unwrap();
         assert!(matches!(peer.take_request().unwrap().command,
-            RtcCommand::PropertiesSet { graph, values }
+            RtcCommand::PropertiesSet { graph, values, .. }
             if graph=="graph" && values.get("controller:closed")==Some(&RtcScalar::Bool(true))));
         assert!(peer.take_request().is_none());
     }

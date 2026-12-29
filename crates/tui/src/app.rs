@@ -1196,17 +1196,14 @@ impl App {
     }
 
     pub fn pending_loop_change(&self) -> Option<(&str, &str, bool)> {
-        if let Some((
-            _,
-            _,
-            SessionAction::Loop {
-                row,
-                intent: LoopIntent::Set(closed),
-            },
-        )) = &self.pending_session_action
-        {
+        if let Some((_, _, SessionAction::Loop { row, intent })) = &self.pending_session_action {
             let binding = self.correction_loops().get(*row)?;
-            return Some((&binding.graph, &binding.property, *closed));
+            let closed = match intent {
+                LoopIntent::Set(closed) => *closed,
+                LoopIntent::GuardedClose(_) => true,
+                _ => return None,
+            };
+            return Some((&binding.graph, &binding.property, closed));
         }
         let write = self.write.as_ref()?;
         write.loop_title.as_ref()?;
@@ -1358,7 +1355,8 @@ impl App {
                     self.status.clear();
                     Ok(())
                 } else {
-                    let title = matches!(intent, LoopIntent::Set(_)).then_some(title);
+                    let title = matches!(intent, LoopIntent::Set(_) | LoopIntent::GuardedClose(_))
+                        .then_some(title);
                     self.submit_write(command, title)
                 }
             });
@@ -1380,7 +1378,7 @@ impl App {
     pub fn loop_shortcut(intent: &LoopIntent) -> &'static str {
         match intent {
             LoopIntent::Set(false) => "o",
-            LoopIntent::Set(true) => "l",
+            LoopIntent::Set(true) | LoopIntent::GuardedClose(_) => "l",
             LoopIntent::Reconcile { .. } => "v",
             LoopIntent::Release { .. } => "u",
             LoopIntent::Restore { .. } => "x",
@@ -1559,7 +1557,7 @@ impl App {
         command: RtcCommand,
         loop_title: Option<String>,
     ) -> Result<(), String> {
-        let RtcCommand::PropertiesSet { graph, values } = &command else {
+        let RtcCommand::PropertiesSet { graph, values, .. } = &command else {
             unreachable!("scalar writes use PropertiesSet");
         };
         let graph = graph.clone();

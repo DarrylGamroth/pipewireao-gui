@@ -44,6 +44,7 @@ fn commands() -> [Command; 14] {
         Command::PropertiesSet(
             "g".into(),
             BTreeMap::from([("n:gain".into(), ScalarValue::float(-0.0))]),
+            None,
         ),
         parameter(vec![277, 221]),
     ]
@@ -71,7 +72,8 @@ fn scalar_pods_preserve_all_seven_types_and_numeric_bits() {
         ScalarValue::String(String::new()),
     ];
     for value in values {
-        let command = Command::PropertiesSet("g".into(), BTreeMap::from([("n:p".into(), value)]));
+        let command =
+            Command::PropertiesSet("g".into(), BTreeMap::from([("n:p".into(), value)]), None);
         assert_eq!(
             decode_request(&encode_request(&header(13), &command).unwrap())
                 .unwrap()
@@ -151,7 +153,10 @@ fn property_transactions_are_canonical_and_bounded() {
         let properties = (0..count)
             .map(|i| (format!("n:p{i}"), ScalarValue::Int(i)))
             .collect();
-        let result = encode_request(&header, &Command::PropertiesSet("g".into(), properties));
+        let result = encode_request(
+            &header,
+            &Command::PropertiesSet("g".into(), properties, None),
+        );
         assert_eq!(result.is_ok(), count == 42);
     }
 }
@@ -178,6 +183,7 @@ fn parameter_extent_and_native_envelope_bounds_are_enforced() {
             "n:p".into(),
             ScalarValue::String("x".repeat(envelope::REQUEST_BOUND)),
         )]),
+        None,
     );
     assert!(encode_request(&header(13), &oversized).is_err());
     let bytes = encode_request(&header(3), &Command::Status).unwrap();
@@ -202,6 +208,7 @@ fn borrowed_preflight_matches_native_padding_at_the_byte_limit() {
         let command = Command::PropertiesSet(
             "g".into(),
             BTreeMap::from([("n:p".into(), ScalarValue::String(value))]),
+            None,
         );
         let bounded = encode_request(&header(13), &command);
         assert_eq!(bounded.is_ok(), native.is_ok(), "string length {length}");
@@ -279,6 +286,9 @@ fn rtc_session_requests() {
                     "{id}"
                 );
             }
+            // The pinned RTC revision predates GUI #11. Keep its bytes and
+            // explicitly promote only this previously unavailable request.
+            "unavailable" if id == "guarded-close" => assert!(decoded.is_ok()),
             "unavailable" | "invalid" => assert!(decoded.is_err(), "{id}"),
             _ => panic!("{id}: unknown command verdict"),
         }
@@ -297,4 +307,101 @@ fn emit_rust_session_status() {
         encode_request(&request, &Command::Status).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn guarded_close_matches_rtc() {
+    let cases = super::super::fixtures::cases();
+    let case = cases
+        .iter()
+        .find(|case| case.id == "guarded-close")
+        .unwrap();
+    let (observed, command) = decode_request(case.bytes).expect("decode guarded operation 13");
+    assert_eq!(
+        observed,
+        RequestHeader {
+            endpoint_instance: 24,
+            ..header(13)
+        }
+    );
+    assert_eq!(
+        command,
+        Command::PropertiesSet(
+            "g".into(),
+            [("loop1:closed".into(), ScalarValue::Bool(true))].into(),
+            Some(Box::new(RecoveryClose {
+                owner_instance: 17,
+                request_token: 7,
+                recovery_generation: 3,
+                release_generation: 5,
+                controllers: vec![("loop1".into(), 6)]
+            }))
+        )
+    );
+    assert_eq!(encode_request(&observed, &command).unwrap(), case.bytes);
+}
+
+#[test]
+fn guarded_close_rejects_malformed_proof_and_unrelated_updates() {
+    let close = RecoveryClose {
+        owner_instance: 17,
+        request_token: 7,
+        recovery_generation: 3,
+        release_generation: 5,
+        controllers: vec![("loop1".into(), 6)],
+    };
+    let encode = |graph: &str, key: &str, value, proof: RecoveryClose| {
+        let command = Command::PropertiesSet(
+            graph.into(),
+            [(key.into(), value)].into(),
+            Some(Box::new(proof)),
+        );
+        encode_request(&header(13), &command)
+    };
+    for (graph, key, value) in [
+        ("@source", "loop1:closed", true),
+        ("@session", "loop1:closed", true),
+        ("g", "loop2:closed", true),
+        ("g", "loop1:closed", false),
+        ("g", "loop1:gain", true),
+    ] {
+        assert!(encode(graph, key, ScalarValue::Bool(value), close.clone()).is_err());
+    }
+    for controllers in [
+        vec![],
+        vec![("loop1".into(), -1)],
+        vec![("loop1".into(), 0); 2],
+        vec![("bad:name".into(), 1)],
+        vec![("loop1".into(), 0); 17],
+    ] {
+        let proof = RecoveryClose {
+            controllers,
+            ..close.clone()
+        };
+        assert!(encode("g", "loop1:closed", ScalarValue::Bool(true), proof).is_err());
+    }
+    let valid = encode("g", "loop1:closed", ScalarValue::Bool(true), close.clone()).unwrap();
+    let mut fields = envelope::decode_request(&valid).unwrap().payload;
+    let Value::Struct(proof) = fields.pop().unwrap() else {
+        panic!("missing guard")
+    };
+    let mut no_row = proof[..4].to_vec();
+    let mut bad_row = no_row.clone();
+    bad_row.push(Value::Struct(vec![Value::Long(1)]));
+    no_row.push(Value::Long(1));
+    for bad in [
+        Value::Bool(false),
+        Value::Struct(vec![]),
+        Value::Struct(bad_row),
+        Value::Struct(no_row),
+        guard_pod(&RecoveryClose {
+            request_token: 0,
+            ..close
+        }),
+    ] {
+        let mut payload = fields.clone();
+        payload.push(bad);
+        let bytes = envelope::encode_request(&header(13), &payload).unwrap();
+        assert!(decode_request(&bytes).is_err());
+    }
 }

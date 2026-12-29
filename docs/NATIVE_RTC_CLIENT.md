@@ -80,3 +80,76 @@ Work started from `f9e76fb` on `codex/gui-session13` in the clean
 `gui-port14` worktree. The workspace passed 1,997 tests with 29 ignored.
 Local coverage checks exercised all 35 changed production lines and
 90.82% of workspace lines.
+
+## First Close after recovery release
+
+[GUI #11](https://github.com/DarrylGamroth/pipewireao-gui/issues/11) adds
+support for the guarded form of operation 13 defined by
+[RTC-DEV-032](https://github.com/DarrylGamroth/pipewireao-rtc/blob/d26b01515e0da06747a38d98550cbbdbebac8d94/docs/operations.md#rtc-dev-032--protective-correction-recovery).
+Release leaves the loop open. Selecting Close captures the owner instance,
+recovery request token, scientific recovery generation, adopted release
+generation and all controller generations in graph order. The desktop, TUI
+and full bridge recheck that selection at dispatch. Changed or incomplete
+evidence blocks Close. Select it again only after checking fresh readback.
+
+A guarded request carries this proof in the third operation field. The
+owner compares it under serialized admission and writes only the requested
+closed property. After one controller closes, a separate Close for its peer
+must include the first controller's newly adopted generation. Open and
+unguarded Close use the existing two-field operation. No failed or uncertain
+Close is retried.
+
+Full-profile bridge loop intent tag 5 carries the proof. The matching
+PropertiesSet command includes the same proof after the values. Generic
+browser writes and the restricted profile cannot submit this operation.
+Deploy the browser bundle with the matching bridge and reload older tabs.
+An older full-profile decoder may disconnect on an unfamiliar loop choice.
+
+### Verification on SDK 5.0.1
+
+Started from clean GUI `861d85d` on `codex/gui-close11` in `gui-close11`,
+isolated from local profiling edits. The original native decoder rejected
+the 456-byte Julia `guarded-close` case with a payload arity error. The
+pinned RTC `d26b0151` index describes the earlier GUI's support as
+`unavailable`. The Rust selector now requires this specific case to match
+the typed request and bytes. All other case verdicts and both files stay
+unchanged.
+
+Run `cargo test --locked --workspace guarded_close` and
+`scripts/check-native-session.sh` with the SDK and registries above.
+The [admission test](../scripts/check-recovery-close.jl) sends the adapter's
+actual Rust encodings through Julia ingress and RTC's property admission
+code using its scripted graph transport. It checks the content and count
+of writes separately from successful decoding. These tests exercise
+software behavior on synthetic graphs. They do not qualify physical mirror
+motion or a live multi-controller recovery.
+
+The 29 December 2026 run with Rust 1.101.0, Julia 1.13.5, PipeWireAO.jl
+0.10.1 and PipeWireAO_jll 5.0.1+0 passed 106 admission assertions. Each
+row below used a fresh graph snapshot.
+
+| Rust request and observed state | Property writes per case |
+| --- | ---: |
+| Matching first Close, ordinary Open, ordinary Close | 1 |
+| First coupled controller, then its peer with updated generations | 1 |
+| Missing guard or a guard that no longer applies | 0 |
+| Stale owner, token, recovery generation or release generation | 0 |
+| Missing or reordered peer, stale or pending adoption on either controller | 0 |
+| Stale first controller before the second Close, or selected branch unready | 0 |
+
+The staged peer test also reproduced an inconsistent readiness label when
+the first controller changed again. The same check now blocks dispatch and
+withdraws the ready indication. The shared session suite passed 339
+assertions including Rust Status. The Rust workspace passed 1,998 tests
+with 30 ignored by default, plus five subprocess checks. Formatting,
+Clippy and the shared WASM check passed.
+
+The native coverage harness reached 92.45% of workspace lines
+(94,947 of 102,696) and exercised 261 of 267 changed production lines.
+After supplying the missing Chromium NSS and NSPR libraries in a temporary
+directory, the live module stage passed with two browser clients, including
+stream observation, session switching, read-only RTC Status and unload.
+The separate live Status fixture uses RTC 0.10.5. The guarded admission
+test uses RTC 0.10.11 at the pinned revision above. The private core logged
+D-Bus, buffer negotiation and port suspension warnings during the lifecycle
+tests. The sample and teardown assertions passed.

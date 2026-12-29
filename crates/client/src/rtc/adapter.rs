@@ -11,6 +11,8 @@ pub struct RtcCapabilities {
     pub enablement: bool,
     pub lifecycle: bool,
     pub scalar_properties: bool,
+    /// Supports the ordered recovery proof on first Close.
+    pub guarded_close: bool,
     pub artifacts: bool,
     /// Accepts owned vectors; native hosts instead prepare a parameter artifact.
     pub dm_offset_vectors: bool,
@@ -25,6 +27,7 @@ impl RtcCapabilities {
         enablement: false,
         lifecycle: true,
         scalar_properties: true,
+        guarded_close: true,
         artifacts: true,
         dm_offset_vectors: false,
         configuration_management: true,
@@ -36,6 +39,7 @@ impl RtcCapabilities {
         enablement: true,
         lifecycle: false,
         scalar_properties: true,
+        guarded_close: false,
         artifacts: false,
         dm_offset_vectors: true,
         configuration_management: false,
@@ -46,6 +50,7 @@ impl RtcCapabilities {
     pub const BRIDGE_FULL: Self = Self {
         lifecycle: true,
         artifacts: true,
+        guarded_close: true,
         ..Self::BRIDGE
     };
 
@@ -60,7 +65,9 @@ impl RtcCapabilities {
                 | RtcCommand::StartGroup { .. }
                 | RtcCommand::StopGroup { .. }
                 | RtcCommand::Reset => self.lifecycle,
-                RtcCommand::PropertiesSet { .. } => self.scalar_properties,
+                RtcCommand::PropertiesSet { guard, .. } => {
+                    self.scalar_properties && (guard.is_none() || self.guarded_close)
+                }
                 RtcCommand::Parameter { .. } => self.artifacts,
                 _ => true,
             },
@@ -135,6 +142,20 @@ mod tests {
     fn profiles_keep_unsupported_operations_out_of_the_transport() {
         let native = RtcCapabilities::NATIVE;
         let bridge = RtcCapabilities::BRIDGE;
+        let guarded = command(RtcCommand::PropertiesSet {
+            graph: "g".into(),
+            values: [("loop1:closed".into(), super::super::RtcScalar::Bool(true))].into(),
+            guard: Some(Box::new(super::super::RecoveryClose {
+                owner_instance: 17,
+                request_token: 7,
+                recovery_generation: 3,
+                release_generation: 5,
+                controllers: vec![("loop1".into(), 6)],
+            })),
+        });
+        assert!(native.check(&guarded).is_ok());
+        assert!(bridge.check(&guarded).is_err());
+        assert!(RtcCapabilities::BRIDGE_FULL.check(&guarded).is_ok());
         assert!(native.check(&command(RtcCommand::SessionStart)).is_ok());
         assert!(bridge.check(&command(RtcCommand::SessionStart)).is_err());
         assert!(native.check(&RtcAdapterRequest::Enable(true)).is_err());
@@ -143,6 +164,7 @@ mod tests {
         assert!(
             bridge
                 .check(&command(RtcCommand::PropertiesSet {
+                    guard: None,
                     graph: "rtc".into(),
                     values: Default::default()
                 }))

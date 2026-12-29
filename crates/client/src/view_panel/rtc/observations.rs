@@ -232,7 +232,7 @@ fn command_label(command: &RtcCommand) -> String {
         RtcCommand::Reset => "Reset".into(),
         RtcCommand::StartGroup { group } => format!("Start group · {group}"),
         RtcCommand::StopGroup { group } => format!("Stop group · {group}"),
-        RtcCommand::PropertiesSet { graph, values } => format!(
+        RtcCommand::PropertiesSet { graph, values, .. } => format!(
             "Property update · {graph} · {}",
             values.keys().cloned().collect::<Vec<_>>().join(", ")
         ),

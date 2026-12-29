@@ -11,7 +11,17 @@ impl RtcPanelAction {
                 generation,
                 session_id,
                 closed,
-            } => (binding, generation, session_id, LoopIntent::Set(*closed)),
+                guard,
+            } => (
+                binding,
+                generation,
+                session_id,
+                match guard {
+                    Some(proof) if *closed => LoopIntent::GuardedClose(proof.clone()),
+                    Some(_) => return None,
+                    None => LoopIntent::Set(*closed),
+                },
+            ),
             Self::ReconcileRecovery {
                 binding,
                 generation,
@@ -108,7 +118,15 @@ impl RtcPanelAction {
                 owner_instance: owner,
                 request_token: token,
             },
+            LoopIntent::GuardedClose(proof) => Self::SetCorrectionLoop {
+                binding,
+                generation,
+                session_id,
+                closed: true,
+                guard: Some(proof),
+            },
             LoopIntent::Set(closed) => Self::SetCorrectionLoop {
+                guard: None,
                 binding,
                 generation,
                 session_id,

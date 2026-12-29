@@ -397,6 +397,7 @@ view:
         assert!(app.views[0].dm_shape_control_binding().is_some());
         app.process_rtc_actions(vec![pipewireao_gui::view_panel::RtcPanelAction::Command(
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "dm".into(),
                 values: [("controller:closed".into(), RtcScalar::Bool(false))].into(),
             },

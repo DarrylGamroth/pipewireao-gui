@@ -187,6 +187,7 @@ fn explicit_same_value_drafts_build_one_exact_typed_transaction() {
     assert_eq!(
         drafts.command(&controls, &rtc, true).unwrap(),
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "graph-a".into(),
             values: BTreeMap::from([
                 ("filter:enabled".into(), RtcScalar::Bool(true)),
@@ -363,6 +364,7 @@ fn completed_row_transaction_excludes_other_unfinished_or_conflicting_drafts() {
             .command_for(std::slice::from_ref(&gain), &controls, &rtc, true)
             .unwrap(),
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: "graph-a".into(),
             values: BTreeMap::from([("filter:gain".into(), RtcScalar::Float(-0.25))]),
         }

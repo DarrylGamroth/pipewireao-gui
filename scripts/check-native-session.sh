@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check our offline corpus and send one real Rust encoding to the pinned Julia reader.
+# Compare the pinned corpus and check Rust Status and correction requests in Julia.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=d26b01515e0da06747a38d98550cbbdbebac8d94
@@ -18,6 +18,11 @@ cargo test --locked -p pipewireao-gui-native --lib native_rtc::session::
 export RTC_STATUS_POD="$work/status.pod"
 cargo test --locked -p pipewireao-gui-native --lib emit_rust_session_status -- --ignored
 test -s "$RTC_STATUS_POD"
+export RTC_CLOSE_DIR="$work/close"
+mkdir "$RTC_CLOSE_DIR"
+cargo test --locked -p pipewireao-gui-native --lib emit_recovery_close_requests -- --ignored
+test -s "$RTC_CLOSE_DIR/guarded"
 julia --startup-file=no --project="$rtc" -e 'using Pkg; Pkg.instantiate(; workspace=true, update_registry=false)'
 julia --startup-file=no --project="$rtc" "$rtc/test/native_session_fixtures.jl" \
     --verify-rust "$RTC_STATUS_POD"
+julia --startup-file=no --project="$rtc" scripts/check-recovery-close.jl "$RTC_CLOSE_DIR"

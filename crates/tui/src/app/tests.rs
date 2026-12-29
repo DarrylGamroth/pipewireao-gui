@@ -192,6 +192,7 @@ fn request_write(app: &mut App, peer: &TestRtcPeer) -> RtcRequest {
     assert_eq!(
         write.command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
         }
@@ -586,6 +587,7 @@ fn full_history_preserves_transaction_preflight() {
     assert_eq!(
         peer.take_request().expect("preflight completed").command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
         }
@@ -974,6 +976,7 @@ fn transaction_stages_prefilled_values_then_verifies_the_original_owner() {
     assert_eq!(
         write.command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(PROPERTY.into(), RtcScalar::Int(6))].into(),
         }
@@ -1045,6 +1048,7 @@ fn transaction_submits_and_reads_back_multiple_scalar_values_together() {
     assert_eq!(
         write.command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [
                 (PROPERTY.into(), RtcScalar::Int(4)),
@@ -1178,6 +1182,7 @@ fn session_controls_stay_available_during_automatic_observations() {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     let open = RtcCommand::PropertiesSet {
+        guard: None,
         graph: GRAPH.into(),
         values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(false))].into(),
     };
@@ -1346,6 +1351,9 @@ fn recovery_app() -> (App, TestRtcPeer) {
 }
 
 fn observe_held_reference(app: &mut App, peer: &TestRtcPeer, owner: i64, sequence: i64) {
+    observe_reference(app, peer, owner, sequence, false);
+}
+fn observe_reference(app: &mut App, peer: &TestRtcPeer, owner: i64, sequence: i64, released: bool) {
     let request = peer.take_request().expect("a recovery properties read");
     assert_eq!(
         request.command,
@@ -1420,15 +1428,28 @@ fn observe_held_reference(app: &mut App, peer: &TestRtcPeer, owner: i64, sequenc
             RtcScalar::Int(60_000),
         ),
     ];
+    let mut values: std::collections::BTreeMap<String, _> = values
+        .into_iter()
+        .map(|(key, value)| (key.into(), value))
+        .collect();
+    if released {
+        for (key, value) in [
+            ("state", RtcScalar::String("released".into())),
+            ("release-token", RtcScalar::Long(3)),
+            ("requested-generation", RtcScalar::Long(10)),
+            ("active-generation", RtcScalar::Long(10)),
+            ("closure-inhibited", RtcScalar::Bool(false)),
+            ("close-guarded", RtcScalar::Bool(true)),
+        ] {
+            values.insert(format!("pipewireao-recovery:{key}"), value);
+        }
+    }
     reply(
         peer,
         request,
         RtcResult::Properties {
             graph: GRAPH.into(),
-            values: values
-                .into_iter()
-                .map(|(key, value)| (key.into(), value))
-                .collect(),
+            values,
         },
     );
     app.poll();
@@ -1540,6 +1561,7 @@ fn correction_loop_reconcile_key_cannot_release_the_qualified_hold() {
     assert_eq!(
         peer.take_request().expect("deliberate release").command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(
                 "pipewireao-recovery:release-token".into(),
@@ -1564,6 +1586,59 @@ fn qualified_recovery() -> (App, TestRtcPeer) {
         observe_held_reference(&mut app, &peer, 501, sequence);
     }
     (app, peer)
+}
+
+#[test]
+fn keyboard_close_keeps_the_release_proof_and_never_repeats() {
+    let (mut app, peer) = qualified_recovery();
+    app.key_event(KeyCode::Char('u').into());
+    app.key_event(KeyCode::Enter.into());
+    let release = peer.take_request().unwrap();
+    reply(
+        &peer,
+        release,
+        RtcResult::PropertiesSet {
+            graph: GRAPH.into(),
+            generations: [(
+                "pipewireao-recovery".into(),
+                Some(pipewireao_gui::rtc::RtcGeneration {
+                    requested: 10,
+                    active: Some(9),
+                }),
+            )]
+            .into(),
+            active_adoption_observed: false,
+        },
+    );
+    app.poll();
+    observe_reference(&mut app, &peer, 501, 45, true);
+    assert!(peer.take_request().is_none());
+    app.key_event(KeyCode::Char('l').into());
+    let close = peer.take_request().expect("explicit guarded Close");
+    let RtcCommand::PropertiesSet {
+        guard: Some(proof),
+        values,
+        ..
+    } = close.command
+    else {
+        panic!("missing proof")
+    };
+    assert_eq!(
+        *proof,
+        pipewireao_gui::rtc::RecoveryClose {
+            owner_instance: 501,
+            request_token: 8,
+            recovery_generation: 3,
+            release_generation: 10,
+            controllers: vec![("controller".into(), 4)],
+        }
+    );
+    assert_eq!(
+        values,
+        [("controller:closed".into(), RtcScalar::Bool(true))].into()
+    );
+    app.key_event(KeyCode::Char('l').into());
+    assert!(peer.take_request().is_none());
 }
 
 #[test]
@@ -1739,6 +1814,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     assert_eq!(
         request.command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(CLOSED.into(), RtcScalar::Bool(true))].into(),
         }
@@ -1818,6 +1894,7 @@ fn correction_loop_actions_follow_owner_readback_and_never_replay() {
     assert_eq!(
         request.command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(CLOSED.into(), RtcScalar::Bool(false))].into(),
         }
@@ -2944,6 +3021,7 @@ fn session_settings_edit_observed_scalars_and_recheck_before_writing() {
     assert_eq!(
         peer.take_request().unwrap().command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(PROPERTY.into(), RtcScalar::Int(4))].into(),
         },
@@ -3029,6 +3107,7 @@ fn session_settings_toggle_boolean_after_background_read() {
     assert_eq!(
         peer.take_request().unwrap().command,
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: GRAPH.into(),
             values: [(BOOLEAN_PROPERTY.into(), RtcScalar::Bool(true))].into(),
         },
@@ -3145,6 +3224,7 @@ fn session_settings_edit_enum_labels_and_long_strings() {
         assert_eq!(
             peer.take_request().unwrap().command,
             RtcCommand::PropertiesSet {
+                guard: None,
                 graph: GRAPH.into(),
                 values: [(key.into(), proposed)].into(),
             }
