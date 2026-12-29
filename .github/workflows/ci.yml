@@ -69,6 +69,8 @@ jobs:
         run: |
           tools/module-review/install-fixtures.sh "$RUNNER_TEMP/coverage-fixtures"
           julia --startup-file=no -e 'using Pkg; Pkg.Registry.add("General"); Pkg.Registry.add(Pkg.RegistrySpec(url="https://github.com/DarrylGamroth/PackageRegistry.git"))'
+      - name: Check session requests and replies against the pinned RTC
+        run: scripts/check-native-session.sh
       - uses: actions/download-artifact@v7
         with:
           name: browser-review
