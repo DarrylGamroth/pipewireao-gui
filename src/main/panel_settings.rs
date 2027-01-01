@@ -149,7 +149,7 @@ impl PipeWireAoApp {
         };
         let searchable = match target.route() {
             PanelRoute::Graph | PanelRoute::RtcSession => !self.panel_preview,
-            PanelRoute::FitsInspection => true,
+            PanelRoute::Profiling(_) | PanelRoute::FitsInspection => true,
             PanelRoute::View(id, _) => renderer
                 .views
                 .iter()

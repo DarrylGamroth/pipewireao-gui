@@ -33,6 +33,7 @@ pub enum Panel {
     Transaction,
     RequestHistory,
     Graph,
+    Profiling(pipewireao_gui::profiling::ProfileView),
     EventLog,
     SatelliteSpots,
     Mirror(usize),
@@ -54,6 +55,7 @@ impl Panel {
             Self::Transaction => app.show_page(Page::Transaction),
             Self::RequestHistory => app.show_page(Page::RequestHistory),
             Self::Graph => app.show_page(Page::Graph),
+            Self::Profiling(view) => app.show_page(Page::Profiling(view)),
             Self::SatelliteSpots => {
                 app.satellite_spots.get_or_insert_with(Default::default);
                 app.show_page(Page::SatelliteSpots);
@@ -653,7 +655,7 @@ pub fn groups(app: &App, checked: &[Panel]) -> Vec<Group<Panel>> {
             label: "Satellite spots".into(),
             title: "Satellite spots".into(),
             status: String::new(),
-            details: "F8 · Standalone analysis".into(),
+            details: "F8 · Analyze saved snapshots".into(),
             visible: checked.contains(&Panel::SatelliteSpots),
             chart: false,
             removable: false,
@@ -708,6 +710,7 @@ fn catalog_panel(app: &App, id: &PanelTab) -> Option<Panel> {
         PanelTab::RtcTransaction => Panel::Transaction,
         PanelTab::RequestHistory => Panel::RequestHistory,
         PanelTab::Graph => Panel::Graph,
+        PanelTab::Profiling(view) => Panel::Profiling(*view),
         PanelTab::EventLog => Panel::EventLog,
         PanelTab::View(id) => Panel::Simulator(app.simulators.iter().position(|v| v.id() == id)?),
         _ => return None,
@@ -752,6 +755,7 @@ pub fn focused_panel(app: &App) -> Option<Panel> {
         Page::Transaction => Some(Panel::Transaction),
         Page::RequestHistory => Some(Panel::RequestHistory),
         Page::Graph => Some(Panel::Graph),
+        Page::Profiling(view) => Some(Panel::Profiling(view)),
         Page::SatelliteSpots => Some(Panel::SatelliteSpots),
         Page::EventLog => Some(Panel::EventLog),
         Page::Mirrors if app.mirrors.has_panels() => Some(Panel::Mirror(index)),

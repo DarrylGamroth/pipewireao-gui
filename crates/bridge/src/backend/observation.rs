@@ -174,6 +174,19 @@ impl ObservationSession {
             .ok_or_else(|| "Native observation session is retired".into())
     }
 
+    pub(crate) fn subscribe_profile(
+        &self,
+        mode: pipewireao_gui::profiling::ProfileMode,
+    ) -> Result<pipewire_worker::profiling::Subscription, String> {
+        self.worker
+            .as_ref()
+            .ok_or("Observation retired")?
+            .worker
+            .lock()
+            .map_err(|_| "Worker retired")?
+            .subscribe_profile_mode(mode)
+    }
+
     pub(crate) fn registry_changes(&self) -> Result<tokio::sync::watch::Receiver<()>, String> {
         self.worker
             .as_ref()

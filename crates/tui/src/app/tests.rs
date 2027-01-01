@@ -173,6 +173,65 @@ fn assert_properties(peer: &TestRtcPeer, value: i32) {
     );
 }
 
+#[test]
+fn profiler_settings_use_the_existing_keyboard_picker_without_starting_collection() {
+    let (mut app, _peer) = app();
+    for view in ProfileView::ALL {
+        Panel::Profiling(view).focus(&mut app);
+        app.key(KeyCode::Char('s'));
+        let text = render_screen(&mut app).0.join("\n");
+        assert!(
+            app.settings_focused()
+                && text.contains(&app.profile_controls().0.settings()[0].label()),
+            "{text}"
+        );
+        if view == ProfileView::Percentiles {
+            let initial = app.profile_controls().0.settings().len();
+            for key in [
+                KeyCode::Home,
+                KeyCode::Down,
+                KeyCode::Down,
+                KeyCode::Down,
+                KeyCode::Enter,
+                KeyCode::Enter,
+            ] {
+                app.key(key);
+                render_screen(&mut app);
+            }
+            assert!(app.profile_controls().0.settings().len() > initial);
+            app.key(KeyCode::End);
+            render_screen(&mut app);
+            app.key(KeyCode::Enter);
+            assert_eq!(app.profile_controls().0.settings().len(), initial);
+        }
+        if view == ProfileView::Overview {
+            // Move through the shared display fields and into Heatmap traces.
+            let fields = app.profile_controls().0.settings();
+            let index = fields
+                .iter()
+                .position(|f| f.label() == "Bin width 1")
+                .unwrap();
+            app.key(KeyCode::Home);
+            for _ in 0..index + 4 {
+                app.key(KeyCode::Down);
+                render_screen(&mut app);
+            }
+            app.key(KeyCode::Enter);
+            assert_eq!(
+                app.settings_input(),
+                Some(crate::settings::InputMode::Choices)
+            );
+            render_screen(&mut app);
+            app.key(KeyCode::Home);
+            app.key(KeyCode::Enter);
+            assert_eq!(app.profile_controls().0.heat_bin(0).micros(), 1);
+        }
+        app.key(KeyCode::Esc);
+        assert!(!app.settings_open());
+    }
+    assert!(app.graph.snapshot().profile.is_none());
+}
+
 fn stage(app: &mut App, peer: &TestRtcPeer) {
     app.key(KeyCode::Char('e'));
     app.key(KeyCode::Char('4'));
@@ -2203,7 +2262,11 @@ fn clicking_a_source_applies_it_and_clicking_outside_only_cancels() {
 }
 
 fn render_screen(app: &mut App) -> (Vec<String>, crate::mouse::MouseTargets) {
-    let mut terminal = Terminal::new(TestBackend::new(148, 32)).unwrap();
+    render_screen_height(app, 32)
+}
+
+fn render_screen_height(app: &mut App, height: u16) -> (Vec<String>, crate::mouse::MouseTargets) {
+    let mut terminal = Terminal::new(TestBackend::new(148, height)).unwrap();
     let mut mouse = crate::mouse::MouseTargets::default();
     let frame = terminal
         .draw(|frame| mouse = crate::view::draw(frame, app))
@@ -3559,6 +3622,12 @@ fn standalone_observation_preserves_the_read_only_session_boundary() {
     assert!(app.page == Page::Wfs);
     app.poll_visible(&[Panel::Wfs(0), Panel::Session]);
     assert_eq!(app.observed_remote.as_deref(), Some(remote.as_str()));
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains(&format!("Observing {remote} · read only"))
+    );
     assert!(app.observation.is_some());
     assert!(app.selected.is_none());
     assert!(app.target.is_none());
@@ -3574,4 +3643,874 @@ fn standalone_observation_rejects_edit_targets_and_selected_sessions() {
     app.target = None;
     assert!(app.observe_remote("unused".into()).is_err());
     assert_eq!(app.observed_remote.as_deref(), Some("fixture-remote"));
+}
+
+#[test]
+fn startup_profiler_targets_only_the_initial_remote() {
+    let mut app = App::new(None, None);
+    app.open_profiler();
+    assert!(app.page == Page::Profiling(ProfileView::Overview));
+    assert!(startup_profile(&mut app.profile_on_connect, &app.graph).is_none());
+    assert!(app.profile_on_connect);
+    update_graph(&mut app, 1);
+    assert!(matches!(
+        startup_profile(&mut app.profile_on_connect, &app.graph),
+        Some(pipewireao_gui::client::ClientIntent::Profile(Some(
+            ProfileMode::Latency
+        )))
+    ));
+    assert!(startup_profile(&mut app.profile_on_connect, &app.graph).is_none());
+    app.open_profiler();
+    app.key(KeyCode::Char('P'));
+    assert!(!app.profile_on_connect);
+    app.open_profiler();
+    app.disconnect();
+    assert!(!app.profile_on_connect);
+}
+
+#[test]
+fn profile_navigation_uses_the_rendered_rows_and_preserves_the_graph_selection() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let (mut app, _peer) = app();
+    app.show_page(Page::Graph);
+    app.graph
+        .reduce_intent(pipewireao_gui::client::ClientIntent::Profile(Some(
+            ProfileMode::Latency,
+        )));
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: crate::profiling::tests::graph().into(),
+    });
+    app.key(KeyCode::Char('T'));
+    let mut trace = crate::profiling::tests::graph();
+    trace.mode = ProfileMode::Frames;
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: trace.into(),
+    });
+    app.profile_controls().0.trace = pipewireao_gui::profiling::TraceKind::Controller;
+    let before = app.node_row;
+    let (lines, mouse) = render_screen(&mut app);
+    assert!(lines.join("\n").contains("Slopes"));
+    let plot = mouse.timeline.unwrap();
+    let host = mouse.profile_rows[1].0.y;
+    let pointer = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: host,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left = plot.x + 1;
+    let right = plot.right() - 2;
+    assert!(mouse.handle(&mut app, pointer(MouseEventKind::Moved, left)));
+    assert!(!app.profile_controls().0.paused());
+    assert!(mouse.handle(&mut app, pointer(MouseEventKind::Moved, 0)));
+    for (kind, col) in [
+        (MouseEventKind::Down(MouseButton::Left), right),
+        (MouseEventKind::Drag(MouseButton::Left), left),
+        (MouseEventKind::Up(MouseButton::Left), left),
+    ] {
+        assert!(mouse.handle(&mut app, pointer(kind, col)));
+    }
+    assert!(app.profile_controls().0.paused());
+    let (lines, split) = render_screen(&mut app);
+    assert!(lines.join(" ").contains('Δ'));
+    assert!(lines.join(" ").contains("In range"));
+    let table = split.breakdown.unwrap();
+    assert!(split.timeline.unwrap().bottom() < table.y);
+    for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+        assert!(split.handle(
+            &mut app,
+            MouseEvent {
+                row: table.y,
+                ..pointer(kind, table.x)
+            }
+        ));
+    }
+    app.key(KeyCode::Char('D'));
+    let (_, summary) = render_screen(&mut app);
+    assert!(summary.timeline.is_some() && summary.breakdown.is_none());
+    app.key(KeyCode::Char('s'));
+    for key in [
+        KeyCode::End,
+        KeyCode::Enter,
+        KeyCode::End,
+        KeyCode::Enter,
+        KeyCode::Esc,
+    ] {
+        render_screen(&mut app);
+        app.key(key);
+    }
+    assert!(app.profile_controls().0.show_breakdown);
+    expect_screen_text(&mut app, "In range");
+    app.key(KeyCode::Char('D'));
+    assert!(!app.profile_controls().0.show_breakdown);
+    assert!(render_screen(&mut app).1.timeline.is_some());
+    app.key(KeyCode::Enter);
+    let (_, zoomed) = render_screen(&mut app);
+    assert_eq!(zoomed.breadcrumbs.len(), 1);
+    for key in ['R', '.', '.', 'R'] {
+        app.key(KeyCode::Char(key));
+    }
+    app.key(KeyCode::Enter);
+    assert_eq!(render_screen(&mut app).1.breadcrumbs.len(), 2);
+    app.key(KeyCode::Backspace);
+    let (_, zoomed) = render_screen(&mut app);
+    let crumb = zoomed.breadcrumbs[0].0;
+    assert!(zoomed.handle(
+        &mut app,
+        MouseEvent {
+            row: crumb.y,
+            ..pointer(MouseEventKind::Down(MouseButton::Left), crumb.x)
+        }
+    ));
+    assert!(render_screen(&mut app).1.breadcrumbs.is_empty());
+    app.key(KeyCode::Char('F'));
+    assert!(!app.profile_controls().0.paused());
+    app.key(KeyCode::Char('R'));
+    assert!(app.profile_controls().0.paused());
+    for key in [
+        KeyCode::Char(','),
+        KeyCode::Esc,
+        KeyCode::Char('0'),
+        KeyCode::Char('F'),
+    ] {
+        app.key(key);
+    }
+    let at = mouse.profile_rows[0].0;
+    let event = |kind| MouseEvent {
+        kind,
+        column: at.x + 1,
+        row: at.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(mouse.handle(&mut app, event(MouseEventKind::Down(MouseButton::Left))));
+    assert!(!render_screen(&mut app).0.join("\n").contains("Slopes"));
+    app.key(KeyCode::Right);
+    let (lines, mouse) = render_screen(&mut app);
+    assert!(lines.join("\n").contains("Slopes"));
+    assert!(mouse.handle(&mut app, event(MouseEventKind::ScrollDown)));
+    assert_eq!(app.node_row, before);
+    for c in "/q".chars() {
+        assert!(!app.key(KeyCode::Char(c)));
+    }
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains("No matching spans")
+    );
+    app.key(KeyCode::Esc);
+    assert!(render_screen(&mut app).0.join("\n").contains("Slopes"));
+}
+
+#[test]
+fn settings_start_and_stop_the_shared_profile() {
+    let (mut app, _peer) = app();
+    Panel::Profiling(ProfileView::Trace).focus(&mut app);
+    app.key(KeyCode::Char('s'));
+    for (selection, expected) in [
+        (KeyCode::End, Some(ProfileMode::Trace)),
+        (KeyCode::Home, None),
+    ] {
+        for key in [
+            KeyCode::Home,
+            KeyCode::Down,
+            KeyCode::Enter,
+            selection,
+            KeyCode::Enter,
+        ] {
+            render_screen(&mut app);
+            app.key(key);
+        }
+        assert_eq!(
+            app.graph.snapshot().profile.as_ref().map(|p| p.mode),
+            expected
+        );
+    }
+}
+
+#[test]
+fn graph_shortcuts_open_charts_directly_and_keep_shared_tracing() {
+    let (mut app, _peer) = app();
+    app.show_page(Page::Graph);
+    let screen = render_screen(&mut app).0.join("\n");
+    assert!(
+        !screen.contains("[O Heatmap]") && !screen.contains("[T Waterfall]"),
+        "{screen}"
+    );
+    assert!(app.graph.snapshot().profile.is_none());
+    app.key(KeyCode::Char('O'));
+    assert_eq!(app.profile_controls().0.view, ProfileView::Overview);
+    assert_eq!(
+        app.graph.snapshot().profile.as_ref().unwrap().mode,
+        ProfileMode::Latency
+    );
+    app.key(KeyCode::Char('s'));
+    assert!(render_screen(&mut app).0.join("\n").contains("Bin width"));
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::Char('g'));
+    assert!(render_screen(&mut app).0.join("\n").contains("Ports"));
+    app.key(KeyCode::Char('T'));
+    assert_eq!(app.profile_controls().0.view, ProfileView::Trace);
+    assert_eq!(
+        app.graph.snapshot().profile.as_ref().unwrap().mode,
+        ProfileMode::Frames
+    );
+    app.key(KeyCode::Char(']'));
+    app.key(KeyCode::Char(']'));
+    app.key(KeyCode::Char(']'));
+    assert_eq!(app.profile_controls().0.trace, TraceKind::Frame);
+    app.key(KeyCode::Char('C'));
+    assert_eq!(app.profile_controls().0.view, ProfileView::Scheduling);
+    let trace = app.graph.snapshot().profile.clone().unwrap();
+    assert_eq!(trace.mode, ProfileMode::Trace);
+    for (key, view) in [
+        ('Y', ProfileView::Percentiles),
+        ('U', ProfileView::Controller),
+        ('H', ProfileView::Histogram),
+        ('O', ProfileView::Overview),
+    ] {
+        app.key(KeyCode::Char(key));
+        assert_eq!(app.profile_controls().0.view, view);
+        assert!(std::sync::Arc::ptr_eq(
+            &trace,
+            app.graph.snapshot().profile.as_ref().unwrap()
+        ));
+    }
+    Panel::Profiling(ProfileView::Overview).focus(&mut app);
+    app.key(KeyCode::Char('T'));
+    assert!(app.page == Page::Profiling(ProfileView::Trace));
+    assert!(std::sync::Arc::ptr_eq(
+        &trace,
+        app.graph.snapshot().profile.as_ref().unwrap()
+    ));
+    app.key(KeyCode::Char('s'));
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains("Tracing + cycles")
+    );
+    for key in [
+        KeyCode::Home,
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Up,
+        KeyCode::Enter,
+    ] {
+        app.key(key);
+        render_screen(&mut app);
+    }
+    assert_eq!(
+        app.graph.snapshot().profile.as_ref().unwrap().mode,
+        ProfileMode::Frames
+    );
+    assert_eq!(app.profile_controls().0.view, ProfileView::Trace);
+}
+
+#[test]
+fn graph_timing_is_scoped_to_current_connection_and_subscription() {
+    use pipewireao_gui::client::{AdapterRequest, ClientIntent};
+    use pipewireao_gui::profiling::Profile;
+    let (mut app, _peer) = app();
+    app.show_page(Page::Profiling(ProfileView::Overview));
+    let event = |generation| AdapterEvent::Profile {
+        generation: ConnectionGeneration(generation),
+        data: Profile {
+            notice: "Profiler unavailable".into(),
+            ..Default::default()
+        }
+        .into(),
+    };
+    let requests = app
+        .graph
+        .reduce_intent(ClientIntent::Profile(Some(ProfileMode::Latency)));
+    assert!(matches!(
+        requests.as_slice(),
+        [AdapterRequest::Profile(Some(ProfileMode::Latency))]
+    ));
+    app.graph.reduce_event(event(2));
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains("Waiting for a WFS latency monitor")
+    );
+    app.graph.reduce_event(event(1));
+    let view = render_screen(&mut app).0.join("\n");
+    assert!(view.contains("Live timing") && view.contains("Profiler unavailable"));
+    assert!(!view.contains("Ports"));
+    for (key, mode) in [
+        ('C', ProfileMode::Cycles),
+        ('T', ProfileMode::Trace),
+        ('L', ProfileMode::Latency),
+    ] {
+        app.key(KeyCode::Char(key));
+        let current = app.graph.snapshot().profile.as_ref().unwrap();
+        assert_eq!(current.mode, mode);
+        assert!(current.notice.is_empty());
+        if mode != ProfileMode::Latency {
+            app.graph.reduce_event(event(1));
+            assert!(
+                app.graph
+                    .snapshot()
+                    .profile
+                    .as_ref()
+                    .unwrap()
+                    .notice
+                    .is_empty()
+            );
+        }
+    }
+    app.key(KeyCode::Char('H'));
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains("Log histogram")
+    );
+    app.key(KeyCode::Char('H'));
+    app.key(KeyCode::PageDown);
+    assert_eq!(
+        app.graph_scroll, 0,
+        "empty profile leaves wiring scroll alone"
+    );
+    let requests = app.graph.reduce_intent(ClientIntent::Profile(None));
+    assert!(matches!(
+        requests.as_slice(),
+        [AdapterRequest::Profile(None)]
+    ));
+    app.graph.reduce_event(event(1));
+    assert!(app.graph.snapshot().profile.is_none());
+    app.graph
+        .reduce_intent(ClientIntent::Profile(Some(ProfileMode::Latency)));
+    app.graph.reduce_event(AdapterEvent::Graph {
+        generation: ConnectionGeneration(2),
+        revision: 1,
+        snapshot: GraphSnapshot::default(),
+    });
+    assert!(app.graph.snapshot().profile.is_none());
+}
+
+#[test]
+fn histogram_window_cycles_without_changing_subscription() {
+    use pipewireao_gui::profiling::{
+        Distribution, FrameSummary, LatencyInterval, LatencyWindow, Role, elapsed_counts,
+    };
+    let (mut app, _peer) = app();
+    app.show_page(Page::Graph);
+    app.graph
+        .reduce_intent(pipewireao_gui::client::ClientIntent::Profile(Some(
+            ProfileMode::Latency,
+        )));
+    let mut profile = crate::profiling::tests::graph();
+    profile.rows.truncate(1);
+    let row = &mut profile.rows[0];
+    row.role = Role::Frame;
+    let stats = |n, p99| Distribution {
+        n,
+        p50: p99,
+        p99,
+        p999: p99,
+        max: p99,
+        overflow: 0,
+    };
+    let bins = |n| elapsed_counts(std::iter::repeat_n(1_000_000, n));
+    row.frame = Some(FrameSummary {
+        intervals: vec![pipewireao_gui::profiling::HdrInterval {
+            start: 100,
+            end: 200,
+            timed: 2,
+            late: 0,
+            missing: 0,
+            overflow: 0,
+            buckets: Some([(999_936, 2)].into()),
+        }],
+        cumulative: true,
+        generation: 1,
+        received: 3000,
+        windows: Some(Box::new([
+            LatencyInterval {
+                duration_ns: 10_000_000_000,
+                elapsed: stats(100, 1_000_447),
+                bins: bins(100),
+                ..Default::default()
+            },
+            LatencyInterval {
+                duration_ns: 60_000_000_000,
+                elapsed: stats(600, 1_027_071),
+                bins: bins(600),
+                ..Default::default()
+            },
+        ])),
+        ..Default::default()
+    });
+    row.elapsed_bins = bins(3000);
+    row.elapsed = stats(3000, 1_038_335);
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: profile.into(),
+    });
+    app.key(KeyCode::Char('O'));
+    assert!(render_screen(&mut app).0.join("\n").contains("50 µs bins"));
+    app.key(KeyCode::Char('F'));
+    app.key(KeyCode::Char('B'));
+    assert!(render_screen(&mut app).0.join("\n").contains("100 µs bins"));
+    app.key(KeyCode::Char('F'));
+    app.key(KeyCode::Char('H'));
+    for (window, count, p99) in [
+        (LatencyWindow::TenSeconds, 100, "1000.447"),
+        (LatencyWindow::SixtySeconds, 600, "1027.071"),
+        (LatencyWindow::SinceReset, 3000, "1038.335"),
+    ] {
+        app.key(KeyCode::Char('W'));
+        assert_eq!(app.profile_controls().1.window, window);
+        let text = render_screen(&mut app).0.join("\n");
+        let mut lines = text
+            .lines()
+            .skip_while(|line| !line.contains("Log histogram"));
+        let column = lines
+            .find_map(|line| {
+                line.split_once("Received")
+                    .map(|(before, _)| before.chars().count())
+            })
+            .unwrap();
+        let received = lines
+            .next()
+            .unwrap()
+            .chars()
+            .skip(column)
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>();
+        assert_eq!(received, count.to_string(), "{text}");
+        assert!(
+            text.contains(window.label()) && text.contains(p99),
+            "{text}"
+        );
+        assert_eq!(
+            app.graph.snapshot().profile.as_ref().unwrap().mode,
+            ProfileMode::Latency
+        );
+    }
+    Panel::Profiling(ProfileView::Percentiles).focus(&mut app);
+    let text = render_screen(&mut app).0.join("\n");
+    assert!(
+        text.contains("10 s · n 2") && text.contains("60 s · n 2"),
+        "{text}"
+    );
+}
+
+#[test]
+fn monitor_uses_disjoint_intervals_and_freezes_the_whole_display() {
+    use pipewireao_gui::profiling::{FrameSummary, Role, elapsed_counts};
+    let (mut app, _peer) = app();
+    app.show_page(Page::Profiling(ProfileView::Overview));
+    app.graph
+        .reduce_intent(pipewireao_gui::client::ClientIntent::Profile(Some(
+            ProfileMode::Latency,
+        )));
+    let mut p = crate::profiling::tests::graph();
+    p.rows.truncate(1);
+    for (i, ns) in [1, 500_000_001, 1_000_000_001, 3_000_000_001, 3_500_000_001]
+        .into_iter()
+        .enumerate()
+    {
+        let r = &mut p.rows[0];
+        r.role = Role::Frame;
+        r.cycle = i as u64 + 1;
+        r.signal = ns;
+        r.start = ns;
+        r.end = ns + 1_000_000;
+        r.period = 2_000_000;
+        r.frame = Some(FrameSummary {
+            cumulative: true,
+            generation: 1,
+            received: r.cycle,
+            missing: u64::from(i >= 2),
+            ..Default::default()
+        });
+        r.elapsed.n = r.cycle;
+        r.elapsed_bins = elapsed_counts(std::iter::repeat_n(1_000_000, i + 1));
+        app.graph.reduce_event(AdapterEvent::Profile {
+            generation: ConnectionGeneration(1),
+            data: p.clone().into(),
+        });
+        let text = render_screen(&mut app).0.join("\n");
+        assert!(text.contains("WFS to command"), "{text}");
+        let value = |screen: &str, label: &str| {
+            let mut lines = screen.lines();
+            let x = lines
+                .find_map(|line| {
+                    line.split_once(label)
+                        .map(|(prefix, _)| prefix.chars().count())
+                })
+                .unwrap();
+            lines
+                .next()
+                .unwrap()
+                .chars()
+                .skip(x)
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        };
+        match i {
+            0 => assert!(text.contains("Waiting for next interval"), "{text}"),
+            3 => {
+                assert!(
+                    text.contains("Latest")
+                        && value(&text, "Missing") == "1"
+                        && text.contains("██"),
+                    "{text}"
+                );
+                app.key(KeyCode::Char('F'));
+            }
+            4 => {
+                assert!(
+                    text.contains("Frozen") && value(&text, "Frame") == "4",
+                    "{text}"
+                );
+                app.key(KeyCode::Char('F'));
+                assert!(value(&render_screen(&mut app).0.join("\n"), "Frame") == "5");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn scheduling_and_trace_sources_are_separate_views() {
+    let (mut app, _peer) = app();
+    app.show_page(Page::Graph);
+    app.graph
+        .reduce_intent(pipewireao_gui::client::ClientIntent::Profile(Some(
+            ProfileMode::Latency,
+        )));
+    let mut p = crate::profiling::tests::graph();
+    p.rows[3].name = "Telemetry sink".into();
+    app.key(KeyCode::Char('C'));
+    app.toggle_maximize();
+    p.mode = ProfileMode::Cycles;
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: p.clone().into(),
+    });
+    let text = render_screen(&mut app).0.join("\n");
+    assert!(
+        text.contains("Node timing")
+            && text.contains("Signal to start")
+            && text.contains("Camera")
+            && text.contains("Control")
+            && !text.contains("Telemetry sink"),
+        "{text}"
+    );
+    app.key(KeyCode::Char('A'));
+    let text = render_screen(&mut app).0.join("\n");
+    assert!(text.contains("Telemetry sink"), "{text}");
+    app.key(KeyCode::Char('T'));
+    p.mode = ProfileMode::Trace;
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: p.into(),
+    });
+    for expected in [
+        "Waiting for WFS frame",
+        "No over-period frame",
+        "Controller invocation",
+        "PipeWire cycle",
+    ] {
+        let text = render_screen(&mut app).0.join("\n");
+        assert!(text.contains(expected), "{text}");
+        app.key(KeyCode::Char('N'));
+        app.key(KeyCode::Char(']'));
+    }
+    app.key(KeyCode::Char('L'));
+    assert_eq!(
+        app.graph.snapshot().profile.as_ref().unwrap().mode,
+        ProfileMode::Latency
+    );
+    assert!(
+        render_screen(&mut app)
+            .0
+            .join("\n")
+            .contains("Enable detailed tracing")
+    );
+}
+
+#[test]
+fn profiling_heatmap_selects_the_same_frame_by_mouse_and_keyboard() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use pipewireao_gui::{
+        client::ClientIntent,
+        profiling::{FrameEvent, FrameSummary, HdrInterval, Role, TraceRecord},
+    };
+    let (mut app, _peer) = app();
+    app.graph
+        .reduce_intent(ClientIntent::Profile(Some(ProfileMode::Frames)));
+    let mut p = crate::profiling::tests::graph();
+    p.mode = ProfileMode::Frames;
+    let mut latency = p.rows[0].clone();
+    latency.group = "Latency · classic-wfs · 2".into();
+    latency.role = Role::Frame;
+    latency.period = 2_000_000;
+    latency.frame = Some(FrameSummary {
+        cumulative: true,
+        generation: 1,
+        received: 2,
+        intervals: vec![HdrInterval {
+            start: 1,
+            end: 500_000_000,
+            timed: 2,
+            late: 0,
+            missing: 0,
+            overflow: 0,
+            buckets: Some([(980_480, 2)].into()),
+        }],
+        ..Default::default()
+    });
+    let mut root = latency.clone();
+    root.group = "WFS · classic-wfs · 2".into();
+    root.frame = Some(FrameSummary {
+        generation: 1,
+        ..Default::default()
+    });
+    let mut stage = p.rows[2].clone();
+    stage.group = "Julia · control · 3".into();
+    let gpu = stage.gpu.take().map(Box::new);
+    p.rows = vec![latency, root, stage];
+    let frame = |sequence, acquired| {
+        (
+            1,
+            TraceRecord::Frame(
+                1,
+                FrameEvent {
+                    sequence,
+                    acquired,
+                    published: acquired + 1000,
+                    received: acquired + 980_500,
+                },
+            ),
+        )
+    };
+    p.records = vec![
+        frame(7, 2000),
+        (2, TraceRecord::Stage([1, 7, 3000], 21, [5000, 12000], None)),
+        frame(8, 2_000_000),
+        (
+            2,
+            TraceRecord::Activation([1, 8, 2_001_000], 22, [2_002_000, 2_003_000]),
+        ),
+        (
+            2,
+            TraceRecord::Stage([1, 8, 2_001_000], 22, [2_005_000, 2_015_000], gpu),
+        ),
+    ];
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: p.into(),
+    });
+    for (bar, key) in [
+        (false, None),
+        (true, None),
+        (true, Some(KeyCode::Right)),
+        (false, Some(KeyCode::Left)),
+    ] {
+        Panel::Profiling(ProfileView::Overview).focus(&mut app);
+        if !app.workspace.maximized {
+            app.toggle_maximize();
+        }
+        if !bar && key.is_none() {
+            use pipewireao_gui::profiling::{HeatSetting, ProfileSetting};
+            let (inspection, waterfall, graph) = app.profile_controls();
+            let field = ProfileSetting::Heat(HeatSetting::AddTrace);
+            let (_, choices) = field.choices(
+                inspection,
+                waterfall.window,
+                &graph.monitor,
+                graph.profile.as_deref(),
+            );
+            field.apply(2, &choices[2], inspection, &mut waterfall.window);
+            field.apply(3, &choices[3], inspection, &mut waterfall.window);
+            expect_screen_text(&mut app, "V switch");
+            let (_, targets) = render_screen(&mut app);
+            let &(plot, _) = targets.heat_plots.iter().find(|(_, i)| *i == 1).unwrap();
+            let hover = |column| MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row: plot.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            let x = plot.right() - 1;
+            assert!(targets.handle(&mut app, hover(x)));
+            let (rows, _) = render_screen(&mut app);
+            for (area, _) in &targets.heat_plots {
+                assert!(
+                    rows[area.y as usize..area.bottom() as usize]
+                        .iter()
+                        .any(|line| line.chars().nth(x as usize) == Some('┊'))
+                );
+            }
+            assert!(rows.iter().any(|line| line.contains("Max ~  980.")));
+            assert!(targets.handle(&mut app, hover(0)));
+            assert_eq!(app.profile_controls().1.heat_focus, 1);
+            app.key(KeyCode::Enter);
+            let (pinned, targets) = render_screen_height(&mut app, 52);
+            assert_eq!(targets.heat_plots.len(), 3, "{}", pinned.join("\n"));
+            assert!(
+                pinned
+                    .iter()
+                    .any(|line| line.contains("Frame #8 · 980.500 µs"))
+            );
+            assert!(pinned.iter().any(|line| line.contains("Waterfall")));
+            app.profile_controls().0.compare = true;
+            let compared = render_screen_height(&mut app, 52).0.join("\n");
+            assert!(compared.contains("Δ vs median frame #7"), "{compared}");
+            assert!(compared.contains("+3.00"), "{compared}");
+            app.profile_controls().0.compare = false;
+            app.key(KeyCode::Char('s'));
+            render_screen(&mut app);
+            app.key(KeyCode::End);
+            render_screen(&mut app);
+            app.key(KeyCode::Enter);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trace.json");
+            for c in path.to_str().unwrap().chars() {
+                app.key(KeyCode::Char(c));
+            }
+            app.key(KeyCode::Enter);
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(doc["traceEvents"][0]["args"]["frame"], 8);
+            app.key(KeyCode::Esc);
+            for (area, _) in &targets.heat_plots {
+                assert!(
+                    pinned[area.y as usize..area.bottom() as usize]
+                        .iter()
+                        .any(|line| line.contains('◆'))
+                );
+            }
+            app.key(KeyCode::Esc);
+            assert!(app.profile_controls().0.selection.is_none());
+            app.key(KeyCode::Char('F'));
+            let (inspection, waterfall, _) = app.profile_controls();
+            assert!(!inspection.paused());
+            waterfall.heat_focus = 0;
+            app.key(KeyCode::Char('V'));
+            assert_eq!(app.profile_controls().1.heat_focus, 1);
+            render_screen(&mut app);
+            app.key(KeyCode::Char('R'));
+            expect_screen_text(&mut app, "Max ~");
+            app.key(KeyCode::Left);
+            app.key(KeyCode::Char('R'));
+            assert!(app.profile_controls().0.heat_range.is_some());
+            app.key(KeyCode::Esc);
+            assert!(app.profile_controls().0.heat_range.is_none());
+            app.key(KeyCode::Char('F'));
+            app.key(KeyCode::Char('V'));
+            expect_screen_text(&mut app, "V switch 3/3");
+            app.key(KeyCode::Char('V'));
+            assert_eq!(app.profile_controls().1.heat_focus, 0);
+            let (inspection, waterfall, _) = app.profile_controls();
+            for i in (0..=2).rev() {
+                ProfileSetting::Heat(HeatSetting::RemoveTrace(i)).apply(
+                    0,
+                    "",
+                    inspection,
+                    &mut waterfall.window,
+                );
+            }
+            expect_screen_text(&mut app, "Add a trace in Settings");
+            app.key(KeyCode::Char('B'));
+            app.key(KeyCode::Char('V'));
+            let (inspection, waterfall, _) = app.profile_controls();
+            field.apply(1, &choices[1], inspection, &mut waterfall.window);
+        }
+        app.profile_controls().0.heat.side = true;
+        let (lines, mouse) = render_screen(&mut app);
+        if let Some(key) = key {
+            app.key(key);
+            expect_screen_text(&mut app, if bar { "All intervals" } else { "s ago" });
+            app.key(KeyCode::Enter);
+        } else {
+            let (area, _) = mouse
+                .heat_cells
+                .iter()
+                .find(|(rect, _)| (rect.width > 1) == bar)
+                .unwrap_or_else(|| panic!("{}", lines.join("\n")));
+            assert!(mouse.handle(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: area.x,
+                    row: area.y,
+                    modifiers: KeyModifiers::NONE
+                }
+            ));
+        }
+        expect_screen_text(&mut app, "Frame #8 · 1 of 2");
+        assert!(app.page == Page::Profiling(ProfileView::Overview));
+        expect_screen_text(&mut app, "Overlap · µs");
+        expect_screen_text(&mut app, "Wait to start");
+        expect_screen_text(&mut app, "Slopes");
+        app.key(KeyCode::Char(']'));
+        expect_screen_text(&mut app, "Frame #7 · 2 of 2");
+        app.key(KeyCode::Char('['));
+        expect_screen_text(&mut app, "Frame #8 · 1 of 2");
+        app.key(KeyCode::Char('F'));
+        assert!(!app.profile_controls().0.paused());
+    }
+}
+
+#[test]
+fn profiling_panels_reuse_the_subscription_and_keep_separate_selections() {
+    use pipewireao_gui::client::ClientIntent;
+    let (mut app, _peer) = app();
+    for view in ProfileView::ALL {
+        let tile = Panel::Profiling(view);
+        tile.focus(&mut app);
+        assert_eq!(focused_panel(&app), Some(tile));
+        assert!(
+            render_screen(&mut app)
+                .0
+                .join("\n")
+                .contains(view.start_label())
+        );
+    }
+    assert!(app.graph.snapshot().profile.is_none());
+    app.graph
+        .reduce_intent(ClientIntent::Profile(Some(ProfileMode::Trace)));
+    let mut data = crate::profiling::tests::graph();
+    data.mode = ProfileMode::Trace;
+    app.graph.reduce_event(AdapterEvent::Profile {
+        generation: ConnectionGeneration(1),
+        data: data.into(),
+    });
+    Panel::Profiling(ProfileView::Controller).focus(&mut app);
+    let text = render_screen(&mut app).0.join("\n");
+    assert!(
+        text.contains("Slopes") && text.contains("GPU replay"),
+        "{text}"
+    );
+    assert!(!text.contains("Out of cycle"));
+    app.key(KeyCode::Char('N'));
+    let host = render_screen(&mut app).0.join("\n");
+    assert!(
+        host.contains("No CUDA events") && !host.contains("Out of cycle"),
+        "{host}"
+    );
+    app.key(KeyCode::Char('F'));
+    app.key(KeyCode::Char(']'));
+    assert_eq!(app.profile_controls().0.trace, TraceKind::Controller);
+    Panel::Profiling(ProfileView::Trace).focus(&mut app);
+    assert_eq!(app.profile_controls().0.trace, TraceKind::Frame);
+    assert!(!app.profile_controls().0.paused());
+    Panel::Profiling(ProfileView::Overview).focus(&mut app);
+    app.key(KeyCode::Char('B'));
+    assert_eq!(app.profile_controls().0.heat_bin(0).micros(), 100);
+    Panel::Profiling(ProfileView::Controller).focus(&mut app);
+    assert!(app.profile_controls().0.paused());
+    assert_eq!(
+        app.graph.snapshot().profile.as_ref().unwrap().mode,
+        ProfileMode::Trace
+    );
 }

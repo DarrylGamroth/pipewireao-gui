@@ -19,6 +19,7 @@ mod mirror_view;
 mod mirrors;
 mod mouse;
 mod navigation;
+mod profiling;
 mod satellite_spots;
 mod settings;
 mod text_input;
@@ -33,10 +34,12 @@ const VIEW_LIMITS: ConfigLimits = ConfigLimits::DEFAULT;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut remote = None;
+    let mut profile = false;
     let mut config = None;
     let mut target = None;
     while let Some(option) = args.next() {
         match option.to_str() {
+            Some("--profile") if !profile => profile = true,
             Some("--pipewire-remote") if remote.is_none() => {
                 remote = Some(
                     args.next()
@@ -63,12 +66,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some("-h" | "--help") => {
                 println!(
-                    "Usage: pipewireao-tui [--view-config FILE] [--pipewire-remote SOCKET] [--edit GRAPH PROPERTY]"
+                    "Usage: pipewireao-tui [--view-config FILE] [--pipewire-remote SOCKET [--profile]] [--edit GRAPH PROPERTY]"
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unsupported option {option:?}").into()),
         }
+    }
+    if profile && remote.is_none() {
+        return Err("--profile requires --pipewire-remote SOCKET".into());
     }
     let document = config
         .as_deref()
@@ -95,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.detach_views();
     if let Some(remote) = remote {
         app.observe_remote(remote)?;
+        if profile {
+            app.open_profiler();
+        }
     }
     ratatui::run(|terminal| {
         let _capture = TerminalEvents;
@@ -122,7 +131,9 @@ impl Drop for TerminalEvents {
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
-    app.refresh();
+    if app.standalone_remote().is_none() {
+        app.refresh();
+    }
     let mut redraw = true;
     let mut mouse = mouse::MouseTargets::default();
     let size = terminal.size()?;

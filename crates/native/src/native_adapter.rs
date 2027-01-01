@@ -30,6 +30,7 @@ pub struct NativeAdapter {
     last_group_revision: BTreeMap<String, Vec<u64>>,
     property_error_revisions: BTreeMap<NodeIdentity, u64>,
     disconnected_emitted: bool,
+    profile: Option<pipewire_worker::profiling::Subscription>,
 }
 
 impl NativeAdapter {
@@ -43,6 +44,7 @@ impl NativeAdapter {
             last_group_revision: BTreeMap::new(),
             property_error_revisions: BTreeMap::new(),
             disconnected_emitted: false,
+            profile: None,
         })
     }
 
@@ -516,10 +518,14 @@ impl ClientAdapter for NativeAdapter {
         if let Some(event) = self.graph_event(&native) {
             events.push(event);
         }
+        if let Some(data) = self.profile.as_mut().and_then(|s| s.poll()) {
+            events.push(AdapterEvent::Profile { generation, data });
+        }
         events.extend(self.observation_invalidations(&native, &samples));
         events.extend(self.sample_events(&native, &mut samples));
         events.extend(self.group_events(&native, &mut samples));
         if native.connection_status == pipewire_worker::ConnectionStatus::Disconnected {
+            self.profile = None;
             if !self.disconnected_emitted {
                 events.push(AdapterEvent::Disconnected {
                     generation,
@@ -536,6 +542,13 @@ impl ClientAdapter for NativeAdapter {
     fn submit(&mut self, request: AdapterRequest) -> Result<(), String> {
         let native = self.current();
         match request {
+            AdapterRequest::Profile(mode) => {
+                self.profile = None;
+                self.profile = mode
+                    .map(|mode| self.worker.subscribe_profile_mode(mode))
+                    .transpose()?;
+                Ok(())
+            }
             AdapterRequest::RequestSelectedObservation {
                 observation,
                 source,

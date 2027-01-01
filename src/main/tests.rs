@@ -549,6 +549,7 @@ fn invalid_standalone_remote_startup_never_auto_selects_an_rtc_session() {
         let Startup::Run {
             config,
             pipewire_remote,
+            ..
         } = load(args.into_iter().map(std::ffi::OsString::from))
         else {
             panic!("invalid startup should display its error");
@@ -573,6 +574,7 @@ fn session_label_startup_keeps_native_auto_selection_and_verification() {
     let Startup::Run {
         config,
         pipewire_remote,
+        ..
     } = load([
         std::ffi::OsString::from("gui"),
         std::ffi::OsString::from("--view-config"),

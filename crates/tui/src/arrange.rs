@@ -41,6 +41,12 @@ pub enum LayoutChoice {
 }
 
 impl Arrangement {
+    pub(crate) fn profile(
+        &self,
+        view: pipewireao_gui::profiling::ProfileView,
+    ) -> Option<&pipewireao_gui::profiling::SavedProfile> {
+        self.saved.profiles.get(&view)
+    }
     pub fn editing(&self) -> bool {
         self.editor.is_some()
     }
@@ -258,6 +264,11 @@ pub fn save_workspace(app: &mut App) {
             })
             .collect();
         saved.current = Some(current);
+        for (&view, (panel, chart)) in &app.profile_panels {
+            saved
+                .profiles
+                .insert(view, panel.save_display(chart.window));
+        }
         saved.wfs_views = app.wfs.saved_views();
         saved.linked_views = app.linked_view_settings();
         Ok(())
@@ -713,6 +724,25 @@ mod tests {
         assert_eq!(draft(&app).panels.len(), original.panels.len() + 1);
         app.key(KeyCode::Esc);
         assert!(app.workspace.arrangement.current.is_none());
+    }
+
+    #[test]
+    fn profile_window_follows_workspace_save_without_starting_observation() {
+        use pipewireao_gui::profiling::{LatencyWindow, ProfileView};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.json");
+        let mut app = App::new(None, None);
+        app.workspace.arrangement.path = Some(path.clone());
+        let (view, chart, _) = app.profile_for(ProfileView::Overview);
+        chart.window = LatencyWindow::SixtySeconds;
+        view.compare = true;
+        save_workspace(&mut app);
+        let mut restarted = App::new(None, None);
+        restore(&mut restarted, Some(path));
+        let (view, chart, graph) = restarted.profile_for(ProfileView::Overview);
+        assert!(view.compare);
+        assert_eq!(chart.window, LatencyWindow::SixtySeconds);
+        assert!(graph.profile.is_none());
     }
 
     #[test]

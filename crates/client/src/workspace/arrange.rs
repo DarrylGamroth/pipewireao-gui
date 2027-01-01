@@ -216,6 +216,8 @@ pub type WfsViews = BTreeMap<String, Vec<WfsViewSettings>>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedLayouts {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: crate::profiling::ProfilePreferences,
     // Accept and validate legacy priority lists. New saves only need layout order.
     #[serde(default, skip_serializing)]
     pub pinned: Vec<LayoutPanel>,
@@ -236,6 +238,7 @@ impl Default for SavedLayouts {
             version: VERSION,
             pinned: Vec::new(),
             mirror_maps: Vec::new(),
+            profiles: Default::default(),
             wfs_views: BTreeMap::new(),
             linked_views: BTreeMap::new(),
             current: None,

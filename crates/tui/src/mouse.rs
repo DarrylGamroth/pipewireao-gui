@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use pipewireao_gui::profiling::ProfileView;
 use pipewireao_gui::rtc::{LoopIntent, SessionControl};
 use ratatui::layout::{Position, Rect};
 
@@ -66,6 +67,28 @@ pub struct MouseTargets {
     pub wfs_maps: Vec<(Rect, Option<u32>)>,
     pub event_log: Rect,
     pub history_details: Rect,
+    pub timeline: Option<Rect>,
+    pub breakdown: Option<Rect>,
+    pub independent_rows: Vec<u16>,
+    pub breadcrumbs: Vec<(Rect, usize)>,
+    pub profile_rows: Vec<(Rect, String, u16)>,
+    pub heat_plots: Vec<(Rect, usize)>,
+    pub heat_cells: Vec<(Rect, crate::profiling::HeatCell)>,
+}
+
+fn fraction(plot: Rect, position: Position) -> f64 {
+    f64::from(position.x.saturating_sub(plot.x)) / f64::from(plot.width.saturating_sub(1).max(1))
+}
+
+fn waterfall_active(app: &App) -> bool {
+    matches!(
+        app.page,
+        Page::Profiling(ProfileView::Trace | ProfileView::Controller)
+    ) || (app.page == Page::Profiling(ProfileView::Overview)
+        && app
+            .profile_panels
+            .get(&ProfileView::Overview)
+            .is_some_and(|(inspection, _)| inspection.selection.is_some()))
 }
 
 impl MouseTargets {
@@ -120,6 +143,54 @@ impl MouseTargets {
 
     pub fn handle(&self, app: &mut App, event: MouseEvent) -> bool {
         let position = Position::new(event.column, event.row);
+        let waterfall_active = waterfall_active(app);
+        if event.kind == MouseEventKind::Moved
+            && app.page == Page::Profiling(ProfileView::Overview)
+            && !waterfall_active
+            && app.shortcut_help.is_none()
+            && app.edit.is_none()
+            && app.settings_input().is_none()
+        {
+            let (_, waterfall, _) = app.profile_controls();
+            let focus = waterfall.heat_focus;
+            let Some(cursor) = waterfall.heat.get_mut(focus) else {
+                return false;
+            };
+            let previous = cursor.hover.take();
+            let Some(&(area, index)) = self
+                .heat_plots
+                .iter()
+                .find(|(area, _)| area.contains(position))
+            else {
+                return previous.is_some();
+            };
+            let hit = (
+                usize::from(position.x - area.x),
+                usize::from(position.y - area.y),
+            );
+            waterfall.heat_focus = index;
+            waterfall.heat[index].hover = Some(hit);
+            return index != focus || previous != Some(hit);
+        }
+        if matches!(
+            event.kind,
+            MouseEventKind::Moved
+                | MouseEventKind::Drag(MouseButton::Left)
+                | MouseEventKind::Up(MouseButton::Left)
+        ) && waterfall_active
+            && app.shortcut_help.is_none()
+            && app.edit.is_none()
+            && app.settings_input().is_none()
+            && let Some(plot) = self.timeline
+        {
+            let (_, waterfall, _) = app.profile_controls();
+            if waterfall.dragging()
+                || (plot.contains(position) && !self.independent_rows.contains(&position.y))
+            {
+                return waterfall.pointer(fraction(plot, position), position.y, event.kind);
+            }
+            return waterfall.leave_plot();
+        }
         let step = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollUp => Some(false),
@@ -278,6 +349,10 @@ impl MouseTargets {
                 return true;
             }
             let activate = match app.page {
+                Page::Profiling(_) => app
+                    .profile_settings
+                    .as_mut()
+                    .is_some_and(|s| s.click(position)),
                 Page::Sessions => app.click_session_settings(position),
                 Page::Mirrors => app
                     .mirrors
@@ -294,6 +369,56 @@ impl MouseTargets {
             };
             if activate {
                 app.key(KeyCode::Enter);
+            }
+            return true;
+        }
+        if step.is_none()
+            && let Some((_, cell)) = self
+                .heat_cells
+                .iter()
+                .find(|(area, _)| area.contains(position))
+        {
+            app.inspect_frame(*cell);
+            return true;
+        }
+        let waterfall_active = waterfall_active(app);
+        if let Some(forward) = step
+            && waterfall_active
+            && self.breakdown.is_some_and(|r| r.contains(position))
+        {
+            app.profile_controls().1.scroll_breakdown(forward, 1);
+            return true;
+        }
+        if step.is_none() && waterfall_active {
+            if let Some((_, level)) = self.breadcrumbs.iter().find(|(r, _)| r.contains(position)) {
+                app.profile_controls().1.back_to(*level);
+                return true;
+            }
+            if let Some(plot) = self.timeline.filter(|r| r.contains(position))
+                && !self.independent_rows.contains(&position.y)
+            {
+                let (inspection, waterfall, graph) = app.profile_controls();
+                if !inspection.paused() {
+                    inspection.toggle(graph);
+                }
+                waterfall.pointer(
+                    fraction(plot, position),
+                    position.y,
+                    MouseEventKind::Down(MouseButton::Left),
+                );
+            }
+        }
+        if let Some((area, key, toggle_width)) = self
+            .profile_rows
+            .iter()
+            .find(|(area, _, _)| area.contains(position))
+        {
+            if let Some(forward) = step {
+                app.key(if forward { KeyCode::Down } else { KeyCode::Up });
+            } else {
+                app.profile_controls()
+                    .1
+                    .click(key, position.x - area.x < *toggle_width);
             }
             return true;
         }

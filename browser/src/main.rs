@@ -280,6 +280,9 @@ impl PipeWireAoApp {
         self.views = document
             .as_ref()
             .map_or_else(Vec::new, ViewPanel::from_document);
+        if document.is_none() {
+            self.graph_panel.set_colormaps(&Default::default());
+        }
         self.fits_inspection.set_colormaps(
             document
                 .as_ref()
@@ -1516,6 +1519,9 @@ impl PipeWireAoApp {
     }
 
     fn show_dock_area(&mut self, ui: &mut egui::Ui) {
+        if let Some(doc) = &self.view_document {
+            self.graph_panel.set_colormaps(doc.colormaps());
+        }
         let mut intents = Vec::new();
         let mut rtc_actions = Vec::new();
         let session_matches = self.native_shape_session_matches();

@@ -84,6 +84,7 @@ fn bound_node_info_updates_reach_owned_graph_presentation() {
         last_group_revision: BTreeMap::new(),
         property_error_revisions: BTreeMap::new(),
         disconnected_emitted: false,
+        profile: None,
     };
     let mut native = pipewire_worker::GraphSnapshot {
         generation: 7,
@@ -1087,6 +1088,7 @@ fn observation_configuration_rejects_stale_inspector_identity() {
         last_group_revision: BTreeMap::new(),
         property_error_revisions: BTreeMap::new(),
         disconnected_emitted: false,
+        profile: None,
     };
     let capabilities = ClientAdapter::capabilities(&adapter);
     assert!(capabilities.exact_port_observations);

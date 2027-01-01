@@ -554,7 +554,10 @@ fn pre_upgrade_tiles_015_layout_restores_exact_ids_geometry_and_detached_state()
         .filter(|(tab, _)| {
             !matches!(
                 tab,
-                PanelTab::RtcTransaction | PanelTab::RequestHistory | PanelTab::EventLog
+                PanelTab::RtcTransaction
+                    | PanelTab::RequestHistory
+                    | PanelTab::EventLog
+                    | PanelTab::Profiling(_)
             )
         })
         .collect();
@@ -846,4 +849,38 @@ fn arranged_templates_roundtrip_exact_tiles_and_follow_current_tree_order() {
         assert_eq!(topology(&restored), topology(&workspace));
         assert_unique_ownership(&restored);
     }
+}
+
+#[test]
+fn profiling_tiles_are_independent_and_restore_beside_wiring() {
+    use crate::{
+        profiling::ProfileView,
+        workspace::{
+            arrange::{Layout, LayoutPanel, Template},
+            default_workspace,
+        },
+    };
+    let mut workspace = default_workspace(&[]);
+    let mut tabs = vec![PanelTab::Graph];
+    for view in ProfileView::ALL {
+        let tab = PanelTab::Profiling(view);
+        assert!(!workspace.visible(&tab));
+        assert!(tab.has_settings());
+        assert_eq!(tab.title(&[]), view.title());
+        tabs.push(tab);
+    }
+    workspace.apply_arrange_layout(&Layout {
+        template: Template::ThreeColumns,
+        panels: tabs.iter().cloned().map(LayoutPanel::Tab).collect(),
+    });
+    assert!(tabs.iter().all(|t| workspace.displayed(t)));
+    workspace.detach(&PanelTab::Profiling(ProfileView::Trace));
+    let encoded = ron::to_string(&workspace.capture()).unwrap();
+    let mut restored = default_workspace(&[]);
+    restored.restore(ron::from_str(&encoded).unwrap(), |_| true);
+    assert_eq!(restored.panels, workspace.panels);
+    assert_unique_ownership(&restored);
+    restored.set_visible(PanelTab::Profiling(ProfileView::Histogram), false);
+    assert!(restored.visible(&PanelTab::Profiling(ProfileView::Overview)));
+    assert!(restored.visible(&PanelTab::Graph));
 }

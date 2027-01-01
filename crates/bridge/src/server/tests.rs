@@ -796,6 +796,95 @@ fn selected_session_uses_websocket_credentials() {
 
 #[test]
 #[ignore = "requires the private daemon from scripts/test-native-registry.sh"]
+fn live_profile_events_socket() {
+    let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
+    let mut config = test_config("127.0.0.1:0".parse().unwrap());
+    config.origin = None;
+    config.token = None;
+    config.service.remote = remote;
+    let server = Bridge::configured(config).unwrap();
+    let address = server.address();
+    let mut request = format!("ws://{address}/events")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        pipewireao_gui::engineering::FULL_PROTOCOL.parse().unwrap(),
+    );
+    let stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
+
+    use pipewireao_gui::profiling::ProfileMode;
+    let mut started = false;
+    let mut received_frames = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "No live driver profile");
+        let Message::Binary(bytes) = socket.read().unwrap() else {
+            panic!("Expected observation data")
+        };
+        let message = bridge_protocol::decode(&bytes, wire::MAX_REPLY).unwrap();
+        let request = |id, mode| {
+            let data = Value::Struct(vec![mode]);
+            Message::Binary(
+                wire::message(Kind::Profile, id, message.header.generation, data)
+                    .unwrap()
+                    .into(),
+            )
+        };
+        match message.header.kind {
+            Kind::Hello => {}
+            Kind::Registry => {
+                if !started
+                    && wire::fields(message.payload).unwrap()[1]
+                        == Value::String("Connected".into())
+                {
+                    socket
+                        .send(request(1, Value::Int(ProfileMode::Frames as i32)))
+                        .unwrap();
+                    started = true;
+                }
+            }
+            Kind::Profile => {
+                use pipewire::spa::pod::deserialize::PodDeserializer;
+                use pipewireao_gui::profiling::{Profile, Role};
+                let (_, Value::Bytes(data)) =
+                    PodDeserializer::deserialize_any_from(message.payload).unwrap()
+                else {
+                    panic!("Expected profile bytes")
+                };
+                let view = Profile::decode(&data).unwrap();
+                assert!(view.notice.is_empty(), "{view:?}");
+                if view.mode == ProfileMode::Frames {
+                    assert!(view.rows.is_empty());
+                    if !received_frames {
+                        received_frames = true;
+                        socket.send(request(2, Value::Bool(true))).unwrap();
+                    }
+                    continue;
+                }
+                assert!(received_frames);
+                assert_eq!(view.mode, ProfileMode::Trace);
+                if view
+                    .rows
+                    .iter()
+                    .any(|row| row.role == Role::Driver && row.elapsed.n > 0)
+                {
+                    socket.send(request(3, Value::Bool(false))).unwrap();
+                    socket.close(None).unwrap();
+                    break;
+                }
+            }
+            kind => panic!("Unexpected {kind:?}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the private daemon from scripts/test-native-registry.sh"]
 fn sample_socket_keeps_reading_registry_across_subscription_changes() {
     let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
     let mut config = test_config("127.0.0.1:0".parse().unwrap());

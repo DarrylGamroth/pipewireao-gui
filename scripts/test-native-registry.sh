@@ -28,6 +28,7 @@ context.spa-libs = { support.* = support/libspa-support }
 context.modules = [
     { name = libpipewire-module-scheduler-v1 }
     { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-profiler }
     { name = libpipewire-module-access }
     { name = libpipewire-module-client-node }
     { name = libpipewire-module-spa-node-factory }
@@ -36,6 +37,7 @@ context.objects = [
     { factory = spa-node-factory args = {
         factory.name = support.node.driver
         node.name = gui-test-node
+        node.always-process = true
     } }
     { factory = spa-node-factory args = {
         factory.name = support.node.driver
@@ -57,6 +59,8 @@ if [[ ! -S "$PIPEWIREAO_REMOTE" ]]; then
 fi
 
 for test in \
+    live_profile_events_socket \
+    live_profiler_rebind \
     connects_and_receives_the_initial_registry \
     source_commands_reject_replaced_nodes_and_release_retained_resources \
     peer_settings_and_rtc_graph_follow_node_info \

@@ -114,10 +114,11 @@ impl super::PipeWireAoApp {
         if let Some((filename, text)) = export::take_text(context) {
             self.export_job = Some(ExportJob::start(
                 filename.into(),
-                if filename.ends_with(".csv") {
-                    ("CSV", &["csv"])
-                } else {
-                    ("Text", &["txt"])
+                match filename.rsplit_once('.').map(|(_, suffix)| suffix) {
+                    Some("csv") => ("CSV", &["csv"]),
+                    Some("json") => ("Chrome trace", &["json"]),
+                    Some("hlog") => ("HdrHistogram interval log", &["hlog"]),
+                    _ => ("Text", &["txt"]),
                 },
                 move |file| file.write_all(text.as_bytes()),
                 context.clone(),

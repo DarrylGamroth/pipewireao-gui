@@ -10,6 +10,9 @@ use crate::operator_view::SourceBinding;
 
 #[derive(Clone, Debug)]
 pub struct ClientSnapshot {
+    pub profile: Option<std::sync::Arc<crate::profiling::Profile>>,
+    pub monitor: std::sync::Arc<crate::profiling::Monitor>,
+    pub latency_windows: crate::profiling::LatencyWindows,
     pub connection_generation: Option<ConnectionGeneration>,
     pub revision: u64,
     pub graph_revision: u64,
@@ -46,6 +49,9 @@ pub struct ClientSnapshot {
 impl Default for ClientSnapshot {
     fn default() -> Self {
         Self {
+            profile: None,
+            monitor: Default::default(),
+            latency_windows: Default::default(),
             connection_generation: None,
             revision: 0,
             graph_revision: 0,

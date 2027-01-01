@@ -555,16 +555,18 @@ pub(crate) fn settings_combo(
     ui: &mut egui::Ui,
     combo: egui::ComboBox<'_>,
     choices: impl FnOnce(&mut egui::Ui),
-) {
+) -> egui::Response {
     let parent = ui.layer_id();
-    combo.show_ui(ui, |ui| {
-        let menu = ui.layer_id();
-        if parent.order == menu.order {
-            // Settings and its dropdown share the foreground order in the popup.
-            ui.ctx().set_sublayer(parent, menu);
-        }
-        choices(ui);
-    });
+    combo
+        .show_ui(ui, |ui| {
+            let menu = ui.layer_id();
+            if parent.order == menu.order {
+                // Settings and its dropdown share the foreground order in the popup.
+                ui.ctx().set_sublayer(parent, menu);
+            }
+            choices(ui);
+        })
+        .response
 }
 
 /// Compact, striped label/control rows with shared left alignment and sizing.

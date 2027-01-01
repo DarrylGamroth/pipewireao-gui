@@ -32,6 +32,7 @@ pub const MAXIMUM_UPDATE_RATE_MILLIS: u64 = 10_000;
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum PanelTab {
     Graph,
+    Profiling(crate::profiling::ProfileView),
     RtcSession,
     RtcTransaction,
     RequestHistory,
@@ -122,6 +123,7 @@ impl PanelTab {
     pub fn title(&self, views: &[ViewPanel]) -> String {
         match self.route() {
             PanelRoute::Graph => "PipeWire graph".into(),
+            PanelRoute::Profiling(view) => view.title().into(),
             PanelRoute::RtcSession => "RTC session".into(),
             PanelRoute::RtcTransaction => "RTC transaction".into(),
             PanelRoute::RequestHistory => "Request history".into(),
@@ -180,6 +182,8 @@ pub struct SettingsPopup {
 
 #[derive(Deserialize, Serialize)]
 pub struct WorkspaceState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: crate::profiling::ProfilePreferences,
     pub schema_version: u16,
     pub view_kinds: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -682,6 +686,7 @@ impl WorkspaceState {
         settings_layout: &SettingsLayout,
     ) -> Self {
         Self {
+            profiles: Default::default(),
             schema_version: WORKSPACE_SCHEMA_VERSION,
             view_kinds: configured_view_kinds(views),
             copies: views

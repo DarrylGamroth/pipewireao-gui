@@ -17,7 +17,8 @@ use crate::{
     view_panel::{
         PanelContent, RtcGraphControlsPanel, RtcPanelAction, ViewPanelOptions,
         layout::{
-            PanelArea, settings_checkbox, settings_value, show_panel_content, show_settings_grid,
+            PanelArea, settings_checkbox, settings_combo, settings_value, show_panel_content,
+            show_settings_grid,
         },
     },
 };
@@ -37,7 +38,17 @@ pub struct GraphRtcControls<'a> {
 }
 
 #[derive(Default)]
+struct ProfileDisplay {
+    frame_notice: Option<&'static str>,
+    waterfall: crate::profiling::Waterfall,
+    inspection: crate::profiling::Inspection,
+    latency_window: crate::profiling::LatencyWindow,
+}
+
+#[derive(Default)]
 pub struct GraphPanel {
+    panels: std::collections::BTreeMap<crate::profiling::ProfileView, ProfileDisplay>,
+
     selection: Option<Selection>,
     property_filter: String,
     visibility: visibility::Visibility,
@@ -52,7 +63,408 @@ pub struct GraphPanel {
     engineering_access_request: Option<bool>,
 }
 
+impl ProfileDisplay {
+    fn settings(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+        use crate::profiling::ProfileSetting;
+        let view = self.inspection.view;
+        for title in ProfileSetting::SECTIONS {
+            let settings: Vec<_> = self
+                .inspection
+                .settings()
+                .into_iter()
+                .filter(|f| f.section() == title)
+                .collect();
+            if settings.is_empty() {
+                continue;
+            }
+            Section::new(title)
+            .keywords(
+                "Capture above Compare with median frame Colormap Hide percentiles Measurement Compare History Latency axis Color scale Side histogram Frame rate Event markers Overlay WFS statistics Window Bin width Async Trace type Source Range view Summary Breakdown Period Line color width Add remove",
+            )
+            .id_salt(("profiler-display", view, title))
+            .default_open(true)
+            .show(ui, |ui| {
+                show_settings_grid(ui, ("profile-options", view,title), |ui| {
+                    for field in settings {
+                        if field.removes_line() {
+                            let remove = ui.button(field.label()).clicked();
+                            ui.end_row();
+                            if remove {
+                                field.apply(0, "", &mut self.inspection, &mut self.latency_window);
+                                break;
+                            }
+                            continue;
+                        }
+                        let data = self.inspection.data(snapshot);
+                        let (current, choices) = field.choices(
+                            &self.inspection,
+                            self.latency_window,
+                            data.map_or(snapshot.monitor.as_ref(), |(_, _, m)| m),
+                            data.map(|(p, _, _)| p),
+                        );
+                        let mut selected = current;
+                        if field.checkbox() {
+                            let mut enabled = current != 0;
+                            settings_checkbox(ui, &mut enabled, &field.label());
+                            selected = enabled as usize;
+                        } else {
+                            let label = ui.label(field.label());
+                            if choices.len() < 2 {
+                                settings_value(
+                                    ui,
+                                    choices.first().map_or("Waiting for source", String::as_str),
+                                );
+                            } else {
+                                settings_combo(
+                                    ui,
+                                    egui::ComboBox::from_id_salt(field)
+                                        .truncate()
+                                        .selected_text(&choices[current]),
+                                    |ui| {
+                                        for (i, option) in choices.iter().enumerate().skip(usize::from(field.adds_line())) {
+                                            ui.selectable_value(&mut selected, i, option);
+                                        }
+                                    },
+                                )
+                                .labelled_by(label.id);
+                            }
+                            ui.end_row();
+                        }
+                        if selected != current {
+                            field.apply(
+                                selected,
+                                &choices[selected],
+                                &mut self.inspection,
+                                &mut self.latency_window,
+                            );
+                            if matches!(field, ProfileSetting::Trace | ProfileSetting::Source) {
+                                self.waterfall = Default::default();
+                            }
+                        }
+                    }
+                });
+            });
+        }
+        if let Some((_, _, monitor)) = self.inspection.data(snapshot) {
+            let exports = crate::profiling::ProfileExport::ALL
+                .into_iter()
+                .filter(|e| e.available(&self.inspection, monitor));
+            for export in exports {
+                if ui
+                    .add_enabled(
+                        crate::export::available(ui.ctx()),
+                        egui::Button::new(format!("Export {}", export.label())),
+                    )
+                    .clicked()
+                {
+                    match export.text(&self.inspection, monitor) {
+                        Ok(text) => crate::export::queue_text(ui.ctx(), export.filename(), text),
+                        Err(e) => crate::export::finish(ui.ctx(), e),
+                    }
+                }
+            }
+            crate::export::show_status(ui);
+        }
+    }
+
+    fn show_selected_frame(&mut self, ui: &mut egui::Ui) {
+        let Some(pick) = self.inspection.selection.as_mut() else {
+            return;
+        };
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Waterfall");
+            if ui
+                .add_enabled(pick.index > 0, egui::Button::new("Previous"))
+                .clicked()
+            {
+                self.waterfall.fit();
+                pick.select(pick.index - 1);
+                ui.ctx().request_repaint();
+            }
+            if ui
+                .add_enabled(pick.index + 1 < pick.count(), egui::Button::new("Next"))
+                .clicked()
+            {
+                self.waterfall.fit();
+                pick.select(pick.index + 1);
+                ui.ctx().request_repaint();
+            }
+            self.waterfall.comparison =
+                self.inspection.compare.then(|| pick.comparison()).flatten();
+            if self.inspection.compare {
+                ui.label(self.waterfall.comparison.as_ref().map_or_else(
+                    || "No reference".into(),
+                    |c| format!("Δ vs median frame #{}", c.frame),
+                ));
+            }
+            ui.add(egui::Label::new(egui::RichText::new(pick.status()).monospace()).truncate())
+                .on_hover_text(format!(
+                    "{}\nLongest latency first. Only retained frame traces can be opened.",
+                    pick.status()
+                ));
+        });
+        self.waterfall.show(ui, &pick.capture);
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+        use crate::profiling::{LatencyWindow, ProfileView};
+        self.waterfall.show_breakdown = self.inspection.show_breakdown;
+        let Some((profile, windows, monitor)) = self.inspection.data(snapshot) else {
+            return;
+        };
+        if !profile.notice.is_empty() {
+            ui.label(&profile.notice);
+            return;
+        }
+        let trace = self.inspection.trace;
+        match self.inspection.view {
+            ProfileView::Percentiles => monitor.show_percentiles(ui, profile, &self.inspection),
+            ProfileView::Overview | ProfileView::Histogram => {
+                let window = if windows.available() {
+                    self.latency_window
+                } else {
+                    LatencyWindow::SinceReset
+                };
+                let selected = windows.select(profile, window);
+                if self.inspection.view == ProfileView::Overview {
+                    let mut range = self.inspection.heat_range;
+                    if let Some(result) =
+                        monitor.overview(ui, selected, &self.inspection, window, &mut range)
+                    {
+                        self.frame_notice = result.as_ref().err().copied();
+                        if let Ok(selection) = result {
+                            self.inspection.pin_frame(snapshot, selection);
+                            self.waterfall = Default::default();
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                    }
+                    if range.is_some() && !self.inspection.paused() {
+                        self.inspection.toggle(snapshot);
+                    }
+                    self.inspection.heat_range = range;
+                    self.show_selected_frame(ui);
+                } else {
+                    selected.show_histogram(ui, window, self.inspection.show_async)
+                }
+            }
+            ProfileView::Scheduling => {
+                monitor.scheduling(ui, self.inspection.show_async);
+            }
+            ProfileView::Trace | ProfileView::Controller => {
+                let (source, capture) = monitor.capture(trace, self.inspection.source);
+                if let Some(c) = capture {
+                    if self.inspection.view == ProfileView::Controller {
+                        self.waterfall.show_replays(ui, c);
+                    } else {
+                        self.waterfall.show(ui, c);
+                    }
+                    if self.waterfall.timeline.selecting() && !self.inspection.paused() {
+                        self.inspection.toggle(snapshot);
+                    }
+                } else {
+                    ui.label(trace.waiting());
+                }
+                self.inspection.source = source;
+            }
+        }
+    }
+}
+
 impl GraphPanel {
+    pub fn profile_preferences(&self) -> crate::profiling::ProfilePreferences {
+        self.panels
+            .iter()
+            .map(|(&view, p)| (view, p.inspection.save_display(p.latency_window)))
+            .collect()
+    }
+
+    pub fn restore_profiles(&mut self, profiles: &crate::profiling::ProfilePreferences) {
+        for (&view, saved) in profiles {
+            let pane = self.profiler(view);
+            pane.latency_window = pane.inspection.restore_display(saved);
+        }
+    }
+    pub fn set_colormaps(&mut self, catalog: &crate::operator_view::ColormapCatalog) {
+        self.profiler(crate::profiling::ProfileView::Overview)
+            .inspection
+            .heat
+            .set_colormaps(catalog);
+    }
+
+    fn profiler(&mut self, view: crate::profiling::ProfileView) -> &mut ProfileDisplay {
+        self.panels.entry(view).or_insert_with(|| ProfileDisplay {
+            inspection: crate::profiling::Inspection::for_panel(view),
+            ..Default::default()
+        })
+    }
+    fn collection_settings(
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        intents: &mut Vec<ClientIntent>,
+    ) {
+        use crate::profiling::ProfileMode;
+        let current = snapshot.profile.as_ref().map(|p| p.mode);
+        let connected = snapshot.connection_status == crate::client::ConnectionStatus::Connected;
+        Section::new("Workspace profiling")
+            .keywords("Collection Latency only PipeWire cycles Detailed tracing Stop profiling")
+            .id_salt("workspace-profiling")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.weak("Shared by all profiling panels");
+                let help = |mode| match mode {
+                    ProfileMode::Latency => "Monitor WFS to command latency. Release cycle and trace collection.",
+                    ProfileMode::Cycles => "Collect scheduling delays, processing times and xruns.",
+                    ProfileMode::Frames => "Collect WFS frames, callback scheduling and controller stages without graph-wide cycle profiling.",
+                    ProfileMode::Trace => "Collect detailed traces and PipeWire cycles for all nodes.",
+                };
+                let mut selected = current;
+                ui.add_enabled_ui(connected, |ui| {
+                    show_settings_grid(ui, "workspace-profiling-grid", |ui| {
+                        let label = ui.label("Collection");
+                        settings_combo(
+                            ui,
+                            egui::ComboBox::from_id_salt("collection-mode")
+                                .truncate()
+                                .selected_text(selected.map_or("Off", ProfileMode::label)),
+                            |ui| {
+                                ui.selectable_value(&mut selected, None, "Off").on_hover_text("Stop collection for this workspace");
+                                for mode in ProfileMode::ALL {
+                                    ui.selectable_value(&mut selected, Some(mode), mode.label())
+                                        .on_hover_text(help(mode));
+                                }
+                            },
+                        )
+                        .labelled_by(label.id)
+                        .on_hover_text(selected.map_or("Choose a collection mode", help));
+                        ui.end_row();
+                    });
+                });
+                if selected != current {
+                    intents.push(ClientIntent::Profile(selected));
+                }
+            });
+    }
+
+    pub(crate) fn profiler_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        intents: &mut Vec<ClientIntent>,
+        view: crate::profiling::ProfileView,
+    ) {
+        Self::collection_settings(ui, snapshot, intents);
+        self.profiler(view).settings(ui, snapshot);
+        ui.separator();
+        ui.label(view.description());
+        if let Some((profile, _, _)) = self.profiler(view).inspection.data(snapshot)
+            && profile.collection_counters().next().is_some()
+        {
+            Section::new("Profile data quality")
+                .keywords("Gaps Omitted Async")
+                .id_salt(("profile-counters", view))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.weak(
+                        "Profiler records only. See WFS statistics for late or missing commands.",
+                    );
+                    show_settings_grid(ui, ("profile-health", view), |ui| {
+                        for (label, n, help) in profile.collection_counters() {
+                            ui.label(label).on_hover_text(help);
+                            ui.monospace(n.to_string());
+                            ui.end_row();
+                        }
+                    })
+                });
+        }
+    }
+
+    pub(crate) fn show_profiler(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        view: crate::profiling::ProfileView,
+    ) {
+        ui.set_max_width(ui.available_width().min(ui.clip_rect().width()));
+        let live = snapshot.profile.as_deref();
+        if !live.is_some_and(|p| view.available(p.mode)) {
+            ui.label(view.description());
+            let connected =
+                snapshot.connection_status == crate::client::ConnectionStatus::Connected;
+            if !connected {
+                ui.weak("Connect to PipeWire to start profiling.");
+            } else {
+                ui.weak(format!(
+                    "Settings / Workspace profiling / Collection / {}",
+                    view.collection(live.map(|p| p.mode)).label()
+                ));
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            let pane = self.profiler(view);
+            if ui
+                .add_sized(
+                    [68., ui.spacing().interact_size.y],
+                    egui::Button::new(if pane.inspection.paused() {
+                        "Resume"
+                    } else {
+                        "Freeze"
+                    }),
+                )
+                .clicked()
+            {
+                if pane.inspection.paused() {
+                    pane.waterfall.fit();
+                }
+                pane.frame_notice = None;
+                pane.inspection.toggle(snapshot);
+            }
+            if pane.inspection.selection.is_some() && ui.button("Clear frame").clicked() {
+                pane.inspection.selection = None;
+                pane.waterfall.fit();
+            }
+            if pane.inspection.heat_range.is_some() && ui.button("Clear range").clicked() {
+                pane.inspection.heat_range = None;
+            }
+            let context = match view {
+                crate::profiling::ProfileView::Overview
+                | crate::profiling::ProfileView::Histogram => {
+                    let w = if snapshot.latency_windows.available() {
+                        pane.latency_window
+                    } else {
+                        Default::default()
+                    };
+                    let status = live.and_then(|p| pane.inspection.capture_status(p.mode));
+                    Some(status.map_or_else(
+                        || format!("WFS statistics · {}", w.label()),
+                        |s| format!("{} · {s}", w.label()),
+                    ))
+                }
+                crate::profiling::ProfileView::Trace
+                | crate::profiling::ProfileView::Controller => {
+                    let state = if pane.inspection.selection.is_some() {
+                        "Pinned"
+                    } else if pane.inspection.paused() {
+                        "Frozen"
+                    } else {
+                        "Live"
+                    };
+                    Some(format!("{state} · {}", pane.inspection.trace.label()))
+                }
+                _ => None,
+            };
+            if let Some(message) = self.profiler(view).frame_notice {
+                ui.label(message);
+            }
+            if let Some(text) = context {
+                ui.add(egui::Label::new(text).truncate());
+            }
+        });
+        ui.push_id(view, |ui| self.profiler(view).show(ui, snapshot));
+    }
+
     /// Present connection-scoped direct controls only when supported by the host.
     /// `requested` is separate from the acknowledged access used to enable edits.
     pub fn set_engineering_access(&mut self, requested: Option<bool>) {
@@ -82,6 +494,13 @@ impl GraphPanel {
     }
 
     pub fn update(&mut self, snapshot: &ClientSnapshot) {
+        for pane in self.panels.values_mut() {
+            let frozen = pane.inspection.paused();
+            pane.inspection.reconcile(snapshot);
+            if frozen != pane.inspection.paused() {
+                pane.waterfall.fit();
+            }
+        }
         if self
             .selection
             .is_some_and(|selection| !selection.is_current(snapshot))
@@ -150,7 +569,7 @@ impl GraphPanel {
             options.content,
             egui::Id::unique("pipewire-graph-content"),
             |area, ui| match area {
-                PanelArea::Display => self.show_display(ui, snapshot),
+                PanelArea::Display => self.show_display(ui, snapshot, intents),
                 PanelArea::Settings => {
                     self.show_settings(ui, snapshot, options, intents, rtc.as_mut())
                 }
@@ -175,7 +594,12 @@ impl GraphPanel {
         }
     }
 
-    fn show_display(&mut self, ui: &mut egui::Ui, snapshot: &ClientSnapshot) {
+    fn show_display(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &ClientSnapshot,
+        _intents: &mut Vec<ClientIntent>,
+    ) {
         self.port_menu_opened = false;
         let shown = self.visible_blocks(snapshot);
         let shown_nodes = shown
@@ -194,10 +618,10 @@ impl GraphPanel {
             ui.weak(format!(
                 "{} of {} nodes · {} of {} links",
                 shown_nodes.len(), snapshot.nodes.len(), shown_links, snapshot.links.len()
-            ))
-            .on_hover_text("Read-only topology. Filtered nodes and links remain active. RTC lifecycle is shown in Session.");
+            )).on_hover_text(
+                "Read-only topology. Filtered nodes and links remain active. RTC lifecycle is shown in Session."
+            );
         });
-
         if let Some(notice) = self.port_inspector_notice {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
@@ -606,6 +1030,316 @@ mod tests {
             name: name.into(),
             ..NodeSnapshot::default()
         }
+    }
+
+    #[test]
+    fn profiling_workspace_round_trip_preserves_display_only() {
+        use crate::profiling::{
+            HeatSetting, LatencyWindow, LineSetting, ProfileSetting::*, ProfileView::*,
+        };
+        let mut graph = GraphPanel::default();
+        for (view, settings) in [
+            (
+                Overview,
+                vec![
+                    (Heat(HeatSetting::AddTrace), 1, "reconstruction"),
+                    (Heat(HeatSetting::Bins(1)), 0, ""),
+                    (Heat(HeatSetting::Palette), 0, ""),
+                    (Capture, 1, ""),
+                    (Compare, 1, ""),
+                ],
+            ),
+            (
+                Percentiles,
+                vec![
+                    (AddTrace, 1, "pdm-command"),
+                    (Line(2, LineSetting::Color), 7, ""),
+                    (Line(2, LineSetting::Width), 2, ""),
+                ],
+            ),
+        ] {
+            let pane = graph.profiler(view);
+            pane.latency_window = LatencyWindow::TenSeconds;
+            for (setting, i, name) in settings {
+                setting.apply(i, name, &mut pane.inspection, &mut pane.latency_window);
+            }
+        }
+        let json = serde_json::to_string(&graph.profile_preferences()).unwrap();
+        let mut restored = GraphPanel::default();
+        restored.restore_profiles(&serde_json::from_str(&json).unwrap());
+        assert_eq!(
+            json,
+            serde_json::to_string(&restored.profile_preferences()).unwrap()
+        );
+        let pane = restored.profiler(Overview);
+        assert_eq!(pane.inspection.heat.trace_count(), 2);
+        assert_eq!(pane.inspection.heat_bin(1).micros(), 1);
+        assert!(pane.inspection.compare);
+        assert!(
+            pane.inspection
+                .capture_status(crate::profiling::ProfileMode::Frames)
+                .is_none()
+        );
+        assert!(!pane.inspection.paused());
+        assert_eq!(pane.latency_window, LatencyWindow::TenSeconds);
+        let invalid = json
+            .replace("\"history\":2", "\"history\":999")
+            .replace("\"width\":2", "\"width\":999");
+        let mut panel = GraphPanel::default();
+        panel.restore_profiles(&serde_json::from_str(&invalid).unwrap());
+        assert_eq!(panel.profiler(Overview).inspection.heat.trace_count(), 1);
+        assert!(
+            !panel
+                .profiler(Percentiles)
+                .inspection
+                .settings()
+                .contains(&RemoveTrace(2))
+        );
+    }
+
+    #[test]
+    fn profiler_sidebar_changes_only_the_selected_display() {
+        use crate::profiling::ProfileView;
+        use egui_kittest::{Harness, kittest::Queryable};
+        let snapshot = ClientSnapshot {
+            profile: Some(
+                crate::profiling::Profile {
+                    gaps: 5,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(355., 980.))
+            .build_ui_state(
+                |ui, (graph, view): &mut (GraphPanel, ProfileView)| {
+                    graph.profiler_settings(ui, &snapshot, &mut Vec::new(), *view)
+                },
+                (GraphPanel::default(), ProfileView::Overview),
+            );
+        for view in ProfileView::ALL {
+            h.state_mut().1 = view;
+            h.run_steps(3);
+            h.get_by_label("Display");
+            if view == ProfileView::Percentiles {
+                h.get_by_label("Profile data quality").click();
+                h.run_steps(6);
+                h.get_by_label("Cycle gaps");
+                assert!(h.query_by_label("Omitted records").is_none());
+                h.get_by_role_and_label(egui::Role::ComboBox, "Add trace")
+                    .click();
+                h.run_steps(3);
+                h.get_by_role_and_label(egui::Role::Button, "WFS to command")
+                    .click();
+                h.run_steps(3);
+                h.get_by_label("Line 3 window");
+                h.get_by_label("Remove line 2").click();
+                h.run_steps(3);
+                assert!(h.query_by_label("Line 3 window").is_none());
+            }
+            if view == ProfileView::Overview {
+                h.get_by_role_and_label(egui::Role::ComboBox, "Bin width 1")
+                    .click();
+                h.run_steps(3);
+                h.get_by_label("100 µs").click();
+                h.run_steps(3);
+                assert_eq!(
+                    h.state().0.panels[&view].inspection.heat_bin(0).micros(),
+                    100
+                );
+                h.get_by_label("Hide percentiles").click();
+                h.run_steps(3);
+                for n in 2..=3 {
+                    h.get_by_role_and_label(egui::Role::ComboBox, "Add trace")
+                        .click();
+                    h.run_steps(3);
+                    h.get_by_role_and_label(egui::Role::Button, "WFS to command")
+                        .click();
+                    h.run_steps(3);
+                    assert_eq!(h.state().0.panels[&view].inspection.heat.trace_count(), n);
+                }
+                h.get_by_label("Remove trace 1").click();
+                h.run_steps(3);
+                assert_eq!(
+                    h.state().0.panels[&view].inspection.heat_bin(0).micros(),
+                    50
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_profilers_require_explicit_collection_and_freeze_independently() {
+        use crate::profiling::{Profile, ProfileMode, ProfileView};
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700., 460.))
+            .build_ui_state(
+                |ui,
+                 (graph, snapshot, _, view): &mut (
+                    GraphPanel,
+                    ClientSnapshot,
+                    Vec<ClientIntent>,
+                    ProfileView,
+                )| {
+                    graph.show_profiler(ui, snapshot, *view);
+                },
+                (
+                    GraphPanel::default(),
+                    ClientSnapshot::default(),
+                    Vec::new(),
+                    ProfileView::Overview,
+                ),
+            );
+        h.run_steps(2);
+        h.get_by_label("Connect to PipeWire to start profiling.");
+        h.state_mut().1.connection_status = crate::client::ConnectionStatus::Connected;
+        for (view, expected) in [
+            (ProfileView::Overview, ProfileMode::Latency),
+            (ProfileView::Scheduling, ProfileMode::Cycles),
+            (ProfileView::Controller, ProfileMode::Trace),
+        ] {
+            h.state_mut().3 = view;
+            h.run_steps(2);
+            assert!(h.state().2.is_empty());
+            assert!(h.query_by_label(view.start_label()).is_none());
+            h.get_by_label_contains(&format!("Collection / {}", expected.label()));
+            h.state_mut().1.profile = Some(
+                Profile {
+                    mode: expected,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        h.run_steps(2);
+        h.get_by_label("Freeze").click();
+        h.run_steps(2);
+        h.state_mut().3 = ProfileView::Percentiles;
+        h.run_steps(2);
+        h.get_by_label("Freeze");
+        assert!(
+            h.state().0.panels[&ProfileView::Controller]
+                .inspection
+                .paused()
+        );
+        assert!(h.query_by_label("Stop profiling").is_none());
+        assert!(h.query_by_label("Latency only").is_none());
+        let mut h =
+            Harness::builder()
+                .with_size(egui::vec2(345., 560.))
+                .build_ui_state(
+                    |ui,
+                     (graph, snapshot, intents): &mut (
+                        GraphPanel,
+                        ClientSnapshot,
+                        Vec<ClientIntent>,
+                    )| {
+                        graph.profiler_settings(ui, snapshot, intents, ProfileView::Percentiles);
+                    },
+                    (
+                        GraphPanel::default(),
+                        ClientSnapshot {
+                            connection_status: crate::client::ConnectionStatus::Connected,
+                            ..Default::default()
+                        },
+                        vec![],
+                    ),
+                );
+        h.run_steps(2);
+        for (label, requested) in [
+            ("Off", None),
+            ("PipeWire cycles", Some(ProfileMode::Cycles)),
+            ("Latency only", Some(ProfileMode::Latency)),
+            ("Detailed tracing", Some(ProfileMode::Frames)),
+            ("Tracing + cycles", Some(ProfileMode::Trace)),
+        ] {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Collection")
+                .click();
+            h.run_steps(3);
+            assert!(h.state().2.is_empty());
+            h.get_by_label(label).click();
+            h.run_steps(3);
+            if let Some(expected) = requested {
+                assert!(
+                    matches!(h.state_mut().2.pop(), Some(ClientIntent::Profile(Some(mode))) if mode == expected)
+                );
+                h.state_mut().1.profile = Some(
+                    Profile {
+                        mode: expected,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                h.run_steps(3);
+            }
+            assert!(h.state().2.is_empty());
+        }
+        h.get_by_role_and_label(egui::Role::ComboBox, "Collection")
+            .click();
+        h.run_steps(3);
+        h.get_by_label("Off").click();
+        h.run_steps(2);
+        assert!(matches!(
+            h.state_mut().2.pop(),
+            Some(ClientIntent::Profile(None))
+        ));
+    }
+
+    #[test]
+    fn graph_stays_on_topology_during_workspace_tracing() {
+        use crate::profiling::{Profile, ProfileMode, ProfileView};
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(610., 400.))
+            .build_ui_state(
+                |ui,
+                 (graph, snapshot, intents, heatmap): &mut (
+                    GraphPanel,
+                    ClientSnapshot,
+                    Vec<ClientIntent>,
+                    bool,
+                )| {
+                    if *heatmap {
+                        graph.show_profiler(ui, snapshot, ProfileView::Overview);
+                    } else {
+                        graph.show_display(ui, snapshot, intents);
+                    }
+                },
+                (
+                    GraphPanel::default(),
+                    ClientSnapshot {
+                        connection_status: crate::client::ConnectionStatus::Connected,
+                        ..Default::default()
+                    },
+                    vec![],
+                    false,
+                ),
+            );
+        h.run_steps(3);
+        for active in [false, true] {
+            h.state_mut().1.profile = active.then(|| {
+                Profile {
+                    mode: ProfileMode::Frames,
+                    ..Default::default()
+                }
+                .into()
+            });
+            for heatmap in [false, true] {
+                h.state_mut().3 = heatmap;
+                h.run_steps(3);
+                for label in ["Profile", "Start waterfall", "Open waterfall"] {
+                    assert!(h.query_by_label(label).is_none());
+                }
+                if !heatmap {
+                    h.get_by_label("PipeWire graph");
+                    assert!(h.query_by_label("Freeze").is_none());
+                }
+            }
+        }
+        assert!(h.state().2.is_empty());
     }
 
     #[test]

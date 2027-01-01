@@ -2,6 +2,7 @@
 
 #[path = "pipewire_worker/observation_loop.rs"]
 mod observation_loop;
+pub mod profiling;
 pub use observation_loop::{ObservationLoop, ObservationSource};
 
 #[path = "pipewire_worker/registry.rs"]
@@ -283,6 +284,7 @@ impl ResultReservations {
 }
 
 pub struct PipeWireWorker {
+    profiler: profiling::Source,
     requests: SyncSender<Request>,
     request_results: Receiver<NativeRequestResult>,
     result_reservations: ResultReservations,
@@ -315,6 +317,7 @@ impl PipeWireWorker {
         let (requests, _) = mpsc::sync_channel(REQUEST_CAPACITY);
         let (_, request_results) = mpsc::sync_channel(REQUEST_CAPACITY);
         Self {
+            profiler: Default::default(),
             requests,
             request_results,
             result_reservations: ResultReservations::default(),
@@ -376,6 +379,11 @@ impl PipeWireWorker {
         let samples = Arc::new(Mutex::new(LatestSamples::with_sample_byte_limit(
             sample_byte_limit,
         )?));
+        let profiler = profiling::Source {
+            remote: remote.clone(),
+            notify: Some(notifier.clone()),
+            active: Default::default(),
+        };
         let inputs = ConnectionInputs {
             generation,
             remote,
@@ -387,6 +395,7 @@ impl PipeWireWorker {
         };
         Ok((
             Self {
+                profiler,
                 requests,
                 request_results,
                 result_reservations: ResultReservations::default(),
@@ -889,7 +898,9 @@ fn attach_connection<'l>(
         generation,
         core_cookie: None,
         revision: 0,
-        connection_status: ConnectionStatus::Connected,
+        // The first core info event identifies the remote. Until then a
+        // profile subscription cannot verify that it bound the same core.
+        connection_status: ConnectionStatus::Connecting,
         clients: HashMap::new(),
         nodes: HashMap::new(),
         ports: HashMap::new(),
@@ -943,8 +954,11 @@ fn attach_connection<'l>(
         .add_listener_local()
         .info(move |info| {
             let mut model = model_for_info.borrow_mut();
-            if model.core_cookie != Some(info.cookie()) {
+            if model.connection_status != ConnectionStatus::Disconnected
+                && model.core_cookie != Some(info.cookie())
+            {
                 model.core_cookie = Some(info.cookie());
+                model.connection_status = ConnectionStatus::Connected;
                 drop(model);
                 publish(&model_for_info, &latest_for_info, &notifier_for_info);
             }

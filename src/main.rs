@@ -85,6 +85,7 @@ fn main() -> eframe::Result {
     let Startup::Run {
         config,
         pipewire_remote,
+        profile,
     } = load(std::env::args_os())
     else {
         return Ok(());
@@ -103,6 +104,12 @@ fn main() -> eframe::Result {
                 app.remote.clone_from(remote);
                 app.rtc_auto_select = false;
                 app.connect(&context.egui_ctx);
+                if profile {
+                    let tab = PanelTab::Profiling(pipewireao_gui::profiling::ProfileView::Overview);
+                    app.reveal_panel(tab.clone());
+                    app.navigation.select(tab);
+                    app.profile_on_connect = app.adapter.is_some();
+                }
             }
             if context
                 .storage
@@ -163,6 +170,7 @@ struct PipeWireAoApp {
     export_job: Option<export::ExportJob>,
     fits_path: Option<std::path::PathBuf>,
     graph_panel: GraphPanel,
+    profile_on_connect: bool,
     views: Vec<ViewPanel>,
     view_document: pipewireao_gui::operator_view::OperatorViewDocument,
     instrument_generation: Option<u64>,
@@ -206,6 +214,7 @@ impl PipeWireAoApp {
             self.show_source_control_tooltips,
             &self.settings_layout,
         );
+        workspace.profiles = self.graph_panel.profile_preferences();
         workspace.fits_presentation = Some(self.fits_inspection.presentation());
         workspace.tiles = self
             .tiles_workspace
@@ -327,6 +336,7 @@ impl PipeWireAoApp {
             export_job: None,
             fits_path: None,
             graph_panel: GraphPanel::default(),
+            profile_on_connect: false,
             views,
             view_document: config.document.clone(),
             instrument_generation: None,
@@ -363,6 +373,10 @@ impl PipeWireAoApp {
             panel_preview: panel_preview && restore_layout,
         };
         app.set_panel_preview(panel_preview);
+        app.graph_panel.set_colormaps(config.document.colormaps());
+        if let Some(saved) = &workspace {
+            app.graph_panel.restore_profiles(&saved.profiles);
+        }
         app.arrange_ui.set_presets(config.document.layout_presets());
         app.rtc_graph_controls_panel
             .set_parameter_bindings(config.document.parameters());
@@ -400,6 +414,12 @@ impl PipeWireAoApp {
             ));
             self.event_log
                 .observe_pipewire(self.client_model.snapshot());
+        }
+        if let Some(intent) = pipewireao_gui::profiling::startup_profile(
+            &mut self.profile_on_connect,
+            &self.client_model,
+        ) {
+            requests.extend(self.client_model.reduce_intent(intent));
         }
         requests.extend(self.client_model.reconcile_observations());
         self.submit_requests(requests);
@@ -464,7 +484,12 @@ impl PipeWireAoApp {
         self.tiles_workspace = Some(tiles::TileWorkspace::with_visibility(
             &self.panel_choices(),
             &self.views,
-            |tab| !matches!(tab, PanelTab::RtcTransaction | PanelTab::RequestHistory),
+            |tab| {
+                !matches!(
+                    tab,
+                    PanelTab::RtcTransaction | PanelTab::RequestHistory | PanelTab::Profiling(_)
+                )
+            },
         ));
         if let Some(tab) = self.active_settings_target() {
             self.navigation.select(tab);
@@ -483,6 +508,7 @@ impl PipeWireAoApp {
                 self.session_binding = config.document.session().cloned();
                 self.arrange_ui
                     .set_presets(config.document.layout_presets());
+                self.graph_panel.set_colormaps(config.document.colormaps());
                 self.view_document = config.document.clone();
                 self.instrument_generation = None;
                 self.queue_session_properties();
@@ -521,6 +547,7 @@ impl PipeWireAoApp {
     }
 
     fn connect(&mut self, context: &egui::Context) {
+        self.profile_on_connect = false;
         let remote = self.remote.trim().to_owned();
         if remote.is_empty() {
             self.connection_error = Some("PipeWire remote name must not be empty".into());
@@ -545,6 +572,7 @@ impl PipeWireAoApp {
     }
 
     fn disconnect(&mut self) {
+        self.profile_on_connect = false;
         self.disconnect_rtc();
         self.adapter = None;
         self.client_model = ClientModel::default();
