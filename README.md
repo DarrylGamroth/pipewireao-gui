@@ -78,6 +78,11 @@ Set `PIPEWIREAO_TRACE_GPU=1` on the controller
 to expand synchronous stages and inspect CUDA replay durations.
 See [Live timing](docs/live-timing.md) for setup, units and limitations.
 
+The released PipeWireAO SDK 5.0.2 supports **Tracing + cycles** for
+graph timing. Separate collection modes require a core that advertises
+them. The latency heatmap also needs a WFS producer that reports command
+receipt histograms. Graph cycles alone cannot supply those measurements.
+
 ## Inspect satellite spots
 
 To compare measured spots with a live image, use [Detector layers](docs/gui-guide.md#focal-plane-detector-layers)
