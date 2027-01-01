@@ -219,7 +219,7 @@ payload. The header layout is:
 | --- | ---: | --- |
 | 0 | 4 | ASCII magic `PWAO` |
 | 4 | 2 | Version (`5`); older versions are rejected |
-| 6 | 2 | Kind: Hello 1, Registry 2, Parameters 3, Subscribe 4, Unsubscribe 5, Ack 6, Sample 7, Error 8, History 11 |
+| 6 | 2 | Kind: Hello 1, Registry 2, Parameters 3, Subscribe 4, Unsubscribe 5, Ack 6, Sample 7, Error 8, Engineering 9, UpdateRate 10, History 11, Profile 12 |
 | 8 | 8 | Request ID |
 | 16 | 4 | POD payload byte length |
 | 20 | 4 | Reserved flags, must be zero |
@@ -243,6 +243,59 @@ bits, not numerically convert the signed value.
 Envelope version 5 and the v5 observation subprotocols carry selector demand and typed timing
 facts alongside the current Sample identity/classification contract. Prior-version frames and subprotocols are rejected;
 there is no compatibility decoder. The separate RTC control protocol is unchanged.
+
+`Profile` is optional on the current generation of a full `/events` socket.
+A Struct containing one Int selects the socket's subscription. Zero releases
+it. All modes include latency. 1 requests only latency, 2 adds graph
+cycles, 3 adds both cycles and detailed traces, and 4 adds detailed
+frame and stage traces without requesting graph cycles.
+The original Bool request remains valid (false releases, true requests all).
+The response includes `mode` (`Latency`, `Cycles`, `Trace` or `Frames` respectively).
+Clients ignore queued messages for a different mode or generation.
+While subscribed, the bridge sends unsolicited Profile messages (request ID
+zero) carrying SPA Bytes with a UTF-8 JSON [Profile](../crates/client/src/profiling.rs).
+A snapshot is capped at 256 KiB and 128 rows. Times are integer nanoseconds.
+Each row can carry a registry `node_id` and `elapsed_bins` with up to 266
+unsigned counts. Nonempty bins sum to the elapsed sample count. Cycle and
+trace series contain at most 4,096 samples. The cumulative WFS histogram
+covers the full acquisition generation. Its optional `frame.windows` array
+holds the 10 s and 60 s windows in that order. Each contains `duration_ns`,
+`late`, `missing`, `elapsed` and `bins`. Durations can be shorter at startup.
+Counts and maxima are nested within the longer window and generation.
+The producer calculates percentiles directly from the HDR distributions.
+The `elapsed_bins` and `windows[].bins` index is the floor of eight times log₂(max(1, elapsed ns)).
+Trailing empty bins can be omitted. The client derives display names locally.
+For Overview, a cumulative row can also carry `frame.intervals` in increasing
+time order. Each entry has monotonic `start` and `end` in ns, `timed`, `late`,
+`missing`, `overflow` and sorted `buckets` pairs of lowest equivalent ns
+and count. An empty list means zero timed observations. A null list marks
+unavailable detail. Up to eight consecutive intervals can repeat between
+snapshots. Display bin width is local and independent of the subscription.
+
+Detailed WFS summaries can include `frame.last_late`. This holds the
+sequence and host monotonic timestamps in nanoseconds (`acquired`,
+`published`, `received`) of the most recent observed receipt exceeding one
+period in the same generation. It is optional. Latency-only subscriptions
+carry no trace record. Heatmap columns are computed locally from successive
+cumulative display bins. The producer remains the source for HDR percentiles.
+A Stage row can include `nodes`, an ordered list of up to 64 logical
+instances. Each entry contains the exact configured `name` and an
+`algorithm` label (empty if unavailable). These names describe one
+dispatch and have no separate timestamps.
+A completed Stage row can include a `gpu` object. Its `ns` is the elapsed
+CUDA replay duration for the selected host invocation. Its `elapsed` and
+`elapsed_bins` use the same rules as the host distribution. Absence means
+the invocation had no valid event pair. Never interpret it as zero time.
+An optional `gpu.algorithms` array describes measured children of this
+replay. Each entry selects the zero-based half-open range `[first, limit)`
+of the Stage row's `nodes`. Ranges are ordered and disjoint. The `start` and
+`end` offsets in nanoseconds satisfy `0 ≤ start ≤ end ≤ gpu.ns` and may
+overlap across branches. The child's `elapsed` and `elapsed_bins` describe
+its own duration distribution. An absent array means no measured children.
+
+A nonempty notice reports a collector problem. This stream has no sample
+credit or control authority. The last subscription releases the collector.
+See [Live timing](live-timing.md) for measurement semantics.
 
 `Hello` is a Struct in this order: protocol name string, read-only Bool,
 maximum sample bytes Int, chunk bytes Int, acquisition-identity-supported Bool (true).

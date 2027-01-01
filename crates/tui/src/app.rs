@@ -1,6 +1,7 @@
 mod session_settings;
 mod transaction;
 
+use pipewireao_gui::profiling::{Inspection, ProfileMode, ProfileView, TraceKind, startup_profile};
 use session_settings::SessionSettings;
 
 pub use transaction::{
@@ -112,6 +113,7 @@ pub enum Page {
     Measurements,
     Wfs,
     Graph,
+    Profiling(ProfileView),
     EventLog,
     SatelliteSpots,
     RequestHistory,
@@ -147,6 +149,10 @@ pub struct App {
     pub node_row: usize,
     pub filter_graphs: pipewireao_gui::filter_graph::GraphExpansion,
     pub graph_scroll: usize,
+    pub profile_settings: Option<crate::profiling::ProfileSettings>,
+    pub profile_panels:
+        std::collections::BTreeMap<ProfileView, (Inspection, crate::profiling::Waterfall)>,
+    profile_on_connect: bool,
     pub graph_properties: bool,
     pub graph_diagnostics: bool,
     pub loop_row: usize,
@@ -206,6 +212,9 @@ impl App {
             node_row: 0,
             filter_graphs: Default::default(),
             graph_scroll: 0,
+            profile_settings: None,
+            profile_panels: Default::default(),
+            profile_on_connect: false,
             graph_properties: false,
             graph_diagnostics: false,
             loop_row: 0,
@@ -298,6 +307,119 @@ impl App {
             || self.pending_session_action.is_some()
     }
 
+    pub fn profile_controls(
+        &mut self,
+    ) -> (
+        &mut Inspection,
+        &mut crate::profiling::Waterfall,
+        &pipewireao_gui::client::ClientSnapshot,
+    ) {
+        let Page::Profiling(view) = self.page else {
+            unreachable!("profiling controls require a profiling panel")
+        };
+        self.profile_for(view)
+    }
+
+    pub(crate) fn profile_for(
+        &mut self,
+        view: ProfileView,
+    ) -> (
+        &mut Inspection,
+        &mut crate::profiling::Waterfall,
+        &pipewireao_gui::client::ClientSnapshot,
+    ) {
+        let graph = self.graph.snapshot();
+        let saved = (!self.profile_panels.contains_key(&view))
+            .then(|| self.workspace.arrangement.profile(view))
+            .flatten();
+        let (inspection, waterfall) = self
+            .profile_panels
+            .entry(view)
+            .or_insert_with(|| (Inspection::for_panel(view), Default::default()));
+        if view == ProfileView::Overview {
+            let empty = Default::default();
+            inspection.heat.set_colormaps(
+                self.mirrors
+                    .document()
+                    .map_or(&empty, |doc| doc.colormaps().as_ref()),
+            );
+        }
+        if let Some(prefs) = saved {
+            waterfall.window = inspection.restore_display(prefs);
+        }
+        (inspection, waterfall, graph)
+    }
+
+    pub(crate) fn inspect_frame(&mut self, cell: crate::profiling::HeatCell) {
+        let (inspection, _, snapshot) = self.profile_controls();
+        let selection = inspection.data(snapshot).and_then(|(p, _, monitor)| {
+            let charts = inspection.heat_charts(
+                monitor,
+                p,
+                inspection
+                    .source
+                    .min(monitor.sources.len().saturating_sub(1)),
+            );
+            monitor.select_chart(
+                charts.get(cell.chart)?,
+                cell.from,
+                cell.to,
+                cell.low..=cell.high,
+                inspection.heat_bin(cell.chart),
+            )
+        });
+        let Some(selection) = selection else {
+            self.status =
+                "No recorded frame in this cell. Enable detailed tracing before acquisition."
+                    .into();
+            return;
+        };
+        let (inspection, waterfall, snapshot) = self.profile_controls();
+        inspection.pin_frame(snapshot, selection);
+        waterfall.fit();
+        waterfall.heat_focus = cell.chart;
+    }
+
+    fn open_profile_chart(&mut self, view: ProfileView) {
+        let snapshot = self.graph.snapshot();
+        let mode = snapshot.profile.as_ref().map(|p| p.mode);
+        if mode.is_none()
+            && snapshot.connection_status != pipewireao_gui::client::ConnectionStatus::Connected
+        {
+            self.status = "Connect to PipeWire to start profiling.".into();
+            return;
+        }
+        crate::workspace::apply(
+            self,
+            pipewireao_gui::workspace_navigation::Action::Reveal(Panel::Profiling(view)),
+        );
+        if !mode.is_some_and(|m| view.available(m)) {
+            self.set_collection(Some(view.collection(mode)));
+        }
+    }
+
+    pub(crate) fn set_collection(&mut self, mode: Option<ProfileMode>) {
+        self.profile_on_connect = false;
+        let requests = self
+            .graph
+            .reduce_intent(pipewireao_gui::client::ClientIntent::Profile(mode));
+        if let Some(adapter) = self.observation.as_mut() {
+            submit_observations(&mut self.graph, adapter, requests);
+        }
+        if mode.is_none() {
+            self.profile_panels.clear();
+            self.profile_settings = None;
+        } else if let Page::Profiling(view) = self.page
+            && !mode.is_some_and(|m| view.available(m))
+        {
+            self.profile_settings = None;
+        }
+    }
+
+    fn profiling_page(&self) -> bool {
+        matches!(self.page, Page::Profiling(_))
+    }
+
     pub fn show_page(&mut self, page: Page) {
         self.cancel_release_confirmation();
         self.workspace.clear_retained_tiles();
@@ -305,6 +427,7 @@ impl App {
             self.workspace.retain_charts(&self.measurements);
         }
         if self.page != page {
+            self.profile_settings = None;
             self.settings_focus = false;
             self.simulator_scroll = 0;
         }
@@ -490,6 +613,22 @@ impl App {
         Ok(())
     }
 
+    pub fn open_profiler(&mut self) {
+        crate::workspace::apply(
+            self,
+            pipewireao_gui::workspace_navigation::Action::Reveal(Panel::Profiling(
+                ProfileView::Overview,
+            )),
+        );
+        self.profile_on_connect = true;
+    }
+
+    pub fn standalone_remote(&self) -> Option<&str> {
+        self.observed_remote
+            .as_deref()
+            .filter(|_| self.selected.is_none() && self.binding.is_none())
+    }
+
     pub fn refresh(&mut self) {
         if self.discovery.is_none() {
             match RtcDiscovery::start() {
@@ -586,6 +725,8 @@ impl App {
     }
 
     pub fn disconnect(&mut self) {
+        self.profile_panels.clear();
+        self.profile_settings = None;
         self.cancel_release_confirmation();
         self.workspace.clear_retained_tiles();
         self.verifying_session = None;
@@ -626,6 +767,7 @@ impl App {
         self.loops.update_session(self.rtc.snapshot_ref());
         self.observation = None;
         self.observed_remote = None;
+        self.profile_on_connect = false;
         self.graph = ClientModel::default();
         self.mirrors.reset();
         self.configure_simulators();
@@ -813,6 +955,11 @@ impl App {
             let requests = self.graph.reconcile_observations();
             submit_observations(&mut self.graph, adapter, requests);
             let mut intents = self.mirrors.observe(self.graph.snapshot(), mirrors);
+            // The first graph snapshot establishes the connection generation.
+            // Earlier intents would be invalidated when it arrives.
+            if let Some(intent) = startup_profile(&mut self.profile_on_connect, &self.graph) {
+                intents.push(intent);
+            }
             intents.extend(self.measurements.observe(self.graph.snapshot(), charts));
             intents.extend(self.wfs.observe(self.graph.snapshot(), wfs));
             for (index, view) in self.simulators.iter_mut().enumerate() {
@@ -825,6 +972,13 @@ impl App {
             for intent in intents {
                 let requests = self.graph.reduce_intent(intent);
                 submit_observations(&mut self.graph, adapter, requests);
+            }
+            for (inspection, waterfall) in self.profile_panels.values_mut() {
+                let paused = inspection.paused();
+                inspection.reconcile(self.graph.snapshot());
+                if paused != inspection.paused() {
+                    waterfall.fit();
+                }
             }
             self.log.observe_pipewire(self.graph.snapshot());
             if let Some(target) = &self.target {
@@ -978,7 +1132,7 @@ impl App {
 
     pub fn has_panel_settings(&self) -> bool {
         match self.page {
-            Page::Sessions => true,
+            Page::Sessions | Page::Profiling(_) => true,
             Page::Mirrors => self.mirrors.has_panels(),
             Page::Measurements => self.measurements.has_plots(),
             Page::Wfs => self.wfs.has_sensors(),
@@ -991,6 +1145,7 @@ impl App {
             Page::Sessions => self.session_settings.is_some(),
             Page::Mirrors => self.mirrors.settings.is_some(),
             Page::Measurements => self.measurements.settings.is_some(),
+            Page::Profiling(_) => self.has_panel_settings() && self.profile_settings.is_some(),
             Page::Wfs => self.wfs.settings_open(),
             _ => false,
         }
@@ -1019,6 +1174,7 @@ impl App {
                 .settings
                 .as_ref()
                 .and_then(|settings| settings.input_mode()),
+            Page::Profiling(_) => self.profile_settings.as_ref().and_then(|s| s.input_mode()),
             Page::Wfs => self.wfs.settings_input(),
             _ => None,
         }
@@ -1101,6 +1257,16 @@ impl App {
             }
             Page::Mirrors => self.mirrors.toggle_settings(),
             Page::Measurements => self.measurements.toggle_settings(),
+            Page::Profiling(_) => {
+                if self.profile_settings.take().is_none() {
+                    let mut settings = crate::profiling::ProfileSettings::default();
+                    settings.open(["Workspace profiling"]);
+                    settings.open(["Display"]);
+                    settings.open(["Heatmap traces"]);
+                    settings.open(["Export"]);
+                    self.profile_settings = Some(settings);
+                }
+            }
             Page::Wfs => self.wfs.toggle_settings(),
             _ => {}
         }
@@ -1954,6 +2120,112 @@ impl App {
             None => {}
         }
         if self.edit.is_none()
+            && self.profiling_page()
+            && !self.settings_focused()
+            && !self.workspace.focused
+            && (press || key != KeyCode::Enter)
+        {
+            let (inspection, waterfall, graph) = self.profile_controls();
+            if let Some(selected) = &inspection.selection {
+                if waterfall.key(key, &selected.capture, false) {
+                    return false;
+                }
+                if key == KeyCode::Esc {
+                    inspection.selection = None;
+                    waterfall.fit();
+                    return false;
+                }
+            }
+            if inspection.view == ProfileView::Overview && graph.profile.is_some() {
+                // An empty hovered bin has a time but no selectable frame.
+                // Let the arrows resume navigation from the keyboard cursor.
+                if matches!(
+                    key,
+                    KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+                ) && let Some(cursor) = waterfall.heat.get_mut(waterfall.heat_focus)
+                    && cursor.selected().is_none()
+                {
+                    cursor.hover = None;
+                }
+                if key == KeyCode::Char('V') && inspection.heat.trace_count() > 1 {
+                    if let Some(cursor) = waterfall.heat.get_mut(waterfall.heat_focus) {
+                        cursor.hover = None;
+                    }
+                    waterfall.heat_focus =
+                        (waterfall.heat_focus + 1) % inspection.heat.trace_count();
+                    return false;
+                }
+                if key == KeyCode::Esc && inspection.heat_range.take().is_some() {
+                    waterfall.heat_anchor = None;
+                    return false;
+                }
+            }
+            if inspection.view == ProfileView::Overview
+                && inspection.selection.is_none()
+                && graph.profile.is_some()
+                && let Some(cell) = waterfall
+                    .heat
+                    .get(waterfall.heat_focus)
+                    .and_then(|cursor| cursor.selected())
+            {
+                match key {
+                    KeyCode::Char('R') => {
+                        if !inspection.paused() {
+                            inspection.toggle(graph);
+                        }
+                        if waterfall.heat_anchor.take().is_none() || inspection.heat_range.is_none()
+                        {
+                            waterfall.heat_anchor = Some(cell);
+                            inspection.heat_range = Some(pipewireao_gui::profiling::HeatRange {
+                                start: cell.from,
+                                end: cell.to,
+                            });
+                        }
+                        return false;
+                    }
+                    KeyCode::Enter if graph.profile.as_ref().is_some_and(|p| p.mode.frames()) => {
+                        self.inspect_frame(cell);
+                        return false;
+                    }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                        if !inspection.paused() {
+                            inspection.toggle(graph);
+                        }
+                        let cursor = &mut waterfall.heat[waterfall.heat_focus];
+                        cursor.navigate(key);
+                        if inspection.heat_range.is_some()
+                            && let Some(a) = waterfall.heat_anchor
+                            && let Some(b) = cursor.selected()
+                        {
+                            inspection.heat_range = Some(pipewireao_gui::profiling::HeatRange {
+                                start: a.from.min(b.from),
+                                end: a.to.max(b.to),
+                            });
+                        }
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((profile, windows, monitor)) = inspection.data(graph)
+                && inspection.view.available(profile.mode)
+                && match inspection.view {
+                    ProfileView::Trace | ProfileView::Controller => inspection
+                        .trace_profile(monitor)
+                        .is_some_and(|c| waterfall.key(key, c, false)),
+                    ProfileView::Histogram => {
+                        waterfall.key(key, windows.select(profile, waterfall.window), true)
+                    }
+                    _ => false,
+                }
+            {
+                if waterfall.measuring() && !inspection.paused() {
+                    inspection.toggle(graph);
+                }
+                return false;
+            }
+        }
+        if self.edit.is_none()
             && !self.workspace.searching()
             && !self.editing_settings()
             && ((key == KeyCode::Char('z') && plain_press)
@@ -2046,6 +2318,7 @@ impl App {
         }
         if self.settings_focused()
             && match self.page {
+                Page::Profiling(_) => self.profile_settings_key(key),
                 Page::Sessions => self.session_settings_key(key),
                 Page::Mirrors => self.mirror_settings_key(key),
                 Page::Measurements => self.measurements.settings_key(key, self.graph.snapshot()),
@@ -2181,7 +2454,153 @@ impl App {
                     self.mirrors.set_actuator(panel, index);
                 }
             }
-            KeyCode::Enter if self.page == Page::Graph && plain_press => self.toggle_graph(),
+            KeyCode::Enter
+                if self.page == Page::Graph && plain_press && !self.has_panel_settings() =>
+            {
+                self.toggle_graph()
+            }
+            KeyCode::Char('T')
+                if matches!(self.page, Page::Graph | Page::Profiling(_)) && press =>
+            {
+                self.open_profile_chart(ProfileView::Trace);
+            }
+            KeyCode::Char(c @ ('O' | 'C' | 'H' | 'Y' | 'U'))
+                if matches!(self.page, Page::Graph | Page::Profiling(_)) && press =>
+            {
+                self.open_profile_chart(match c {
+                    'C' => ProfileView::Scheduling,
+                    'H' => ProfileView::Histogram,
+                    'Y' => ProfileView::Percentiles,
+                    'U' => ProfileView::Controller,
+                    _ => ProfileView::Overview,
+                });
+            }
+            KeyCode::Char(c @ ('L' | 'F' | 'W' | 'B' | 'D' | 'A' | 'N' | '[' | ']'))
+                if self.profiling_page() && press && self.graph.snapshot().profile.is_some() =>
+            {
+                let (inspection, waterfall, snapshot) = self.profile_controls();
+                let (profile, windows, monitor) = inspection.data(snapshot).unwrap();
+                let mode = profile.mode;
+                match c {
+                    'F' => {
+                        if inspection.paused() {
+                            waterfall.fit();
+                        }
+                        inspection.toggle(snapshot)
+                    }
+                    'D' if matches!(
+                        inspection.view,
+                        ProfileView::Trace | ProfileView::Controller
+                    ) || inspection.selection.is_some() =>
+                    {
+                        inspection.show_breakdown = !inspection.show_breakdown;
+                    }
+                    'B' if inspection.view == ProfileView::Overview => {
+                        inspection.next_heat_bin(waterfall.heat_focus);
+                    }
+                    'W' if windows.available() => waterfall.window = waterfall.window.next_window(),
+                    'A' if matches!(
+                        inspection.view,
+                        ProfileView::Scheduling | ProfileView::Histogram
+                    ) =>
+                    {
+                        inspection.show_async = !inspection.show_async;
+                        inspection.offset = 0;
+                    }
+                    'N' if inspection.selection.is_none() => {
+                        let count = if matches!(
+                            inspection.view,
+                            ProfileView::Trace | ProfileView::Controller
+                        ) {
+                            monitor.traces(inspection.trace).count()
+                        } else {
+                            monitor.sources.len()
+                        };
+                        waterfall.fit();
+                        inspection.source = (inspection.source + 1) % count.max(1);
+                        inspection.offset = 0;
+                    }
+                    '[' | ']'
+                        if inspection.view == ProfileView::Trace
+                            || inspection.selection.is_some() =>
+                    {
+                        if let Some(selected) = &mut inspection.selection {
+                            waterfall.fit();
+                            selected.select(if c == ']' {
+                                selected.index + 1
+                            } else {
+                                selected.index.saturating_sub(1)
+                            });
+                            return false;
+                        }
+                        let kinds = TraceKind::available(mode);
+                        let i = kinds
+                            .iter()
+                            .position(|k| *k == inspection.trace)
+                            .unwrap_or_default();
+                        inspection.trace =
+                            kinds[(i + if c == ']' { 1 } else { kinds.len() - 1 }) % kinds.len()];
+                        inspection.source = 0;
+                        *waterfall = Default::default();
+                    }
+                    'L' if mode != ProfileMode::Latency => {
+                        inspection.live();
+                        *waterfall = Default::default();
+                        self.set_collection(Some(ProfileMode::Latency));
+                    }
+                    _ => {}
+                }
+            }
+            KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+                if self.profiling_page() && self.graph.snapshot().profile.is_some() =>
+            {
+                let (inspection, _, snapshot) = self.profile_controls();
+                let Some((_, _, monitor)) = inspection.data(snapshot) else {
+                    return false;
+                };
+                let count = match inspection.view {
+                    ProfileView::Overview | ProfileView::Scheduling => monitor
+                        .schedule
+                        .iter()
+                        .filter(|s| {
+                            inspection.show_async
+                                || s.role != pipewireao_gui::profiling::Role::Async
+                        })
+                        .count(),
+                    _ => return false,
+                };
+                inspection.offset = match key {
+                    KeyCode::Up => inspection.offset.saturating_sub(1),
+                    KeyCode::PageUp => inspection.offset.saturating_sub(5),
+                    KeyCode::Home => 0,
+                    KeyCode::End => count,
+                    KeyCode::Down => inspection.offset + 1,
+                    _ => inspection.offset + 5,
+                }
+                .min(count.saturating_sub(1));
+            }
+            KeyCode::Char('P') if self.profiling_page() && press => {
+                if std::mem::take(&mut self.profile_on_connect) {
+                    return false;
+                }
+                if self.observation.is_some() {
+                    let current = self.graph.snapshot().profile.as_deref();
+                    let next = match self.page {
+                        Page::Profiling(view)
+                            if !current.is_some_and(|p| view.available(p.mode)) =>
+                        {
+                            Some(view.collection(current.map(|p| p.mode)))
+                        }
+                        _ => None,
+                    };
+                    self.set_collection(next);
+                }
+            }
             KeyCode::Char('p') if self.page == Page::Graph && plain_press => {
                 self.graph_properties = !self.graph_properties;
                 self.graph_diagnostics = false;

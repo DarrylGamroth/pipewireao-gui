@@ -1065,7 +1065,7 @@ requires a visible rendered window. See the upstream
 
 Use the native SDK selected by the RTC deployment for both the desktop
 application and the WebSocket bridge. The native CI build pins PipeWireAO
-SDK 5.0.0. The Rust bindings pinned in the workspace Cargo.toml use 64-bit
+SDK 5.0.2. The Rust bindings pinned in the workspace Cargo.toml use 64-bit
 byte lengths, offsets and strides. Browser previews stay bounded.
 Both clients share the [FITS metadata mapping](FITS_EXPORT.md#header-summaries-with-metadata-400).
 

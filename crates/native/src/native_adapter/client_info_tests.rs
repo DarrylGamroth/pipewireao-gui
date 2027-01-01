@@ -11,6 +11,7 @@ fn client_info_graph_projection_preserves_metadata_and_removes_disappeared_clien
         last_group_revision: BTreeMap::new(),
         property_error_revisions: BTreeMap::new(),
         disconnected_emitted: false,
+        profile: None,
     };
     let properties = Arc::new(BTreeMap::from([
         ("application.name".into(), "Published application".into()),

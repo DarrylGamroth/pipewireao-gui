@@ -87,6 +87,7 @@ pub(super) fn apply(
     let Some(workspace) = workspace else {
         return remaining;
     };
+    app.graph_panel.restore_profiles(&workspace.profiles);
     app.workspace_notice = workspace.layout_notice();
     let (period, tooltips, settings) =
         workspace::restore_workspace(&mut app.views, &mut app.fits_inspection, Some(&workspace));
@@ -142,6 +143,7 @@ pub(super) fn save(
         app.show_source_control_tooltips,
         &app.settings_layout,
     );
+    workspace.profiles = app.graph_panel.profile_preferences();
     workspace.fits_presentation = Some(app.fits_inspection.presentation());
     let key = if app.view_document.is_some() {
         workspace::WORKSPACE_STORAGE_KEY

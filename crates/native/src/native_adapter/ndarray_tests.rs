@@ -12,6 +12,7 @@ fn adapter() -> NativeAdapter {
         last_group_revision: BTreeMap::new(),
         property_error_revisions: BTreeMap::new(),
         disconnected_emitted: false,
+        profile: None,
     }
 }
 

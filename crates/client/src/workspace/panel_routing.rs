@@ -73,6 +73,7 @@ impl ViewRole {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelRoute<'a> {
     Graph,
+    Profiling(crate::profiling::ProfileView),
     RtcSession,
     RtcTransaction,
     RequestHistory,
@@ -96,6 +97,7 @@ impl PanelTab {
     pub fn route(&self) -> PanelRoute<'_> {
         match self {
             Self::Graph => PanelRoute::Graph,
+            Self::Profiling(view) => PanelRoute::Profiling(*view),
             Self::RtcSession => PanelRoute::RtcSession,
             Self::RtcTransaction => PanelRoute::RtcTransaction,
             Self::RequestHistory => PanelRoute::RequestHistory,
@@ -181,6 +183,18 @@ impl PanelRenderer<'_> {
                 content,
                 self.rtc_actions,
             ),
+            PanelRoute::Profiling(view) => {
+                if settings {
+                    self.graph_panel
+                        .profiler_settings(ui, self.snapshot, self.intents, view);
+                } else {
+                    if self.panel_preview {
+                        ui.label("Live profiling unavailable in preview");
+                    } else {
+                        self.graph_panel.show_profiler(ui, self.snapshot, view);
+                    }
+                }
+            }
             PanelRoute::Graph if self.panel_preview => {
                 ui.strong("PipeWire observation unavailable in preview");
                 ui.label("Preview has no PipeWire connection. Connect to an existing RTC session to attach its graph.");
@@ -294,12 +308,87 @@ impl PanelRenderer<'_> {
             PanelRoute::EventLog => {
                 ui.label("Scroll to review connection changes and RTC events. Choose Export to save the retained entries.");
             }
+            PanelRoute::Profiling(view) => {
+                use crate::profiling::ProfileView;
+                let rows: &[(&str, &str)] = match view {
+                    ProfileView::Overview => &[
+                        ("Color bar", "Count or share per cell"),
+                        (
+                            "Capture above",
+                            "Freeze on a traced frame over the threshold",
+                        ),
+                        (
+                            "Compare",
+                            "Δ = selected duration minus median frame duration",
+                        ),
+                        (
+                            "Export",
+                            "Save WFS intervals or the selected frame in Settings",
+                        ),
+                        ("Drag", "Summarize a time range"),
+                        ("Hover", "Read age, latency and count"),
+                        (
+                            "Click a cell",
+                            "Mark the same frame across traces and show its waterfall below",
+                        ),
+                    ],
+                    ProfileView::Percentiles => &[
+                        ("Add trace", "Select a measurement in Settings"),
+                        ("Each line", "Choose trace, window, color and width"),
+                        ("Window", "10 s, 60 s or Off"),
+                        ("Stages", "Enable detailed tracing to collect samples"),
+                        ("p99", "99% of samples finish by this time"),
+                    ],
+                    ProfileView::Histogram => &[
+                        ("Rows", "Frame phases, controller stages, PipeWire"),
+                        ("Rightward", "Longer duration on a log scale"),
+                        ("Height", "Share of samples in the bin"),
+                        ("White dot", "p99 duration"),
+                    ],
+                    ProfileView::Scheduling => &[
+                        ("Wait", "Signal to start of processing"),
+                        ("Work", "Start to finish, including preemption"),
+                        ("Async", "Previous activation, shown on request"),
+                    ],
+                    ProfileView::Trace => &[
+                        ("Live", "Latest matching frame and stages"),
+                        ("Triangle", "Expand or collapse a branch"),
+                        ("Hover", "Read host time across rows"),
+                        ("Range", "Drag the ruler or Shift-drag across spans"),
+                        (
+                            "Range view",
+                            "Settings / Display / Breakdown lists overlaps and gaps",
+                        ),
+                        ("Zoom to range", "Click a breadcrumb to return"),
+                        ("Later stages", "Zoom past the first controller stage"),
+                        ("Double-click", "Focus a span. Fit resets the scale"),
+                        ("Resume", "Follow live frames again"),
+                    ],
+                    ProfileView::Controller => &[
+                        ("Host", "Elapsed time during the host call"),
+                        ("GPU", "Device time from CUDA events"),
+                        ("GPU plan", "Expand to see recorded steps in graph order"),
+                        ("Fused", "Multiple nodes measured together in one step"),
+                        ("Offsets", "Relative to each replay start"),
+                    ],
+                };
+                crate::view_panel::help::show_controls(ui, rows);
+                ui.separator();
+                ui.weak("Collection is shared. Freeze pauses this panel only.");
+            }
             PanelRoute::Graph => {
-                ui.label("Select a node to inspect its properties in Settings. Right-click a port for its available actions.");
-                ui.label("Expand a controller to see its stages. Click a stage to inspect its parameters and connections in Settings. Properties show the latest readback. Hover over a changed or unavailable value to see its startup setting. Expand Diagnostics to inspect revision counters and priming state. Each stage shows inputs on the left and outputs on the right. Hover over a link to see its endpoints.");
-                ui.label("Generation tracks property changes such as closing the loop. Parameter sequence tracks separate replacements such as calibration updates. Requested shows the latest accepted revision and active shows the revision in use. A difference means the latest request has yet to be confirmed as active.");
-                ui.label("Inside a controller, blue lines connect stages. Gray lines connect stages to the controller’s inputs and outputs. These colors show wiring only. A z⁻¹ marker returns feedback from the previous successful frame.");
-                ui.label("Outside the controller, PipeWire reports link state. Blue means active, amber means paused, and red indicates an error.");
+                crate::view_panel::help::show_controls(
+                    ui,
+                    &[
+                        ("Select node or stage", "Inspect it in Settings"),
+                        ("Expand controller", "See stages and connections"),
+                        ("Right-click port", "Show available actions"),
+                        ("Hover link", "Identify endpoints"),
+                        ("PipeWire links", "Blue active · amber paused · red error"),
+                        ("Controller wiring", "Blue internal · gray external"),
+                        ("z⁻¹", "Feedback from the previous successful frame"),
+                    ],
+                );
             }
             PanelRoute::RtcSession => {
                 self.rtc_panel

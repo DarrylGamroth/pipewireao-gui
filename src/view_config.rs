@@ -22,6 +22,7 @@ pub(crate) enum Startup {
     Run {
         config: Box<ViewConfig>,
         pipewire_remote: Option<String>,
+        profile: bool,
     },
     Help,
 }
@@ -30,6 +31,7 @@ pub(crate) enum Startup {
 struct StartupOptions {
     path: Option<PathBuf>,
     pipewire_remote: Option<String>,
+    profile: bool,
     session_label: Option<String>,
 }
 
@@ -52,6 +54,7 @@ pub(crate) fn load(arguments: impl IntoIterator<Item = OsString>) -> Startup {
                         return Startup::Run {
                             config: Box::new(empty_configuration(Some(error.to_string()))),
                             pipewire_remote: None,
+                            profile: false,
                         };
                     }
                 }
@@ -59,6 +62,7 @@ pub(crate) fn load(arguments: impl IntoIterator<Item = OsString>) -> Startup {
             Startup::Run {
                 config: Box::new(config),
                 pipewire_remote: options.pipewire_remote,
+                profile: options.profile,
             }
         }
         Err(ParseOutcome::Help) => {
@@ -68,6 +72,7 @@ pub(crate) fn load(arguments: impl IntoIterator<Item = OsString>) -> Startup {
         Err(ParseOutcome::Error(error)) => Startup::Run {
             config: Box::new(empty_configuration(Some(error))),
             pipewire_remote: None,
+            profile: false,
         },
     }
 }
@@ -79,6 +84,7 @@ fn parse_arguments(
     let _program = arguments.next();
     let mut path = None;
     let mut pipewire_remote = None;
+    let mut profile = false;
     let mut session_label = None;
     while let Some(argument) = arguments.next() {
         if argument == "--help" || argument == "-h" {
@@ -108,6 +114,12 @@ fn parse_arguments(
             if session_label.replace(value).is_some() {
                 return Err(ParseOutcome::Error(
                     "--session-label may be specified only once".to_owned(),
+                ));
+            }
+        } else if argument == "--profile" {
+            if std::mem::replace(&mut profile, true) {
+                return Err(ParseOutcome::Error(
+                    "--profile may be specified only once".into(),
                 ));
             }
         } else if argument == "--pipewire-remote" {
@@ -144,7 +156,13 @@ fn parse_arguments(
             )));
         }
     }
+    if profile && pipewire_remote.is_none() {
+        return Err(ParseOutcome::Error(
+            "--profile requires --pipewire-remote".into(),
+        ));
+    }
     Ok(StartupOptions {
+        profile,
         path,
         pipewire_remote,
         session_label,
@@ -180,7 +198,7 @@ fn empty_configuration(error: Option<String>) -> ViewConfig {
 
 fn print_help() {
     println!(
-        "PipeWireAO GUI\n\nUsage: pipewireao-gui [--view-config PATH] [--session-label LABEL] [--pipewire-remote REMOTE]\n\nConnect to a running RTC session. --view-config loads its operator views. --session-label overrides the authored session discovery label for this startup. Native session verification remains required. --pipewire-remote connects directly to the named PipeWire remote for read-only observation. Data sources are supplied by the RTC session; the tiled workspace uses the same panels for recorded and live data."
+        "PipeWireAO GUI\n\nUsage: pipewireao-gui [--view-config PATH] [--session-label LABEL] [--pipewire-remote REMOTE [--profile]]\n\nConnect to a running RTC session. --view-config loads its operator views. --session-label overrides the authored session discovery label for this startup. Native session verification remains required. --pipewire-remote connects directly to the named PipeWire remote for read-only observation. --profile opens the live latency heatmap on that remote. Data sources are supplied by the RTC session; the tiled workspace uses the same panels for recorded and live data."
     );
 }
 
@@ -212,6 +230,25 @@ mod tests {
     }
 
     #[test]
+    fn profile_is_opt_in_for_a_named_remote() {
+        assert!(parse_arguments(arguments(&["gui", "--profile"])).is_err());
+        assert!(
+            parse_arguments(arguments(&[
+                "gui",
+                "--pipewire-remote",
+                "sim",
+                "--profile",
+                "--profile"
+            ]))
+            .is_err()
+        );
+        assert!(
+            matches!(load(arguments(&["gui", "--profile", "--pipewire-remote", "sim"])),
+            Startup::Run { profile: true, pipewire_remote: Some(remote), .. } if remote == "sim")
+        );
+    }
+
+    #[test]
     fn accepts_one_operator_view_path() {
         assert_eq!(
             parse_arguments(arguments(&[
@@ -223,6 +260,7 @@ mod tests {
             StartupOptions {
                 path: Some(PathBuf::from("views.yaml")),
                 pipewire_remote: None,
+                profile: false,
                 session_label: None,
             }
         );
@@ -240,6 +278,7 @@ mod tests {
             StartupOptions {
                 path: None,
                 pipewire_remote: Some("camera-test".into()),
+                profile: false,
                 session_label: None,
             }
         );
@@ -261,6 +300,7 @@ mod tests {
         let Startup::Run {
             config,
             pipewire_remote,
+            ..
         } = load(arguments(&["pipewireao-gui"]))
         else {
             panic!("ordinary startup must run the GUI");
@@ -283,6 +323,7 @@ mod tests {
         let Startup::Run {
             config,
             pipewire_remote,
+            ..
         } = load([
             OsString::from("gui"),
             OsString::from("--session-label"),
@@ -312,6 +353,7 @@ mod tests {
         let Startup::Run {
             config,
             pipewire_remote,
+            ..
         } = load(arguments(&["gui", "--session-label", "bench-session"]))
         else {
             panic!("startup errors must remain visible in the GUI");
@@ -344,6 +386,7 @@ mod tests {
             let Startup::Run {
                 config,
                 pipewire_remote,
+                ..
             } = load([
                 OsString::from("gui"),
                 OsString::from("--view-config"),

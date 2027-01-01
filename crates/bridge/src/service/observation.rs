@@ -22,6 +22,7 @@ use tokio::sync::watch;
 
 pub(crate) struct Observation {
     session: ObservationSession,
+    profiling: Option<crate::pipewire_worker::profiling::Subscription>,
     subscription: Option<SampleSubscription>,
     generation: u64,
     registry_changes: watch::Receiver<()>,
@@ -58,6 +59,7 @@ impl Observation {
             Self {
                 session,
                 subscription: None,
+                profiling: None,
                 generation,
                 registry_changes,
                 published: None,
@@ -127,6 +129,20 @@ impl Observation {
             )?);
             self.published = Some(revision);
         }
+        if status != ConnectionStatus::Connected {
+            self.profiling = None;
+        }
+        if let Some(data) = self.profiling.as_mut().and_then(|p| p.poll()) {
+            let bytes = data.encode()?;
+            if bytes.len() <= pipewireao_gui::profiling::MAX_WIRE {
+                batch.messages.push(wire::message(
+                    Kind::Profile,
+                    0,
+                    generation,
+                    Value::Bytes(bytes),
+                )?);
+            }
+        }
         if self.session.expired() {
             batch.terminal = Some("sample acknowledgement timed out".into());
         }
@@ -158,6 +174,41 @@ impl Observation {
     ) -> Result<Vec<Vec<u8>>, String> {
         let generation = self.generation;
         let id = request.header.request_id;
+        if request.header.kind == Kind::Profile {
+            if !self.full || self.sample_path || generation != request.header.generation {
+                return Err("Profiling requires current full events socket".into());
+            }
+            let fields = wire::fields(request.payload)?;
+            use pipewireao_gui::profiling::ProfileMode;
+            let mode = match fields.as_slice() {
+                [Value::Int(0) | Value::Bool(false)] => None,
+                [Value::Int(1)] => Some(ProfileMode::Latency),
+                [Value::Int(2)] => Some(ProfileMode::Cycles),
+                [Value::Int(3) | Value::Bool(true)] => Some(ProfileMode::Trace),
+                [Value::Int(4)] => Some(ProfileMode::Frames),
+                _ => return Err("Invalid profiling request".into()),
+            };
+            self.profiling = None;
+            if let Some(mode) = mode {
+                match self.session.subscribe_profile(mode) {
+                    Ok(subscription) => self.profiling = Some(subscription),
+                    Err(notice) => {
+                        let data = pipewireao_gui::profiling::Profile {
+                            mode,
+                            notice,
+                            ..Default::default()
+                        };
+                        return Ok(vec![wire::message(
+                            Kind::Profile,
+                            0,
+                            generation,
+                            Value::Bytes(serde_json::to_vec(&data).map_err(|e| e.to_string())?),
+                        )?]);
+                    }
+                }
+            }
+            return Ok(Vec::new());
+        }
         let reply = if request.header.kind == Kind::Engineering && self.full && !self.sample_path {
             let typed = engineering::decode_request(request.payload)?;
             let local = typed.request_id();
@@ -362,6 +413,7 @@ mod tests {
         );
         let generation = 11;
         let mut observation = Observation {
+            profiling: None,
             registry_changes: session.registry_changes().unwrap(),
             session,
             subscription: None,
@@ -370,6 +422,60 @@ mod tests {
             sample_path: true,
             full: true,
         };
+
+        let timing = |generation, enabled| {
+            wire::message(
+                Kind::Profile,
+                3,
+                generation,
+                Value::Struct(vec![Value::Bool(enabled)]),
+            )
+            .unwrap()
+        };
+        let start = timing(generation, true);
+        assert!(observation.request(&start).is_err());
+        observation.sample_path = false;
+        observation.full = false;
+        assert!(observation.request(&start).is_err());
+        observation.full = true;
+        assert!(observation.request(&timing(generation + 1, true)).is_err());
+        let reply = observation.request(&start).unwrap();
+        let message = bridge_protocol::decode(&reply[0], wire::MAX_REQUEST).unwrap();
+        assert_eq!(message.header.kind, Kind::Profile);
+        let select = |mode| {
+            wire::message(
+                Kind::Profile,
+                3,
+                generation,
+                Value::Struct(vec![Value::Int(mode)]),
+            )
+            .unwrap()
+        };
+        assert!(observation.request(&select(5)).is_err());
+        use pipewireao_gui::profiling::{Profile, ProfileMode};
+        for mode in [
+            ProfileMode::Latency,
+            ProfileMode::Cycles,
+            ProfileMode::Trace,
+            ProfileMode::Frames,
+        ] {
+            let reply = observation.request(&select(mode as i32)).unwrap();
+            let message = bridge_protocol::decode(&reply[0], wire::MAX_REQUEST).unwrap();
+            let pipewireao_gui::bridge_pod::Value::Bytes(bytes) =
+                pipewireao_gui::bridge_pod::decode(message.payload).unwrap()
+            else {
+                panic!("missing profile response");
+            };
+            assert_eq!(Profile::decode(&bytes).unwrap().mode, mode);
+        }
+        assert!(observation.request(&select(0)).unwrap().is_empty());
+        assert!(
+            observation
+                .request(&timing(generation, false))
+                .unwrap()
+                .is_empty()
+        );
+        observation.sample_path = true;
 
         for (epoch, expected) in [
             (generation, "Unexpected sample acknowledgement"),

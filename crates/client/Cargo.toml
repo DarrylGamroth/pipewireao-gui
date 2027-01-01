@@ -7,11 +7,12 @@ license = "MIT"
 publish = false
 
 [dependencies]
+hdrhistogram = { version = "7.6", default-features = false, features = ["serialization"] }
 filtergraph-algorithms = { git = "https://github.com/DarrylGamroth/filtergraph-rs.git", rev = "d385566ab8c152c582fcb0368d34481d5065dc33", default-features = false }
 fitsio-pure = "=0.22.0"
 # egui 0.37 separates the symbol fallback from the base text fonts.
 egui = { version = "=0.38.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"
 elk-layout = "=0.11.0"

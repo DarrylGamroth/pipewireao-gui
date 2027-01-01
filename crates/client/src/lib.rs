@@ -40,6 +40,7 @@ pub mod graph_panel;
 pub mod operator_view;
 pub(crate) mod panel;
 pub mod panel_actions;
+pub mod profiling;
 mod property_display;
 pub mod property_editor;
 #[doc(hidden)]

@@ -12,6 +12,7 @@ pub enum SourceCommand {
 
 #[derive(Clone, Debug)]
 pub enum ClientIntent {
+    Profile(Option<crate::profiling::ProfileMode>),
     RequestSelectedObservation {
         observation: ObservationId,
         source: NodeIdentity,
@@ -47,6 +48,7 @@ pub enum ClientIntent {
 
 #[derive(Clone, Debug)]
 pub enum AdapterRequest {
+    Profile(Option<crate::profiling::ProfileMode>),
     RequestSelectedObservation {
         observation: ObservationId,
         source: NodeIdentity,
@@ -84,7 +86,8 @@ pub enum AdapterRequest {
 impl AdapterRequest {
     pub fn request_id(&self) -> Option<LocalRequestId> {
         match self {
-            Self::RequestSelectedObservation { .. }
+            Self::Profile(_)
+            | Self::RequestSelectedObservation { .. }
             | Self::RequestObservation { .. }
             | Self::RequestPortObservation { .. }
             | Self::StopObservation { .. } => None,
@@ -97,6 +100,10 @@ impl AdapterRequest {
 
 #[derive(Clone, Debug)]
 pub enum AdapterEvent {
+    Profile {
+        generation: ConnectionGeneration,
+        data: std::sync::Arc<crate::profiling::Profile>,
+    },
     Graph {
         generation: ConnectionGeneration,
         revision: u64,

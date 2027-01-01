@@ -110,6 +110,7 @@ impl PipeWireAoApp {
                     .map(|group| (view.id().to_owned(), group.to_owned()))
             })
             .collect();
+        self.graph_panel.set_colormaps(document.colormaps());
         self.views = ViewPanel::from_document(&document);
         self.fits_inspection
             .set_colormaps(document.colormaps().clone());

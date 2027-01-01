@@ -150,7 +150,7 @@ pub(crate) fn queue_spectrum(context: &egui::Context, text: String) {
     queue_text(context, SPECTRUM_FILENAME, text);
 }
 
-fn queue_text(context: &egui::Context, filename: &'static str, text: String) {
+pub(crate) fn queue_text(context: &egui::Context, filename: &'static str, text: String) {
     context.data_mut(|data| {
         if !data.get_temp::<bool>(key().with("busy")).unwrap_or(false) {
             data.insert_temp(key().with(filename), text);
@@ -165,13 +165,19 @@ pub fn take_event_log(context: &egui::Context) -> Option<String> {
 }
 
 pub fn take_text(context: &egui::Context) -> Option<(&'static str, String)> {
-    [EVENT_LOG_FILENAME, SPECTRUM_FILENAME, HISTORY_FILENAME]
-        .into_iter()
-        .find_map(|filename| {
-            context
-                .data_mut(|data| data.remove_temp(key().with(filename)))
-                .map(|text| (filename, text))
-        })
+    [
+        EVENT_LOG_FILENAME,
+        SPECTRUM_FILENAME,
+        HISTORY_FILENAME,
+        crate::profiling::ProfileExport::Frame.filename(),
+        crate::profiling::ProfileExport::Intervals.filename(),
+    ]
+    .into_iter()
+    .find_map(|filename| {
+        context
+            .data_mut(|data| data.remove_temp(key().with(filename)))
+            .map(|text| (filename, text))
+    })
 }
 
 pub fn finish(context: &egui::Context, status: String) {

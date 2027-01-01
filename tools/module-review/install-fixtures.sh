@@ -7,7 +7,7 @@ mkdir "$destination"
 sdk="$destination/sdk"
 # Reuse the verified SDK, including its matching queue module. FITS is
 # installed into the private copy, never into the developer's installation.
-pkg-config --exact-version=5.0.1 libpipewire-ao-5.0
+pkg-config --exact-version=5.0.2 libpipewire-ao-5.0
 prefix=$(realpath "$(pkg-config --variable=prefix libpipewire-ao-5.0)")
 test -f "$prefix/lib/pipewire-ao-5.0/libpipewire-module-queue.so"
 mkdir -p "$sdk"/{bin,include,lib/pkgconfig,share}

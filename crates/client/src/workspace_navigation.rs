@@ -179,8 +179,19 @@ const BUILT_IN_PANELS: [BuiltInPanel; 6] = [
     },
 ];
 
+fn built_ins() -> impl Iterator<Item = BuiltInPanel> {
+    BUILT_IN_PANELS
+        .into_iter()
+        .chain(crate::profiling::ProfileView::ALL.map(|view| BuiltInPanel {
+            id: PanelTab::Profiling(view),
+            group: "profiling",
+            label: view.title(),
+            details: view.description(),
+        }))
+}
+
 pub(crate) fn built_in_tabs() -> impl Iterator<Item = PanelTab> {
-    BUILT_IN_PANELS.into_iter().map(|panel| panel.id)
+    built_ins().map(|panel| panel.id)
 }
 
 /// Assemble authored groups and category fallbacks for panels supported by a host.
@@ -369,8 +380,7 @@ Preview {}: {} / {}",
         status: impl Fn(&PanelTab) -> &'static str,
     ) -> Vec<Group<PanelTab>> {
         let group = |id: &str, title: &str| {
-            let panels = BUILT_IN_PANELS
-                .into_iter()
+            let panels = built_ins()
                 .filter(|panel| panel.group == id)
                 .map(|panel| Panel {
                     title: panel.id.title(&[]),
@@ -394,6 +404,7 @@ Preview {}: {} / {}",
         if local_files {
             groups.push(group("local-files", "Local files"));
         }
+        groups.push(group("profiling", "Profiling"));
         groups
     }
 }

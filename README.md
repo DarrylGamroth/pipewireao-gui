@@ -38,6 +38,51 @@ For the browser, [build the WASM app and start the bridge](browser/README.md).
 Open the URL printed by the bridge. Choose **Connect…** and enter the bridge
 token if required. Use **Connection…** to switch sessions after connecting.
 
+## Profile the graph
+
+Open **Workspace → Profiling** in the desktop, browser or terminal client.
+Choose **Latency heatmap**, **Latency percentiles**, **Distributions**,
+**Node timing**, **Waterfall** or **CPU/GPU timeline**. Arrange the
+panels side by side and save the layout. Choose **Settings → Workspace
+profiling → Collection** (**s** in the terminal) to start, change or stop
+collection. All panels share the subscription and can freeze independently.
+Use **Settings → Display** for each panel's window, bins or trace source.
+
+**PipeWire graph** stays on wiring and properties. In **Waterfall**,
+set **Collection** to **Detailed tracing** to follow live frames. Click a populated
+heatmap cell to pin a retained frame. **Resume** returns to live updates.
+Drag the ruler to see stages, overlaps and gaps below the waterfall.
+Choose **Settings → Display → Range view → Summary** to hide the table.
+In the terminal, **D** toggles the table.
+In **Latency percentiles**, choose a trace and WFS curves in **Settings → Display**.
+Frame tracing includes the controller's signal-to-start delay. To add
+graph-wide driver and follower timings, choose **Tracing + cycles** in
+the Collection dropdown.
+**Freeze** holds the display while collection continues. Choose
+**Settings → Workspace profiling → Collection → Latency only** to release cycle and trace collection.
+
+From Graph or a profiling panel in the TUI, press **O** for the heatmap,
+**T** for Waterfall, **C** for node timing, **H** for distributions, **Y** for
+percentiles or **U** for CPU/GPU. **g** returns to wiring. Use **s** for settings,
+**W** for the statistics window, **F** to freeze and **L** for latency only.
+In Waterfall use `[` and `]` to change
+the observation type, arrows to navigate and **/** to find a span. Both native clients accept
+`--pipewire-remote SOCKET --profile` for direct read-only observation.
+Choose **Collection → Off** or press **P** in an active terminal panel to stop. The selected core must load
+`libpipewire-module-profiler`. Use a matching bridge with the full events
+protocol for the browser.
+
+The timeline separates wake delay from elapsed work. Optional local stage
+traces show host dispatches inside a filtergraph-rs or Julia controller.
+Set `PIPEWIREAO_TRACE_GPU=1` on the controller
+to expand synchronous stages and inspect CUDA replay durations.
+See [Live timing](docs/live-timing.md) for setup, units and limitations.
+
+The released PipeWireAO SDK 5.0.2 supports **Tracing + cycles** for
+graph timing. Separate collection modes require a core that advertises
+them. The latency heatmap also needs a WFS producer that reports command
+receipt histograms. Graph cycles alone cannot supply those measurements.
+
 ## Inspect satellite spots
 
 To compare measured spots with a live image, use [Detector layers](docs/gui-guide.md#focal-plane-detector-layers)
@@ -94,9 +139,9 @@ picker. The native connection still verifies the selected session's identity.
 
 ## Build and test
 
-CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.1 built from the
-[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/d22dd53cd4545bc52578e0176feffaafcea3e400).
-Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.1%2B0)
+CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.2 built from the
+[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/5d49a9d692af7dbbc5bd06d5f3f8919081cd6953).
+Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.2%2B0)
 or build that core revision locally. The native Rust bindings are pinned to
 the matching public API. On Debian or Ubuntu, install
 `clang`, `libclang-dev`, `libgtk-3-dev`, `libcfitsio-dev`, and `pkg-config`.

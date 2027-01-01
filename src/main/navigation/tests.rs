@@ -796,3 +796,22 @@ fn rtc_navigation_exposes_transaction_and_ignores_retired_controls_actions() {
     );
     assert!(!app.panel_visible(&PanelTab::RtcGraphControls));
 }
+
+#[test]
+fn profiling_is_searchable_without_opening_the_graph() {
+    use pipewireao_gui::profiling::ProfileView;
+    let app = app();
+    let groups = app.navigation_groups();
+    let group = groups.iter().find(|g| g.title == "Profiling").unwrap();
+    assert_eq!(group.panels.len(), ProfileView::ALL.len());
+    for view in ProfileView::ALL {
+        let entry = panel_row(&groups, &PanelTab::Profiling(view)).unwrap();
+        assert!(!entry.visible);
+        assert!(entry.matches(view.title(), "Profiling"));
+    }
+    assert!(
+        panel_row(&groups, &PanelTab::Profiling(ProfileView::Controller))
+            .unwrap()
+            .matches("cuda", "")
+    );
+}

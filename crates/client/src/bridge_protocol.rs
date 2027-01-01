@@ -27,6 +27,7 @@ pub enum Kind {
     UpdateRate = 10,
     /// Optional raw telemetry preceding a credited live sample.
     History = 11,
+    Profile = 12,
 }
 
 impl TryFrom<u16> for Kind {
@@ -45,6 +46,7 @@ impl TryFrom<u16> for Kind {
             9 => Ok(Self::Engineering),
             10 => Ok(Self::UpdateRate),
             11 => Ok(Self::History),
+            12 => Ok(Self::Profile),
             _ => Err("unknown bridge message kind".into()),
         }
     }

@@ -689,6 +689,19 @@ impl BrowserAdapter {
             if header.kind == Kind::Hello {
                 continue;
             }
+            if header.kind == Kind::Profile {
+                let Value::Bytes(bytes) = bridge_pod::decode(message.payload)? else {
+                    return Err("Invalid profile payload".into());
+                };
+                let data = crate::profiling::Profile::decode(&bytes)?;
+                self.pending
+                    .retain(|event| !matches!(event, AdapterEvent::Profile { .. }));
+                self.pending.push(AdapterEvent::Profile {
+                    generation: self.generation,
+                    data: data.into(),
+                });
+                continue;
+            }
             if header.kind == Kind::Engineering {
                 if self.engineering.receive(
                     self.generation,
@@ -1496,6 +1509,17 @@ impl ClientAdapter for BrowserAdapter {
     }
     fn submit(&mut self, request: AdapterRequest) -> Result<(), String> {
         match request {
+            AdapterRequest::Profile(mode) => {
+                if !self.full_profile {
+                    return Err("Profiling requires the full observation profile".into());
+                }
+                self.events.as_mut().ok_or("Bridge disconnected")?.send(
+                    Kind::Profile,
+                    Value::Struct(vec![Value::Int(mode.map_or(0, |m| m as i32))]),
+                    None,
+                )?;
+                Ok(())
+            }
             AdapterRequest::RequestObservation {
                 observation,
                 kind,

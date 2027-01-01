@@ -3,6 +3,7 @@ mod transaction;
 use std::borrow::Cow;
 
 use pipewireao_gui::{
+    profiling::ProfileView,
     rtc::{LoopIntent, RtcResult, SessionControl},
     workspace::{PanelTab, arrange::Template},
 };
@@ -177,7 +178,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) -> MouseTargets {
         _ => String::new(),
     };
     let mut status = vec![
-        Line::raw(format!("RTC {session} · {state}{counts}")),
+        Line::raw(match app.standalone_remote() {
+            Some(remote) => format!("Observing {remote} · read only"),
+            None => format!("RTC {session} · {state}{counts}"),
+        }),
         Line::raw(format!(
             "PipeWire {:?} · {} nodes · {} ports",
             graph.connection_status,
@@ -299,6 +303,7 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
                 }
             }
             Page::Measurements => app.measurements.draw_settings(frame, sidebar),
+            Page::Profiling(_) => app.draw_profile_settings(frame, sidebar),
             Page::Wfs => app.wfs.draw_settings(frame, sidebar),
             _ => unreachable!("data panel Settings"),
         };
@@ -381,6 +386,29 @@ fn draw_tiles(frame: &mut Frame<'_>, area: Rect, app: &mut App, mouse: &mut Mous
                 mouse,
                 style.block(PanelTab::RtcTransaction.title(&[])),
             ),
+            Panel::Profiling(view) => {
+                let block = style.block(view.title());
+                let area = block.inner(cell);
+                frame.render_widget(block, cell);
+                let graph = app.graph.snapshot();
+                if graph
+                    .profile
+                    .as_ref()
+                    .is_some_and(|p| view.available(p.mode))
+                {
+                    let (inspection, waterfall, graph) = app.profile_for(view);
+                    waterfall.show(frame, area, graph, inspection, mouse);
+                } else {
+                    frame.render_widget(
+                        Paragraph::new(vec![
+                            Line::raw(format!("[P] {}", view.start_label())).cyan(),
+                            Line::raw(view.description()),
+                        ])
+                        .wrap(ratatui::widgets::Wrap { trim: true }),
+                        area,
+                    );
+                }
+            }
             Panel::Graph => draw_graph(
                 frame,
                 cell,
@@ -614,6 +642,81 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
             ("t", "Measurements"),
             ("q", "Quit"),
         ],
+        (_, Page::Profiling(view))
+            if !app
+                .graph
+                .snapshot()
+                .profile
+                .as_ref()
+                .is_some_and(|p| view.available(p.mode)) =>
+        {
+            &[("P", "Start profiling"), ("q", "Quit")]
+        }
+        (_, Page::Profiling(view)) => match view {
+            ProfileView::Overview
+                if app
+                    .profile_panels
+                    .get(&view)
+                    .is_some_and(|(i, _)| i.selection.is_some()) =>
+            {
+                &[
+                    ("[]", "Browse frames"),
+                    ("Esc", "Clear frame"),
+                    ("F", "Resume"),
+                    ("↑↓", "Span"),
+                    ("←→", "Fold"),
+                    ("R", "Range"),
+                    ("D", "Breakdown"),
+                ]
+            }
+            ProfileView::Overview => &[
+                ("F", "Freeze"),
+                ("B", "Bin width"),
+                ("R", "Range"),
+                ("W", "Window"),
+                ("N", "Source"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+            ProfileView::Percentiles => &[
+                ("F", "Freeze"),
+                ("N", "Source"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+            ProfileView::Histogram => &[
+                ("F", "Freeze"),
+                ("A", "Async"),
+                ("W", "Window"),
+                ("/", "Find"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+            ProfileView::Scheduling => &[
+                ("F", "Freeze"),
+                ("A", "Async"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+            ProfileView::Trace => &[
+                ("F", "Freeze"),
+                ("[]", "Trace type"),
+                ("J", "Later stages"),
+                ("Z", "Zoom selection"),
+                ("N", "Source"),
+                ("/", "Find"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+            ProfileView::Controller => &[
+                ("F", "Freeze"),
+                ("N", "Source"),
+                ("/", "Find"),
+                ("Z", "Zoom selection"),
+                ("L", "Latency only"),
+                ("P", "Stop profiling"),
+            ],
+        },
         (_, Page::Graph) => &[
             ("Enter", "Expand/collapse"),
             ("p", "Properties/wiring"),
@@ -675,6 +778,16 @@ fn shortcuts(app: &App) -> Vec<(&'static str, &'static str)> {
     add.into_iter()
         .chain(zoom.map(|_| ("=/-", "Zoom")))
         .chain(zoom.map(|_| ("0", "Fit")))
+        .chain(
+            panel_controls
+                .filter(|_| matches!(app.page, Page::Profiling(_)) && app.has_panel_settings())
+                .map(|_| ("s", "Settings")),
+        )
+        .chain(
+            panel_controls
+                .filter(|_| matches!(app.page, Page::Profiling(view) if view != ProfileView::Trace))
+                .map(|_| ("T", "Waterfall")),
+        )
         .chain(hints.iter().copied())
         .chain(maximize)
         .chain(pages)
@@ -718,6 +831,54 @@ fn draw_shortcut_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             ("F8", "Satellite spots"),
             ("h", "Show or hide Workspace"),
         ]);
+    }
+    if !typing && settings_input.is_none() && !arranging.editing() {
+        match app.page {
+            Page::Profiling(view) => {
+                commands.push(("", view.description()));
+                match view {
+                    ProfileView::Overview => commands.extend([
+                        ("Arrows", "Select a latency cell"),
+                        ("R / Esc", "Start or end a range / clear"),
+                        ("V", "Switch between compared measurements"),
+                        ("Enter", "Show a traced frame below the heatmaps"),
+                        ("[ / ]", "Browse frames in the selected cell"),
+                        ("Esc / F", "Clear the frame / resume live timing"),
+                    ]),
+                    ProfileView::Percentiles => {
+                        commands.push(("s", "Set each trace, window and color"))
+                    }
+                    ProfileView::Trace | ProfileView::Controller => commands.extend([
+                        ("← / →", "Fold or expand a branch"),
+                        (", / .", "Move crosshair earlier or later"),
+                        ("R", "Start or end a range. Drag also works"),
+                        ("D", "Toggle the table below the waterfall"),
+                        ("PgUp / PgDn", "Scroll the range breakdown"),
+                        ("Enter / Esc", "Zoom to range or clear it"),
+                        ("Backspace / 0", "Parent zoom or full trace"),
+                        if view == ProfileView::Trace {
+                            ("[ / ]", "Browse pinned frames")
+                        } else {
+                            ("", "GPU offsets are relative to each replay start.")
+                        },
+                        ("F", "Freeze or resume live frames"),
+                    ]),
+                    ProfileView::Scheduling => commands.push((
+                        "",
+                        "Wait spans signal to start. Work spans start to finish.",
+                    )),
+                    ProfileView::Histogram => commands.push((
+                        "",
+                        "Height shows sample share. The time scale is logarithmic.",
+                    )),
+                }
+            }
+            Page::Graph => commands.push((
+                "",
+                "Expand a controller to inspect its stages. Use p for node properties.",
+            )),
+            _ => {}
+        }
     }
     commands.push(("", "Current controls"));
     let items = commands
@@ -1326,14 +1487,14 @@ fn draw_loops(
 fn draw_graph(
     frame: &mut Frame<'_>,
     area: Rect,
-    app: &App,
+    app: &mut App,
     mouse: &mut MouseTargets,
     block: Block<'_>,
 ) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let area = inner;
     let graph = app.graph.snapshot();
+    let area = inner;
     let area = if let Some((title, rows)) = app.expanded_graph() {
         let [top, detail] =
             Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(area);

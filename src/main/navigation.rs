@@ -385,7 +385,9 @@ impl PipeWireAoApp {
             PanelTab::EventLog => "Recent GUI events",
             PanelTab::RequestHistory => "Local RTC requests and outcomes",
             PanelTab::FitsInspection => "Local file",
-            PanelTab::Graph if self.panel_preview => "unavailable in preview",
+            PanelTab::Profiling(_) | PanelTab::Graph if self.panel_preview => {
+                "unavailable in preview"
+            }
             PanelTab::Graph
                 if self.client_model.snapshot().connection_status
                     == ConnectionStatus::Connecting =>
@@ -398,6 +400,15 @@ impl PipeWireAoApp {
             {
                 "read-only PipeWire topology"
             }
+            PanelTab::Profiling(view) => match &self.client_model.snapshot().profile {
+                Some(p) if view.available(p.mode) => "Profiling enabled",
+                _ if self.client_model.snapshot().connection_status
+                    == ConnectionStatus::Connected =>
+                {
+                    "Choose collection in Settings"
+                }
+                _ => "PipeWire disconnected",
+            },
             PanelTab::Graph => "PipeWire disconnected",
             PanelTab::RtcSession | PanelTab::RtcTransaction if self.panel_preview => {
                 "RTC controls unavailable in preview"

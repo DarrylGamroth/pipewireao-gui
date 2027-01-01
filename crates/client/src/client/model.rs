@@ -130,6 +130,45 @@ impl ClientModel {
 
     pub fn reduce_event(&mut self, event: AdapterEvent) -> Vec<AdapterRequest> {
         let requests = match event {
+            AdapterEvent::Profile {
+                generation,
+                mut data,
+            } => {
+                if self.snapshot.connection_generation == Some(generation)
+                    && self
+                        .snapshot
+                        .profile
+                        .as_ref()
+                        .is_some_and(|p| p.mode == data.mode)
+                {
+                    for row in &mut std::sync::Arc::make_mut(&mut data).rows {
+                        if matches!(
+                            row.role,
+                            crate::profiling::Role::Driver
+                                | crate::profiling::Role::Follower
+                                | crate::profiling::Role::Async
+                        ) && let Some(id) = row.node_id
+                            && let Some(node) = self
+                                .snapshot
+                                .nodes
+                                .iter()
+                                .find(|node| node.object_id() == u64::from(id))
+                            && let Some(label) = node.info_properties.get("node.description")
+                            && !label.trim().is_empty()
+                            && !label.chars().any(char::is_control)
+                        {
+                            row.display_name = Some(label.clone());
+                        }
+                    }
+                    std::sync::Arc::make_mut(&mut self.snapshot.monitor)
+                        .update(&data, &self.snapshot.nodes);
+                    self.snapshot.latency_windows =
+                        crate::profiling::LatencyWindows::from_profile(&data);
+                    self.snapshot.profile = Some(data);
+                    self.bump_revision();
+                }
+                Vec::new()
+            }
             AdapterEvent::Graph {
                 generation,
                 revision,
@@ -220,6 +259,23 @@ impl ClientModel {
 
     pub fn reduce_intent(&mut self, intent: ClientIntent) -> Vec<AdapterRequest> {
         let requests = match intent {
+            ClientIntent::Profile(mode) => {
+                self.snapshot.latency_windows = Default::default();
+                if mode.is_none() {
+                    self.snapshot.monitor = Default::default();
+                } else {
+                    std::sync::Arc::make_mut(&mut self.snapshot.monitor).reset_detail();
+                }
+                self.snapshot.profile = mode.map(|mode| {
+                    crate::profiling::Profile {
+                        mode,
+                        ..Default::default()
+                    }
+                    .into()
+                });
+                self.bump_revision();
+                vec![AdapterRequest::Profile(mode)]
+            }
             ClientIntent::RequestSelectedObservation {
                 observation,
                 source,
@@ -305,6 +361,14 @@ impl ClientModel {
     ) -> Vec<AdapterRequest> {
         let reason = reason.into();
         match request {
+            AdapterRequest::Profile(_) => {
+                self.snapshot.monitor = Default::default();
+                self.snapshot.profile = None;
+                self.snapshot.latency_windows = Default::default();
+                self.snapshot.diagnostic = Some(reason);
+                self.bump_revision();
+                return Vec::new();
+            }
             AdapterRequest::RequestSelectedObservation { observation, .. }
             | AdapterRequest::RequestPortObservation { observation, .. } => {
                 if let Some(desired) = self
@@ -1137,6 +1201,9 @@ impl ClientModel {
     }
 
     fn invalidate_connection(&mut self, reason: &str) {
+        self.snapshot.monitor = Default::default();
+        self.snapshot.profile = None;
+        self.snapshot.latency_windows = Default::default();
         let sources = self.snapshot.controls.keys().copied().collect::<Vec<_>>();
         let nodes = self.snapshot.nodes.clone();
         for source in sources {

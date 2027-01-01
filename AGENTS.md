@@ -42,6 +42,15 @@ not load all architecture, operations, and roadmap material for ordinary GUI wor
 ## Change discipline
 
 - Inspect the complete worktree before editing. Treat existing changes as user-owned. Keep changes within requested scope and preserve unrelated work.
+- Always create or reuse a task branch before editing, in this checkout or a
+  dedicated worktree. Keep implementation work off the default branch.
+- Commit each coherent change as you work. Make a checkpoint commit before
+  switching tasks or pausing unfinished work. Record any pending checks in
+  the checkpoint message. Review the staged diff and paths before each
+  commit and include only the task's changes. Never commit a Julia Manifest.toml.
+- Before handoff, check `git status --short --untracked-files=all` and commit
+  any remaining task changes, including new source files. Report the branch,
+  commit IDs and any changes you could not commit. Preserve unrelated edits.
 - Keep scripts in `scripts/` as local development fixtures, not an RTC runner or lifecycle authority. Keep RTC validation evidence distinct from GUI tests.
 - Preserve public owner contracts; do not copy or reinterpret low-level PipeWireAO, scientific Algorithm, device-plugin, or RTC contracts locally.
 - Keep deferred RTC capabilities deferred. The GUI-owned bridge observation and
