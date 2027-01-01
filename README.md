@@ -78,10 +78,11 @@ Set `PIPEWIREAO_TRACE_GPU=1` on the controller
 to expand synchronous stages and inspect CUDA replay durations.
 See [Live timing](docs/live-timing.md) for setup, units and limitations.
 
-The released PipeWireAO SDK 5.0.2 supports **Tracing + cycles** for
-graph timing. Separate collection modes require a core that advertises
-them. The latency heatmap also needs a WFS producer that reports command
-receipt histograms. Graph cycles alone cannot supply those measurements.
+PipeWireAO SDK 5.0.3 supports all four profiler modes. The packaged SDK
+includes HdrHistogram_c for ndarray controller statistics. Set
+`PIPEWIREAO_PROFILE_STAGES=1` in the controller process to collect them.
+The WFS latency heatmap also needs a producer that reports command receipt
+histograms, such as AdaptiveOpticsSimPipeWireHIL 0.6.8.
 
 ## Inspect satellite spots
 
@@ -139,9 +140,9 @@ picker. The native connection still verifies the selected session's identity.
 
 ## Build and test
 
-CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.2 built from the
-[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/5d49a9d692af7dbbc5bd06d5f3f8919081cd6953).
-Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.2%2B0)
+CI uses Rust 1.100.0 and PipeWireAO SDK 5.0.3 built from the
+[public core source](https://github.com/DarrylGamroth/PipeWireAO/commit/b7e9f5c6d214f90b5adac0e939b156e23778c3b2).
+Use the [same SDK release](https://github.com/DarrylGamroth/PipeWireAO_jll.jl/releases/tag/PipeWireAO-v5.0.3%2B0)
 or build that core revision locally. The native Rust bindings are pinned to
 the matching public API. On Debian or Ubuntu, install
 `clang`, `libclang-dev`, `libgtk-3-dev`, `libcfitsio-dev`, and `pkg-config`.

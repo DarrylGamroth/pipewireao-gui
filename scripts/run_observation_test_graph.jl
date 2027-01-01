@@ -253,8 +253,8 @@ function create_observation_graph(
         ndarray_queue_input_id = wait_for_named_node(connection, NDARRAY_QUEUE_INPUT_NODE)
         video_node_id = wait_for_named_node(connection, VIDEO_NODE)
         ndarray_node_id = wait_for_named_node(connection, NDARRAY_NODE)
-        video_link = create_link(connection, video_source_id, video_queue_input_id)
-        ndarray_link = create_link(connection, ndarray_source_id, ndarray_queue_input_id)
+        video_link = create_fixture_link(connection, video_source_id, video_queue_input_id)
+        ndarray_link = create_fixture_link(connection, ndarray_source_id, ndarray_queue_input_id)
         return (;
             video_source,
             ndarray_source,

@@ -284,9 +284,9 @@ function main(arguments=ARGS)
         queue_input_id = wait_for_named_node(connection, QUEUE_INPUT_NODE)
         queue_output_id = wait_for_named_node(connection, QUEUE_OUTPUT_NODE)
 
-        push!(links, create_link(connection, calibration_id, assembly_id))
-        push!(links, create_link(connection, assembly_id, queue_input_id))
-        push!(links, create_link(connection, source_id, calibration_id))
+        push!(links, create_fixture_link(connection, calibration_id, assembly_id))
+        push!(links, create_fixture_link(connection, assembly_id, queue_input_id))
+        push!(links, create_fixture_link(connection, source_id, calibration_id))
 
         println(
             "Ready: $(options.source) -> $CALIBRATION_NODE -> $ASSEMBLY_NODE -> " *
