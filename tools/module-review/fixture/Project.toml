@@ -4,7 +4,7 @@ PipeWireAORTC = "a3e2c7da-f73f-4284-8482-36ac422b34e6"
 PipeWireAO_jll = "cde84cf6-9a21-5ce0-b5e3-1526e778c30b"
 
 [compat]
-PipeWireAO = "=0.10.0"
+PipeWireAO = "=0.10.2"
 PipeWireAORTC = "=0.10.5"
-PipeWireAO_jll = "=5.0.2"
+PipeWireAO_jll = "=5.0.3"
 julia = "1.13"

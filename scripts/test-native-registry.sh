@@ -60,12 +60,17 @@ if [[ ! -S "$PIPEWIREAO_REMOTE" ]]; then
     exit 1
 fi
 
-# Check the daemon independently of the GUI. SDK 5.0.2 has only the
-# combined stream. Newer profiler modules advertise selectable modes.
+# Check the daemon independently of the GUI. Keep the legacy combined
+# stream fallback for local runs with older SDKs.
 profiler_modes=$(pwao-dump -r "$PIPEWIREAO_REMOTE" | python3 -c '
-import json, sys
+import json, os, sys
 profiler, = (obj for obj in json.load(sys.stdin) if obj["type"] == "PipeWire:Interface:Profiler")
-print(profiler["props"].get("profiler.modes", "trace"))
+modes = profiler["props"].get("profiler.modes", "trace")
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    missing = {"latency", "cycles", "frames", "trace"} - set(modes.split(","))
+    if missing:
+        sys.exit(f"SDK profiler is missing modes {sorted(missing)}, advertised {modes!r}")
+print(modes)
 ')
 export PIPEWIREAO_GUI_TEST_PROFILER_MODES="$profiler_modes"
 
