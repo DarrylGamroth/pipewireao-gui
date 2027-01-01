@@ -764,6 +764,16 @@ mod tests {
         assert!(p.rows.is_empty() && p.records.is_empty());
         assert_eq!(p.histograms[0].elapsed.n, 5000);
         assert!(p.histogram_lines().iter().any(|s| s.contains("Slopes")));
+
+        let mut labeled = words;
+        labeled[26] = u64::from_ne_bytes(*b"slopes\0s");
+        labeled[27] = u64::from_ne_bytes(*b"lope-f32");
+        batch(&mut data, 7, 99, &packet(&labeled)).unwrap();
+        let p = super::super::Profile::decode(&data.snapshot().encode().unwrap()).unwrap();
+        let nodes = &p.histograms[0].nodes;
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "slopes");
+        assert_eq!(nodes[0].algorithm, "slope-f32");
         for (index, bad) in [(1, 0), (2, 4), (3, 68), (4, 1), (6, 130), (10, 0), (26, 0)] {
             let mut invalid = words;
             invalid[index] = bad;
@@ -943,6 +953,43 @@ mod tests {
     }
 
     #[test]
+    fn detailed_wfs_records_retire_pending_frames_when_generation_changes() {
+        let mut data = Collector {
+            detailed: true,
+            ..Default::default()
+        };
+        let events = [
+            [1, 8, 100, 120, 140],
+            [2, 1, 200, 220, 250],
+            [2, 2, 300, 330, 0],
+            [1, 9, 400, 410, 420],
+        ];
+        batch(&mut data, 7, 56, &packet(1, b"wfs", &[], 0, &events)).unwrap();
+        let view = data.snapshot();
+        assert_eq!(view.omitted, 1);
+        assert_eq!(view.records.len(), 1);
+        let (index, record) = &view.records[0];
+        let summary = view.rows[*index].frame.as_ref().unwrap();
+        assert_eq!(
+            (summary.generation, summary.received, summary.missing),
+            (2, 1, 1)
+        );
+        let super::super::TraceRecord::Frame(2, frame) = record else {
+            panic!("expected a frame from the current generation");
+        };
+        assert_eq!(
+            (
+                frame.sequence,
+                frame.acquired,
+                frame.published,
+                frame.received
+            ),
+            (1, 200, 220, 250)
+        );
+        assert!(data.snapshot().records.is_empty());
+    }
+
+    #[test]
     fn wfs_frames_preserve_identity_and_exclude_incomplete_observations() {
         let mut collector = Collector::default();
         let events = [
@@ -1077,6 +1124,37 @@ mod tests {
         assert_eq!(p.launch, [1, 9]);
         assert_eq!(p.readback, [75, 80]);
         assert_eq!(view.omitted, 0);
+    }
+
+    #[test]
+    fn gpu_spans_restart_their_distribution_when_the_fused_range_changes() {
+        let mut data = Collector::default();
+        let events = [
+            [8, 1, 100, 200, (80 << 8) | 7],
+            [8, 1, 10, 70, 0x208],
+            [9, 1, 300, 400, (50 << 8) | 7],
+            [9, 1, 10, 30, 0x108],
+        ];
+        let replay = |start, events: &[[u64; 5]]| {
+            packet(2, b"controller", &[b"pixels", b"slopes"], start, events)
+        };
+        batch(&mut data, 7, 56, &replay(0, &events)).unwrap();
+        let row = data.snapshot().rows.pop().unwrap();
+        let gpu = row.gpu.as_ref().unwrap();
+        assert_eq!(gpu.elapsed.n, 2);
+        let span = &gpu.algorithms[0];
+        assert_eq!(span.name(&row), "pixels");
+        assert_eq!((span.elapsed.n, span.elapsed.max), (1, 20));
+
+        // The producer cursor continues across an invocation counter reset.
+        let restarted = [[1, 1, 500, 550, (30 << 8) | 7], [1, 1, 2, 8, 0x108]];
+        batch(&mut data, 7, 56, &replay(4, &restarted)).unwrap();
+        let row = data.snapshot().rows.pop().unwrap();
+        let gpu = row.gpu.unwrap();
+        assert_eq!((row.elapsed.n, row.elapsed.max), (1, 50));
+        assert_eq!((gpu.elapsed.n, gpu.elapsed.max), (1, 30));
+        assert_eq!(gpu.algorithms[0].elapsed.n, 1);
+        assert_eq!(gpu.algorithms[0].elapsed.max, 6);
     }
 
     #[test]
