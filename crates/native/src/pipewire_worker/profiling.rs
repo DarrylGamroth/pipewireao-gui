@@ -930,25 +930,54 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        let mut latency = worker.subscribe_profile_mode(ProfileMode::Latency).unwrap();
-        let mut frames = worker.subscribe_profile_mode(ProfileMode::Frames).unwrap();
-        for mode in [ProfileMode::Trace, ProfileMode::Cycles] {
+        let modes = std::env::var("PIPEWIREAO_GUI_TEST_PROFILER_MODES").unwrap();
+        let supported = |mode: ProfileMode| modes.split(',').any(|m| m == mode.property());
+        // An unadvertised mode must fail explicitly, without enabling cycle hooks.
+        for mode in ProfileMode::ALL.into_iter().filter(|&m| !supported(m)) {
+            let mut sub = worker.subscribe_profile_mode(mode).unwrap();
+            let start = Instant::now();
+            loop {
+                if let Some(p) = sub.poll() {
+                    assert_eq!(p.mode, mode);
+                    assert!(p.rows.is_empty());
+                    if !p.notice.is_empty() {
+                        assert!(p.notice.contains("choose Tracing + cycles"), "{p:?}");
+                        break;
+                    }
+                }
+                assert!(start.elapsed() < Duration::from_secs(4), "{mode:?}");
+                owner_loop.iterate(pw::loop_::Timeout::Finite(Duration::from_millis(5)));
+            }
+        }
+        let mut optional =
+            |mode| supported(mode).then(|| worker.subscribe_profile_mode(mode).unwrap());
+        let mut latency = optional(ProfileMode::Latency);
+        let mut frames = optional(ProfileMode::Frames);
+        // On legacy cores exercise release and rebind with the combined stream twice.
+        let second_mode = if supported(ProfileMode::Cycles) {
+            ProfileMode::Cycles
+        } else {
+            ProfileMode::Trace
+        };
+        for mode in [ProfileMode::Trace, second_mode] {
             let first = worker.subscribe_profile_mode(mode).unwrap();
             let mut second = worker.subscribe_profile_mode(mode).unwrap();
-            assert!(!Arc::ptr_eq(&latency.handle, &second.handle));
+            if let Some(latency) = &latency {
+                assert!(!Arc::ptr_eq(&latency.handle, &second.handle));
+            }
             assert!(Arc::ptr_eq(&first.handle, &second.handle));
             drop(first);
-            frames.poll();
+            frames.as_mut().and_then(Subscription::poll);
             let mut frame_updates = 0;
             let mut last = Arc::<Profile>::default();
             let now = Instant::now();
             loop {
                 owner_loop.iterate(pw::loop_::Timeout::Finite(Duration::from_millis(5)));
-                if let Some(p) = latency.poll() {
+                if let Some(p) = latency.as_mut().and_then(Subscription::poll) {
                     assert_eq!(p.mode, ProfileMode::Latency);
                     assert!(p.notice.is_empty() && p.rows.is_empty(), "{p:?}");
                 }
-                if let Some(p) = frames.poll() {
+                if let Some(p) = frames.as_mut().and_then(Subscription::poll) {
                     assert_eq!(p.mode, ProfileMode::Frames);
                     assert!(p.notice.is_empty() && p.rows.is_empty(), "{p:?}");
                     frame_updates += 1;
@@ -956,7 +985,7 @@ mod tests {
                 if let Some(p) = second.poll() {
                     assert_eq!(p.mode, mode);
                     assert!(p.notice.is_empty(), "{p:?}");
-                    if frame_updates >= 2
+                    if (frames.is_none() || frame_updates >= 2)
                         && p.rows
                             .iter()
                             .any(|r| r.role == Role::Driver && r.elapsed.n >= 2 && r.period > 0)

@@ -818,8 +818,10 @@ fn live_profile_events_socket() {
     let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
 
     use pipewireao_gui::profiling::ProfileMode;
+    let modes = std::env::var("PIPEWIREAO_GUI_TEST_PROFILER_MODES").unwrap();
+    let frames_supported = modes.split(',').any(|mode| mode == "frames");
     let mut started = false;
-    let mut received_frames = false;
+    let mut requested_trace = false;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         assert!(Instant::now() < deadline, "No live driver profile");
@@ -857,16 +859,25 @@ fn live_profile_events_socket() {
                     panic!("Expected profile bytes")
                 };
                 let view = Profile::decode(&data).unwrap();
-                assert!(view.notice.is_empty(), "{view:?}");
                 if view.mode == ProfileMode::Frames {
                     assert!(view.rows.is_empty());
-                    if !received_frames {
-                        received_frames = true;
+                    if frames_supported {
+                        assert!(view.notice.is_empty(), "{view:?}");
+                    } else {
+                        // The initial empty snapshot may precede capability discovery.
+                        if view.notice.is_empty() {
+                            continue;
+                        }
+                        assert!(view.notice.contains("choose Tracing + cycles"), "{view:?}");
+                    }
+                    if !requested_trace {
+                        requested_trace = true;
                         socket.send(request(2, Value::Bool(true))).unwrap();
                     }
                     continue;
                 }
-                assert!(received_frames);
+                assert!(requested_trace);
+                assert!(view.notice.is_empty(), "{view:?}");
                 assert_eq!(view.mode, ProfileMode::Trace);
                 if view
                     .rows

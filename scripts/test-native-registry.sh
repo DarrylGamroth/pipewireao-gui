@@ -29,6 +29,7 @@ context.modules = [
     { name = libpipewire-module-scheduler-v1 }
     { name = libpipewire-module-protocol-native }
     { name = libpipewire-module-profiler }
+    { name = libpipewire-module-metadata }
     { name = libpipewire-module-access }
     { name = libpipewire-module-client-node }
     { name = libpipewire-module-link-factory }
@@ -58,6 +59,15 @@ if [[ ! -S "$PIPEWIREAO_REMOTE" ]]; then
     cat "$runtime/daemon.log" >&2
     exit 1
 fi
+
+# Check the daemon independently of the GUI. SDK 5.0.2 has only the
+# combined stream. Newer profiler modules advertise selectable modes.
+profiler_modes=$(pwao-dump -r "$PIPEWIREAO_REMOTE" | python3 -c '
+import json, sys
+profiler, = (obj for obj in json.load(sys.stdin) if obj["type"] == "PipeWire:Interface:Profiler")
+print(profiler["props"].get("profiler.modes", "trace"))
+')
+export PIPEWIREAO_GUI_TEST_PROFILER_MODES="$profiler_modes"
 
 for test in \
     live_profile_events_socket \
