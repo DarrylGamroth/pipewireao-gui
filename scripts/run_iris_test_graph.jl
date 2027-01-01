@@ -139,7 +139,7 @@ function main(arguments=ARGS)
         source_node = created_source_node(globals(connection.registry), source_id)
         source_name = source_node.properties["node.name"]
 
-        link = create_link(connection, source_id, queue_input_id)
+        link = create_fixture_link(connection, source_id, queue_input_id)
 
         println(
             "Ready: $source_name (node $source_id) -> capacity-one queue -> " *

@@ -220,7 +220,7 @@ function main(arguments=ARGS)
         )
         queue_input_id = wait_for_named_node(connection, QUEUE_INPUT_NODE)
         video_id = wait_for_named_node(connection, VIDEO_NODE)
-        link = create_link(connection, source_id, queue_input_id)
+        link = create_fixture_link(connection, source_id, queue_input_id)
 
         println(
             "Ready: $source_name (node $source_id) -> capacity-one queue -> " *

@@ -7,7 +7,7 @@ export FixtureConnection,
     assert_names_available,
     close_fixture_connection,
     configure_environment!,
-    create_link,
+    create_fixture_link,
     created_source_node,
     default_runtime_directory,
     ensure_files,
@@ -251,7 +251,7 @@ function enum_port_params(
     return parameters
 end
 
-function create_link(
+function create_fixture_link(
     connection::FixtureConnection,
     output_node::Integer,
     input_node::Integer;
