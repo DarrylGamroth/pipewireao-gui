@@ -559,6 +559,10 @@ impl Observation {
                 self.last_completion = Some((outer.header.token, bytes.to_vec()));
             }
             self.max_token = self.max_token.max(outer.header.token);
+            if matches!(outer.header.operation, 17..=19) {
+                return super::replies::validate_observed_completion(&outer)
+                    .map_err(|error| error.message);
+            }
             if matches!(outer.header.operation, 15 | 16) {
                 Reply::SessionAdministrativeCompletion(session::decode_administrative_completion(
                     bytes,
@@ -730,7 +734,10 @@ fn bind_node(
                 && let Some(pod) = pod
             {
                 let mut state = parameters.borrow_mut();
-                if let Err(error) = state.observe(pod.as_bytes()) {
+                let result = state.observe(pod.as_bytes());
+                #[cfg(test)]
+                tests::trace_completion(&state, pod.as_bytes());
+                if let Err(error) = result {
                     state.fail(error, false);
                 }
             }

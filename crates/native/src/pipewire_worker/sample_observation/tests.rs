@@ -1464,3 +1464,224 @@ fn metadata_profile_requires_known_port_serial_even_for_ready_unknown_incarnatio
         SourceMetadataProfile::Error(_)
     ));
 }
+
+#[test]
+#[ignore = "requires PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE naming a test-owned native daemon"]
+fn grouped_first_link_preserves_the_metadata_port_between_presentations() {
+    use crate::pipewire_worker::ConnectionStatus;
+    let remote = std::env::var("PIPEWIREAO_GUI_REGISTRY_TEST_REMOTE").unwrap();
+    let loop_ = pw::main_loop::MainLoopRc::new(None).unwrap();
+    let context = pw::context::ContextRc::new(&loop_, None).unwrap();
+    let core = context
+        .connect_rc(Some(pw::properties::properties! {
+            "remote.name" => remote.as_str(),
+        }))
+        .unwrap();
+    // Drive the real worker with synthetic registry snapshots, holding dispatch
+    // until after checking which Link requests obtained a local proxy.
+    let state = Rc::new(SampleObservationState::new(Arc::default()));
+    state.link_factory.set(Some(50)); // The synthetic registry supplies a direct factory.
+    let pending = state.clone();
+    let connection = core.clone();
+    let _listener = core
+        .add_listener_local()
+        .done(move |id, sequence| {
+            if id == pw::core::PW_ID_CORE {
+                assert_eq!(
+                    pending.advance_retiring_observations(&connection, sequence),
+                    None
+                );
+            }
+        })
+        .register();
+    let drain = || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while state.has_retiring_observations() {
+            assert!(Instant::now() < deadline);
+            loop_
+                .loop_()
+                .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(5)));
+        }
+    };
+    let model = Rc::new(RefCell::new(PipeWireGraphState {
+        generation: 1,
+        core_cookie: None,
+        revision: 0,
+        connection_status: ConnectionStatus::Connected,
+        clients: HashMap::new(),
+        nodes: HashMap::new(),
+        ports: HashMap::new(),
+        links: HashMap::new(),
+        diagnostic: None,
+    }));
+    let kind = ObservationKind::NdArray;
+    for (id, view, role) in [
+        (10, "pending", ViewBinding::Source),
+        (11, "pending", ViewBinding::Flux),
+        (12, "ready", ViewBinding::Source),
+        (13, "ready", ViewBinding::Flux),
+    ] {
+        let mut node = queue_output(None);
+        node.id = id;
+        model.borrow_mut().nodes.insert(id, node);
+        state.set_source_metadata(id + 10, id, Some(u64::from(id)), Some(Ok(vec![])));
+        set_sample_observation(
+            &core,
+            &state,
+            kind,
+            ObservationId::new(view, role),
+            Some(id),
+            &model.borrow().nodes,
+            None,
+        )
+        .unwrap();
+    }
+    state.set_display_period(Duration::from_secs(60));
+    assert!(state.presentation_due(Instant::now(), Duration::from_secs(60)));
+    for id in [12, 13] {
+        let active = state.active.borrow();
+        let observation = &active[&(kind, id)];
+        observation.streaming.store(true, Ordering::Release);
+        observation.link_active.store(true, Ordering::Release);
+    }
+    let period = state.collection_period();
+    assert!(period < state.display_period.get());
+    let latest = GraphSnapshots::default();
+    let notify: NativeNotifier = Arc::new(|| {});
+    let tick = || update_sample_observations(&core, &state, &model, &latest, &notify, period);
+    let linked = || state.active.borrow()[&(kind, 10)].link.borrow().is_some();
+    state.active.borrow()[&(kind, 10)]
+        .stream_node_id
+        .store(30, Ordering::Release);
+    let port = |id, serial| PortSnapshot {
+        id,
+        object_serial: Some(serial),
+        node_id: 10,
+        name: "output".into(),
+        direction: Direction::Output,
+    };
+    model.borrow_mut().ports.insert(20, port(20, 10));
+    tick();
+    assert!(!linked());
+    state.remove_port_metadata(20);
+    model.borrow_mut().ports.remove(&20);
+    model.borrow_mut().ports.insert(
+        31,
+        PortSnapshot {
+            id: 31,
+            node_id: 30,
+            direction: Direction::Input,
+            ..port(31, 30)
+        },
+    );
+    for id in [24, 20] {
+        model.borrow_mut().ports.insert(id, port(id, 100));
+        state.set_source_metadata(id, 10, Some(100), Some(Ok(vec![])));
+        tick();
+        assert!(
+            !linked(),
+            "submitted replacement Port {id} with old metadata"
+        );
+        assert_eq!(
+            state.active.borrow()[&(kind, 10)].metadata_port,
+            (20, Some(10))
+        );
+        state.remove_port_metadata(id);
+        model.borrow_mut().ports.remove(&id);
+    }
+    assert_eq!(state.collection_period(), period);
+    model.borrow_mut().ports.insert(20, port(20, 100));
+    state.set_source_metadata(20, 10, Some(100), Some(Ok(vec![])));
+    state.set_display_period(Duration::from_secs(60));
+    tick();
+    assert!(!state.active.borrow().contains_key(&(kind, 10)));
+    assert!(state.has_retiring_observations());
+    drain();
+    state.set_display_period(Duration::from_secs(60));
+    tick();
+    {
+        let active = state.active.borrow();
+        let fresh = &active[&(kind, 10)];
+        assert_eq!(fresh.metadata_port, (20, Some(100)));
+        fresh.stream_node_id.store(30, Ordering::Release);
+    }
+    tick();
+    assert!(linked());
+    assert_eq!(state.remove_source(&core, 10), None);
+    drain();
+    assert!(!state.active.borrow().contains_key(&(kind, 10)));
+    for id in [12, 13] {
+        assert!(state.active.borrow().contains_key(&(kind, id)));
+    }
+}
+
+#[test]
+fn pending_sample_link_requires_an_exact_source_and_ready_input() {
+    let output = PortSnapshot {
+        id: 20,
+        object_serial: Some(u64::MAX - 1),
+        node_id: 10,
+        direction: Direction::Output,
+        name: "source".into(),
+    };
+    let input = PortSnapshot {
+        id: 31,
+        node_id: 30,
+        direction: Direction::Input,
+        name: "input".into(),
+        object_serial: Some(31),
+    };
+    let selected = (output.id, output.object_serial);
+    let mut ports = HashMap::from([(20, output.clone()), (31, input)]);
+    assert!(sample_ports_ready(&ports, 10, selected, 30));
+    assert!(!sample_ports_ready(&ports, 10, selected, 32));
+    assert!(!sample_ports_ready(&ports, 11, selected, 30));
+    for replacement in [
+        PortSnapshot {
+            object_serial: None,
+            ..output.clone()
+        },
+        PortSnapshot {
+            object_serial: Some(42),
+            ..output.clone()
+        },
+        PortSnapshot {
+            direction: Direction::Input,
+            ..output.clone()
+        },
+    ] {
+        ports.insert(20, replacement);
+        assert!(!sample_ports_ready(&ports, 10, selected, 30));
+        assert!(!sample_ports_ready(&ports, 10, (20, None), 30));
+    }
+    ports.remove(&20);
+    ports.insert(24, PortSnapshot { id: 24, ..output });
+    assert!(!sample_ports_ready(&ports, 10, selected, 30));
+    assert!(sample_ports_ready(&ports, 10, (24, selected.1), 30));
+}
+
+#[test]
+fn managed_link_survives_pause_but_not_replacement_or_loss() {
+    let managed = ManagedObservation::new(7);
+    let now = Instant::now();
+    let later = managed.deadline + Duration::from_secs(1);
+    assert_eq!(managed.active(None, now), Ok(false));
+    assert!(managed.active(None, later).is_err());
+    let mut link = crate::pipewire_worker::LinkSnapshot {
+        id: 11,
+        object_serial: Some(12),
+        output_node_id: 1,
+        output_port_id: 2,
+        input_node_id: 3,
+        input_port_id: 4,
+        state: "active".into(),
+    };
+    assert_eq!(managed.active(Some(&link), now), Ok(true));
+    link.state = "paused".into();
+    assert_eq!(managed.active(Some(&link), later), Ok(false));
+    link.state = "active".into();
+    assert_eq!(managed.active(Some(&link), later), Ok(true));
+    link.object_serial = Some(13);
+    assert!(managed.active(Some(&link), later).is_err());
+    assert!(managed.active(None, later).is_err());
+}

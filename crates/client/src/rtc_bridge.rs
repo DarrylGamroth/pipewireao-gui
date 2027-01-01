@@ -201,8 +201,46 @@ impl LoopControl {
     }
 }
 
+fn close_proof(proof: &RecoveryClose) -> Value {
+    let mut fields = vec![
+        Value::Long(proof.owner_instance),
+        Value::Long(proof.request_token),
+        Value::Long(proof.recovery_generation),
+        Value::Long(proof.release_generation),
+    ];
+    fields.extend(
+        proof
+            .controllers
+            .iter()
+            .map(|(name, generation)| s(vec![t(name), Value::Long(*generation)])),
+    );
+    s(fields)
+}
+
+fn read_close_proof(value: Value) -> Result<Box<RecoveryClose>, String> {
+    let mut f = Fields::new(value)?;
+    let mut proof = RecoveryClose {
+        owner_instance: f.uint()? as i64,
+        request_token: f.uint()? as i64,
+        recovery_generation: f.uint()? as i64,
+        release_generation: f.uint()? as i64,
+        controllers: Vec::new(),
+    };
+    if f.0.len() > 16 {
+        return Err("Too many recovery controllers".into());
+    }
+    for row in f.0 {
+        let mut pair = Fields::new(row)?;
+        proof.controllers.push((pair.text()?, pair.uint()? as i64));
+        pair.end()?;
+    }
+    proof.validate()?;
+    Ok(Box::new(proof))
+}
+
 fn loop_intent(intent: &LoopIntent) -> Value {
     match intent {
+        LoopIntent::GuardedClose(proof) => s(vec![tag(5), close_proof(proof)]),
         LoopIntent::Set(value) => s(vec![tag(1), Value::Bool(*value)]),
         LoopIntent::Reconcile {
             owner,
@@ -229,6 +267,7 @@ fn loop_intent(intent: &LoopIntent) -> Value {
 fn read_loop_intent(value: Value) -> Result<LoopIntent, String> {
     let mut f = Fields::new(value)?;
     let intent = match f.id()? {
+        5 => LoopIntent::GuardedClose(read_close_proof(f.next()?)?),
         1 => LoopIntent::Set(f.boolean()?),
         2 => LoopIntent::Reconcile {
             owner: f.uint()? as i64,
@@ -560,8 +599,17 @@ fn command(v: &RtcCommand) -> Result<Value, String> {
         RtcCommand::ParameterGeneration { graph, node } => {
             s(vec![tag(PARAMETER_GENERATION), t(graph), t(node)])
         }
-        RtcCommand::PropertiesSet { graph, values } => {
-            s(vec![tag(PROPERTIES_SET), t(graph), map(values, scalar)])
+        RtcCommand::PropertiesSet {
+            graph,
+            values,
+            guard,
+        } => {
+            let mut fields = vec![tag(PROPERTIES_SET), t(graph), map(values, scalar)];
+            if let Some(proof) = guard {
+                proof.validate()?;
+                fields.push(close_proof(proof));
+            }
+            s(fields)
         }
         RtcCommand::Parameter {
             graph,
@@ -604,6 +652,7 @@ fn read_command(v: Value) -> Result<RtcCommand, String> {
         PROPERTIES_SET => RtcCommand::PropertiesSet {
             graph: f.text()?,
             values: read_map(f.next()?, read_scalar_write)?,
+            guard: f.0.next().map(read_close_proof).transpose()?,
         },
         PARAMETER => {
             let graph = f.text()?;
@@ -780,6 +829,9 @@ pub fn decode_request_for(profile: Profile, bytes: &[u8]) -> Result<Request, Str
             }
             if matches!(v.command, RtcCommand::Parameter { .. }) {
                 return Err("parameter requires a DM binding".into());
+            }
+            if matches!(v.command, RtcCommand::PropertiesSet { guard: Some(_), .. }) {
+                return Err("Guarded Close requires a full-profile loop intent".into());
             }
             Action::Command(v)
         }

@@ -11,6 +11,7 @@ use crate::native_rtc::control::{
 };
 use pipewire::spa::pod::{Value, ValueArray};
 use pipewire::spa::utils::Id;
+use pipewireao_gui::rtc::RecoveryClose;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -106,6 +107,80 @@ fn string_size(value: &str) -> Result<usize, ControlError> {
     Ok(size)
 }
 
+fn guard_size(
+    graph: &str,
+    values: &BTreeMap<String, ScalarValue>,
+    guard: &RecoveryClose,
+) -> Result<usize, ControlError> {
+    guard.validate().map_err(invalid)?;
+    if matches!(graph, "@session" | "@source")
+        || !values.iter().all(|(key, value)| {
+            matches!(value, ScalarValue::Bool(true))
+                && key.strip_suffix(":closed").is_some_and(|name| {
+                    guard
+                        .controllers
+                        .iter()
+                        .any(|(controller, _)| controller == name)
+                })
+        })
+    {
+        return Err(invalid(
+            "guarded Close requires only scoped controller closes",
+        ));
+    }
+    let mut size = 4 * pod_size(8)?;
+    for (name, _) in &guard.controllers {
+        size = add_size(size, pod_size(add_size(string_size(name)?, pod_size(8)?)?)?)?;
+    }
+    pod_size(size)
+}
+
+fn guard_pod(guard: &RecoveryClose) -> Value {
+    let mut fields = vec![
+        Value::Long(guard.owner_instance),
+        Value::Long(guard.request_token),
+        Value::Long(guard.recovery_generation),
+        Value::Long(guard.release_generation),
+    ];
+    fields.extend(guard.controllers.iter().map(|(name, generation)| {
+        Value::Struct(vec![Value::String(name.clone()), Value::Long(*generation)])
+    }));
+    Value::Struct(fields)
+}
+
+fn decode_guard(value: &Value) -> Result<Box<RecoveryClose>, ControlError> {
+    let Value::Struct(fields) = value else {
+        return Err(invalid("expected recovery close Struct"));
+    };
+    let [
+        Value::Long(owner),
+        Value::Long(token),
+        Value::Long(recovery),
+        Value::Long(release),
+        rows @ ..,
+    ] = fields.as_slice()
+    else {
+        return Err(invalid("invalid recovery close header"));
+    };
+    let mut controllers = Vec::new();
+    for row in rows {
+        let Value::Struct(pair) = row else {
+            return Err(invalid("expected recovery controller Struct"));
+        };
+        let [Value::String(name), Value::Long(generation)] = pair.as_slice() else {
+            return Err(invalid("invalid recovery controller generation"));
+        };
+        controllers.push((name.clone(), *generation));
+    }
+    Ok(Box::new(RecoveryClose {
+        owner_instance: *owner,
+        request_token: *token,
+        recovery_generation: *recovery,
+        release_generation: *release,
+        controllers,
+    }))
+}
+
 // Inspect borrowed fields before cloning any variable-size input. Every nested
 // Struct contributes its eight-byte POD header; array child metadata adds eight.
 /// Checks borrowed request fields before allocation.
@@ -135,7 +210,7 @@ pub fn preflight(header: &RequestHeader, command: &Command) -> Result<(), Contro
             Operation::ParameterGeneration,
             add_size(string_size(name(graph)?)?, string_size(name(node)?)?)?,
         ),
-        C::PropertiesSet(graph, values) => {
+        C::PropertiesSet(graph, values, guard) => {
             if values.is_empty() || values.len() > MAX_PROPERTIES {
                 return Err(invalid(
                     "property transaction requires 1 through 42 records",
@@ -158,10 +233,11 @@ pub fn preflight(header: &RequestHeader, command: &Command) -> Result<(), Contro
                     pod_size(add_size(string_size(name(qualified)?)?, value_size)?)?,
                 )?;
             }
-            (
-                Operation::PropertiesSet,
-                add_size(string_size(name(graph)?)?, pod_size(records_size)?)?,
-            )
+            let mut size = add_size(string_size(name(graph)?)?, pod_size(records_size)?)?;
+            if let Some(proof) = guard {
+                size = add_size(size, guard_size(graph, values, proof)?)?;
+            }
+            (Operation::PropertiesSet, size)
         }
         C::Parameter {
             graph,
@@ -239,7 +315,9 @@ fn decode_payload(operation: Operation, fields: &[Value]) -> Result<Command, Con
         (O::ParameterGeneration, [Value::String(graph), Value::String(node)]) => {
             Command::ParameterGeneration(name(graph)?.to_owned(), name(node)?.to_owned())
         }
-        (O::PropertiesSet, [Value::String(graph), Value::Struct(records)]) => {
+        (O::PropertiesSet, [Value::String(graph), Value::Struct(records), rest @ ..])
+            if rest.len() <= 1 =>
+        {
             name(graph)?;
             if records.is_empty() || records.len() > MAX_PROPERTIES {
                 return Err(invalid(
@@ -263,7 +341,11 @@ fn decode_payload(operation: Operation, fields: &[Value]) -> Result<Command, Con
                     return Err(invalid("duplicate property name"));
                 }
             }
-            Command::PropertiesSet(graph.clone(), values)
+            let guard = rest.first().map(decode_guard).transpose()?;
+            if let Some(proof) = &guard {
+                guard_size(graph, &values, proof)?;
+            }
+            Command::PropertiesSet(graph.clone(), values, guard)
         }
         (
             O::Parameter,
@@ -319,7 +401,7 @@ pub fn encode_request(header: &RequestHeader, command: &Command) -> Result<Vec<u
             Operation::ParameterGeneration,
             vec![Value::String(graph.clone()), Value::String(node.clone())],
         ),
-        C::PropertiesSet(graph, values) => {
+        C::PropertiesSet(graph, values, guard) => {
             if values.is_empty() || values.len() > MAX_PROPERTIES {
                 return Err(invalid(
                     "property transaction requires 1 through 42 records",
@@ -334,10 +416,11 @@ pub fn encode_request(header: &RequestHeader, command: &Command) -> Result<Vec<u
                     ]))
                 })
                 .collect::<Result<Vec<_>, ControlError>>()?;
-            (
-                Operation::PropertiesSet,
-                vec![Value::String(graph.clone()), Value::Struct(records)],
-            )
+            let mut fields = vec![Value::String(graph.clone()), Value::Struct(records)];
+            if let Some(proof) = guard {
+                fields.push(guard_pod(proof));
+            }
+            (Operation::PropertiesSet, fields)
         }
         C::Parameter {
             graph,

@@ -320,7 +320,8 @@ fn parser_accepts_existing_commands_and_property_transactions() {
                 "node:gain".into(),
                 crate::native_rtc::ScalarValue::float(0.5)
             )]
-            .into()
+            .into(),
+            None
         )
     );
     assert!(parse(&words("properties-set g n:v int 1 n:v int 2")).is_err());

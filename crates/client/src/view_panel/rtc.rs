@@ -30,6 +30,7 @@ pub enum RtcPanelAction {
     ViewGraph,
     Command(RtcCommand),
     SetCorrectionLoop {
+        guard: Option<Box<crate::rtc::RecoveryClose>>,
         binding: CorrectionLoopBinding,
         closed: bool,
         generation: u64,
@@ -177,7 +178,10 @@ impl RtcPanel {
                             && command.lifecycle_available_in(snapshot.state))
                 }
                 RtcPanelAction::SetCorrectionLoop {
-                    binding, closed, ..
+                    binding,
+                    closed,
+                    guard,
+                    ..
                 } => {
                     snapshot.state == Some(crate::rtc::RtcState::Running)
                         && !self.loops.updates_pending
@@ -186,7 +190,8 @@ impl RtcPanel {
                             || self
                                 .loops
                                 .validate_correction_close(binding, snapshot, self.loops.now_ns)
-                                .is_ok())
+                                .as_ref()
+                                == Ok(guard))
                 }
                 RtcPanelAction::ReconcileRecovery { .. }
                 | RtcPanelAction::RestoreReference { .. }

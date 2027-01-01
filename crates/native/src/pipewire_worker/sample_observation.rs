@@ -107,6 +107,7 @@ fn metadata_matches_observation(
 }
 
 pub(super) struct SampleObservationState {
+    pub(super) link_factory: Cell<Option<u32>>,
     desired: RefCell<DesiredSampleObservations>,
     selections: RefCell<HashMap<ObservationId, NdArraySelection>>,
     source_metadata: RefCell<SourceMetadataProfiles>,
@@ -122,6 +123,7 @@ pub(super) struct SampleObservationState {
 impl SampleObservationState {
     pub(super) fn new(samples: Arc<Mutex<LatestSamples>>) -> Self {
         Self {
+            link_factory: Cell::new(None),
             desired: RefCell::new(DesiredSampleObservations::new()),
             selections: RefCell::new(HashMap::new()),
             source_metadata: RefCell::new(HashMap::new()),
@@ -291,6 +293,72 @@ impl SampleObservationState {
     }
 }
 
+struct ManagedObservation {
+    source_serial: u64,
+    deadline: Instant,
+    link: Cell<Option<(u32, u64)>>,
+}
+
+impl ManagedObservation {
+    fn new(source_serial: u64) -> Self {
+        Self {
+            source_serial,
+            deadline: Instant::now() + Duration::from_secs(6),
+            link: Cell::new(None),
+        }
+    }
+
+    // A negotiated Link can pause without losing its identity. The deadline
+    // bounds initial negotiation, not time spent waiting for more samples.
+    fn active(
+        &self,
+        link: Option<&super::LinkSnapshot>,
+        now: Instant,
+    ) -> Result<bool, &'static str> {
+        let missing = || {
+            if self.link.get().is_some() || now >= self.deadline {
+                Err("managed observation Link unavailable")
+            } else {
+                Ok(false)
+            }
+        };
+        let Some(link) = link else { return missing() };
+        let Some(serial) = link.object_serial else {
+            return missing();
+        };
+        let identity = (link.id, serial);
+        if self.link.get().is_some_and(|pinned| pinned != identity) {
+            return Err("managed observation Link replaced");
+        }
+        match link.state.as_str() {
+            "active" | "paused" => {
+                self.link.set(Some(identity));
+                Ok(link.state == "active")
+            }
+            "unlinked" => Err("managed observation Link removed"),
+            state if state.starts_with("error:") => Err("managed observation Link failed"),
+            _ => missing(),
+        }
+    }
+}
+
+fn sample_ports_ready(
+    ports: &HashMap<u32, super::PortSnapshot>,
+    source: u32,
+    (port_id, serial): SourceMetadataPort,
+    stream: u32,
+) -> bool {
+    serial.is_some()
+        && ports.get(&port_id).is_some_and(|port| {
+            port.node_id == source
+                && port.direction == Direction::Output
+                && port.object_serial == serial
+        })
+        && ports
+            .values()
+            .any(|port| port.node_id == stream && port.direction == Direction::Input)
+}
+
 pub(super) fn update_sample_observations(
     core: &pw::core::CoreRc,
     observations: &SampleObservationState,
@@ -335,14 +403,52 @@ pub(super) fn update_sample_observations(
             continue;
         }
         let stream_node_id = observation.stream_node_id.load(Ordering::Acquire);
-        let ports_ready =
-            model_ref.ports.values().any(|port| {
-                port.node_id == observation.node_id && port.direction == Direction::Output
-            }) && model_ref
-                .ports
-                .values()
-                .any(|port| port.node_id == stream_node_id && port.direction == Direction::Input);
-        if stream_node_id != u32::MAX && ports_ready && observation.link.borrow().is_none() {
+        // A faster group can tick after Port replacement but before the next
+        // presentation reconciles metadata. Only link the selected incarnation.
+        if let Some(managed) = &observation.managed {
+            let current = model_ref
+                .nodes
+                .get(node_id)
+                .is_some_and(|n| n.object_serial == Some(managed.source_serial))
+                && sample_ports_ready(
+                    &model_ref.ports,
+                    *node_id,
+                    observation.metadata_port,
+                    stream_node_id,
+                );
+            let link = model_ref.links.values().find(|link| {
+                current
+                    && link.output_node_id == *node_id
+                    && link.output_port_id == observation.metadata_port.0
+                    && link.input_node_id == stream_node_id
+                    && model_ref.ports.get(&link.input_port_id).is_some_and(|p| {
+                        p.node_id == stream_node_id && p.direction == Direction::Input
+                    })
+            });
+            let active = managed.active(link, now);
+            observation
+                .link_active
+                .store(active == Ok(true), Ordering::Release);
+            if let Err(reason) = active {
+                observation.failed.store(true, Ordering::Release);
+                *observation
+                    .diagnostic
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(reason.into());
+                continue;
+            }
+            if active == Ok(false) {
+                continue;
+            }
+        } else if stream_node_id != u32::MAX
+            && observation.link.borrow().is_none()
+            && sample_ports_ready(
+                &model_ref.ports,
+                observation.node_id,
+                observation.metadata_port,
+                stream_node_id,
+            )
+        {
             match create_sample_link(
                 core,
                 observation.node_id,
@@ -707,11 +813,11 @@ fn reconcile_sample_observation_state(
         match create_sample_observation(
             core.clone(),
             key.0,
-            key.1,
+            &nodes[&key.1],
+            state.link_factory.get().is_none(),
             initial_revision,
-            setup.loop_name,
             byte_limit,
-            (setup.port, setup.metadata),
+            setup,
         ) {
             Ok(observation) => {
                 let mask = if key.0 == ObservationKind::Video {

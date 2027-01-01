@@ -21,6 +21,7 @@ fn snapshot() -> RtcSnapshot {
                     generation: 2,
                     session_id: Some("earlier-session".into()),
                     command: RtcCommand::PropertiesSet {
+                        guard: None,
                         graph: "processing".into(),
                         values: values.clone(),
                     },
@@ -33,6 +34,7 @@ fn snapshot() -> RtcSnapshot {
                     generation: 3,
                     session_id: Some("session-a".into()),
                     command: RtcCommand::PropertiesSet {
+                        guard: None,
                         graph: "processing".into(),
                         values,
                     },
@@ -379,6 +381,7 @@ fn background_reads_do_not_move_control_rows() {
     });
     assert_eq!(row_y(&render(&snapshot)), idle_y);
     snapshot.pending.as_mut().unwrap().command = RtcCommand::PropertiesSet {
+        guard: None,
         graph: "processing".into(),
         values: BTreeMap::from([("loop:gain".into(), RtcScalar::Float(-0.3))]),
     };

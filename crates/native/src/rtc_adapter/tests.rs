@@ -115,7 +115,8 @@ fn typed_commands_keep_names_scalars_shape_and_path_without_argv_or_json() {
         ("n:gain".into(), RtcScalar::Float(-0.0)),
         ("n:serial".into(), RtcScalar::Id(u32::MAX)),
     ]);
-    let Command::PropertiesSet(graph, native) = command_native(&RtcCommand::PropertiesSet {
+    let Command::PropertiesSet(graph, native, None) = command_native(&RtcCommand::PropertiesSet {
+        guard: None,
         graph: "graph".into(),
         values,
     })
@@ -699,4 +700,50 @@ fn initial_status_waiting_is_bounded_cancelable_and_read_only() {
     assert!(busy.load(Ordering::Acquire));
     drop(adapter);
     drop(occupied);
+}
+
+#[test]
+#[ignore = "writes native commands for the pinned RTC admission fixture"]
+fn emit_recovery_close_requests() {
+    use crate::native_rtc::control::envelope::{ControllerIdentity, RequestHeader};
+    use crate::native_rtc::session::requests::encode_request;
+    let dir = PathBuf::from(std::env::var_os("RTC_CLOSE_DIR").unwrap());
+    let header = RequestHeader {
+        version: 1,
+        endpoint_instance: 24,
+        controller: ControllerIdentity {
+            global_id: 42,
+            serial: u64::MAX,
+            instance: 13,
+        },
+        token: 11,
+        operation: 13,
+        budget_ns: 1_000_000_000,
+    };
+    let emit = |case: &str, target: &str, closed: bool, scope: &[(&str, i64)]| {
+        let command = RtcCommand::PropertiesSet {
+            graph: "g".into(),
+            values: [(format!("{target}:closed"), RtcScalar::Bool(closed))].into(),
+            guard: (!scope.is_empty()).then(|| {
+                Box::new(RecoveryClose {
+                    owner_instance: 17,
+                    request_token: 7,
+                    recovery_generation: 3,
+                    release_generation: 5,
+                    controllers: scope
+                        .iter()
+                        .map(|&(name, generation)| (name.into(), generation))
+                        .collect(),
+                })
+            }),
+        };
+        let bytes = encode_request(&header, &command_native(&command).unwrap()).unwrap();
+        std::fs::write(dir.join(case), bytes).unwrap();
+    };
+    emit("open", "loop1", false, &[]);
+    emit("plain", "loop1", true, &[]);
+    emit("guarded", "loop1", true, &[("loop1", 6)]);
+    emit("first", "loop1", true, &[("loop1", 6), ("loop2", 4)]);
+    emit("second", "loop2", true, &[("loop1", 7), ("loop2", 4)]);
+    emit("reordered", "loop1", true, &[("loop2", 4), ("loop1", 6)]);
 }

@@ -329,6 +329,7 @@ impl Fixture {
 
     fn scalar(&self, value: RtcScalar) -> RtcCommand {
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: self.graph.clone(),
             values: BTreeMap::from([(self.scalar_property.clone(), value)]),
         }
@@ -599,6 +600,7 @@ fn isolated_systemd_rtc_updates_and_reconnect() {
     for command in [
         fixture.scalar(RtcScalar::Int(1)),
         RtcCommand::PropertiesSet {
+            guard: None,
             graph: fixture.graph.clone(),
             values: BTreeMap::from([("gui_test_unknown_node:gain".into(), RtcScalar::Float(1.0))]),
         },

@@ -56,6 +56,7 @@ fn transaction_shows_the_bridge_refusal_reason_without_hovering() {
             generation: snapshot.generation,
             session_id: snapshot.session_id.clone(),
             command: RtcCommand::PropertiesSet {
+                guard: None,
                 graph: "processing".into(),
                 values: [("loop:enabled".into(), crate::rtc::RtcScalar::Bool(false))].into(),
             },

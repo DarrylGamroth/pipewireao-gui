@@ -689,7 +689,9 @@ impl App {
             }
         };
         let readback = scalar.as_ref().and_then(|command| match command {
-            RtcCommand::PropertiesSet { graph, values } => Some((graph.clone(), values.clone())),
+            RtcCommand::PropertiesSet { graph, values, .. } => {
+                Some((graph.clone(), values.clone()))
+            }
             _ => None,
         });
         let updates = scalar

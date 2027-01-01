@@ -112,7 +112,7 @@ pub fn request_context(request: &RtcRequest) -> String {
 /// Target and submitted values for the selected request.
 pub fn request_values(command: &RtcCommand) -> Vec<String> {
     match command {
-        RtcCommand::PropertiesSet { graph, values } => std::iter::once(graph.clone())
+        RtcCommand::PropertiesSet { graph, values, .. } => std::iter::once(graph.clone())
             .chain(values.iter().map(|(property, value)| {
                 format!("{property}: {} ({})", value.value_text(), value.type_name())
             }))
